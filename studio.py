@@ -1,0 +1,1697 @@
+"""Local, review-first clipping. No paid API calls or automatic publishing."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from fractions import Fraction
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+
+from flask import abort, jsonify, request, send_file
+
+from content import metadata, probe, make_cover
+from engagement import Engagement, features, predict
+from studio_campaign import campaign_plan, topic_match, check_campaign
+from sound_effects import catalog as sound_catalog,validate_events,suggest_events,audio_graph
+from caption_styles import reveal_cues,DYNAMIC_STYLES,ALL_STYLES,preset_appearance,reserve_caption_style
+from music_beats import detect_beats,music_block_reason,settings as music_settings,track_path,relative_beats
+import wave
+import numpy as np
+
+from zoom_cuts import zoom_allowed,zoom_block_reason,zoom_policy,plan_zoom_cuts,crop_graph
+
+MIN_SOURCE_UPLOAD_BYTES = 500 * 1024**2
+SOURCE_UPLOAD_BYTES = 10 * 1024**3
+EXPORT_RESERVE_BYTES = 500 * 1024**2
+UPLOAD_OVERHEAD_BYTES = 1024**2
+render_context=threading.local()
+_encoder_cache = None
+_encoder_lock = threading.Lock()
+
+
+def _render_threads():
+    return str(min(6, max(2, (os.cpu_count() or 4) // 2)))
+
+
+def detect_video_encoder():
+    """Return best working H.264 encoder (GPU if available, else h264_mf / libx264)."""
+    global _encoder_cache
+    if _encoder_cache is not None:
+        return _encoder_cache
+    with _encoder_lock:
+        if _encoder_cache is not None:
+            return _encoder_cache
+        try:
+            out = subprocess.check_output(
+                ["ffmpeg", "-hide_banner", "-encoders"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        except Exception:
+            _encoder_cache = ("h264_mf", [])
+            return _encoder_cache
+        available = {
+            name for name in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264")
+            if f" {name} " in out
+        }
+        for name, extra in (
+            ("h264_nvenc", ["-preset", "p6", "-rc", "vbr", "-cq", "17", "-profile:v", "high"]),
+            ("h264_amf", ["-quality", "quality", "-profile:v", "high"]),
+            ("h264_qsv", ["-preset", "slower", "-profile:v", "high"]),
+        ):
+            if name not in available:
+                continue
+            try:
+                p = subprocess.run(
+                    [
+                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                        "-f", "lavfi", "-i", "testsrc=size=128x128:rate=30:duration=0.1",
+                        "-c:v", name, *extra, "-pix_fmt", "yuv420p", "-f", "null", "-",
+                    ],
+                    capture_output=True,
+                    timeout=8,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+                if p.returncode == 0:
+                    _encoder_cache = (name, extra)
+                    return _encoder_cache
+            except Exception:
+                continue
+        if "h264_mf" in available:
+            _encoder_cache = ("h264_mf", ["-profile:v", "high"])
+        elif "libx264" in available:
+            _encoder_cache = ("libx264", ["-preset", "slow", "-crf", "17", "-profile:v", "high"])
+        else:
+            _encoder_cache = ("h264_mf", [])
+        return _encoder_cache
+
+
+class RenderCancelled(Exception):pass
+
+
+def check_render_cancelled():
+    event=getattr(render_context,'cancel',None)
+    if event and event.is_set():raise RenderCancelled()
+
+
+def squidswift_executable():
+    base=os.environ.get('LOCALAPPDATA')
+    path=Path(base)/'Programs'/'SquidSwift'/'swiftframe.exe' if base else None
+    return path if path and path.is_file() else None
+
+
+def check_source_size(size):
+    if size < MIN_SOURCE_UPLOAD_BYTES or size > SOURCE_UPLOAD_BYTES:
+        raise ValueError("Choose a source video between 500 MB and 10 GB.")
+
+
+def run(command, cwd=None, timeout=600):
+    check_render_cancelled()
+    try:
+        event=getattr(render_context,'cancel',None)
+        if event is None:
+            result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=timeout,
+                                    encoding="utf-8", errors="replace")
+        else:
+            process=subprocess.Popen(command,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding='utf-8',errors='replace')
+            started=time.monotonic()
+            try:
+                while True:
+                    check_render_cancelled()
+                    if time.monotonic()-started>=timeout:raise subprocess.TimeoutExpired(command,timeout)
+                    try:
+                        stdout,stderr=process.communicate(timeout=.2);break
+                    except subprocess.TimeoutExpired:continue
+                result=subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
+            except BaseException:
+                if process.poll() is None:
+                    process.terminate()
+                    try:process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:process.kill();process.communicate()
+                raise
+    except FileNotFoundError:
+        raise ValueError(f"Required local tool {command[0]} was not found. Restart Relay with the current launcher; install FFmpeg if it remains unavailable.") from None
+    check_render_cancelled()
+    if result.returncode:
+        raise ValueError("Local tool failed. " + result.stderr[-1200:])
+    return result.stdout
+
+
+def inspect_source(path):
+    data = json.loads(run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)], timeout=45))
+    stream = next((s for s in data["streams"] if s["codec_type"] == "video"), None)
+    duration = float(data.get("format", {}).get("duration", 0))
+    if not stream or not math.isfinite(duration) or duration < 3:
+        raise ValueError("Choose a readable video at least three seconds long.")
+    return {"duration": duration, "width": stream["width"], "height": stream["height"],
+            "frame_rate": stream.get("avg_frame_rate") or stream.get("r_frame_rate", "30/1"),
+            "audio": any(s["codec_type"] == "audio" for s in data["streams"])}
+
+
+def export_quality(info):
+    try:
+        rate=Fraction(str(info.get('frame_rate','30/1')))
+        if rate<=0:rate=Fraction(30)
+    except (ValueError,ZeroDivisionError):rate=Fraction(30)
+    # Shared Shorts/Reels delivery profile. Preserve common and fractional source rates.
+    rate=max(Fraction(23),min(Fraction(60),rate))
+    is_4k=min(info.get('width',0),info.get('height',0))>=2160 and max(info.get('width',0),info.get('height',0))>=3840
+    return {'width':2160 if is_4k else 1080,'height':3840 if is_4k else 1920,'video_bitrate':'65M' if is_4k else '24M','audio_bitrate':'256k','frame_rate':str(rate)}
+
+
+def parse_srt(text, duration):
+    if len(text) > 2_000_000:
+        raise ValueError("Transcript is too large (maximum 2 MB of text).")
+    cues = []
+    def seconds(value):
+        h, m, s = value.replace(",", ".").split(":")
+        return int(h)*3600 + int(m)*60 + float(s)
+    pattern = r"(\d{2,}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{2,}:\d{2}:\d{2}[,.]\d{3})[^\n]*\n(.+)"
+    for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
+        match = re.search(pattern, block, re.S)
+        if not match:
+            continue
+        start, end = seconds(match[1]), seconds(match[2])
+        words = re.sub(r"<[^>]+>", "", match[3]).strip()
+        if words and 0 <= start < end <= duration + .25:
+            cues.append({"start": start, "end": min(end, duration), "text": words})
+        else:
+            raise ValueError("Subtitle timings must be inside the source video.")
+    if not cues:
+        raise ValueError("No valid SRT subtitles were found.")
+    return sorted(cues, key=lambda c: c["start"])
+
+
+def normalized_cues(data, duration, keep_word_times=False):
+    """Accept Voyager word-time transcripts or segment-style local output."""
+    if isinstance(data.get("transcript"), dict):
+        data = data["transcript"]
+    words = data.get("words") or data.get("segments") or []
+    if not words:
+        words = data.get("tokens", [])
+    cues, group = [], []
+    for w in words:
+        text = w.get("text", w.get("word", "")).strip()
+        start = w.get("start", w.get("startUs", 0)/1_000_000)
+        end = w.get("end", w.get("endUs", 0)/1_000_000)
+        if not text or not (0 <= start < end <= duration+.25):
+            continue
+        if group and (start-group[0]["start"] > 1.8 or start-group[-1]["end"] > .45 or len(group) >= 4 or group[-1]["text"].endswith((".", "!", "?"))):
+            cues.append({"start": group[0]["start"], "end": group[-1]["end"], "text": " ".join(x["text"] for x in group)})
+            if keep_word_times:cues[-1]['words']=list(group)
+            group = []
+        group.append({"start": start, "end": min(end, duration), "text": text})
+    if group:
+        cues.append({"start": group[0]["start"], "end": group[-1]["end"], "text": " ".join(x["text"] for x in group)})
+        if keep_word_times:cues[-1]['words']=list(group)
+    if not cues:
+        raise ValueError("No timed speech was detected. Import an SRT or add a moment manually.")
+    return cues
+
+
+def suggest(cues, duration, campaign=None, approach='tight', excluded=None, source_context='', audio_energy=None):
+    """Hook-first lexical + audio-energy suggestions with whole-cue, sentence/pause boundaries."""
+    candidates=[]
+    minimum=max(min(12,duration),(campaign or {}).get('min_seconds',3))
+    maximum=(campaign or {}).get('max_seconds',60)
+    if approach=='tight' and not campaign:
+        maximum=min(maximum,28)
+    if approach not in ('tight','balanced','loop','campaign'):raise ValueError('Choose a valid clipping approach.')
+    if approach=='campaign' and (not campaign or not campaign.get('rules_complete')):raise ValueError('Campaign-guided clipping needs an attached campaign with its complete rules saved in Campaigns.')
+    target=max(minimum,min(maximum,18 if approach in ('tight','campaign') else 36 if approach=='balanced' else 14))
+    punctuation=lambda text:bool(re.search(r'[.!?][\\"\'”’)]*$',text.strip())) and not text.rstrip().endswith(('...','…'))
+    for i,cue in enumerate(cues):
+        previous=cues[i-1] if i else None
+        # Do not begin inside an overlapping cue or an ongoing sentence.
+        if previous and (previous['end']>cue['start'] or
+                (cue['start']-previous['end']<.45 and not punctuation(previous['text']))):continue
+        # Prefer word timings when available: begin just before the first word,
+        # but never clip an overlapping prior cue or an unfinished sentence.
+        first_word=(cue.get('words') or [{}])[0]
+        start=max(0,first_word.get('start',cue['start'])-.08,previous['end'] if previous else 0)
+        limit=min(duration,start+maximum)
+        endings=[]
+        for j in range(i,len(cues)):
+            last=cues[j]
+            if last['end']>limit:break
+            if last['end']-start<minimum:continue
+            following=cues[j+1] if j+1<len(cues) else None
+            if following and following['start']<last['end']:continue
+            gap=(following['start']-last['end']) if following else duration-last['end']
+            sentence=punctuation(last['text'])
+            pause=gap>=.45
+            # No arbitrary duration boundary through a cue or unfinished sentence.
+            if not sentence and not pause and following:continue
+            if re.search(r'\b(and|but|because|so|if|when|that|to|the|a|an|of|with|then)\W*$',last['text'],re.I):continue
+            last_word=(last.get('words') or [{}])[-1]
+            speech_end=last_word.get('end',last['end'])
+            end=min(limit,speech_end+(.04 if approach=='loop' else .22),following['start'] if following else duration)
+            if not minimum<=end-start<=maximum:continue
+            confidence=2*int(sentence)+int(pause)
+            endings.append((confidence*8-abs((end-start)-target)*.65,j,end,sentence,pause))
+        if not endings:continue
+        _,j,end,sentence,pause=max(endings,key=lambda x:x[0])
+        text=' '.join(c['text'] for c in cues[i:j+1])
+        opening=cue['text'].strip();reasons=[];hook=0
+        if cue.get('words'):
+            hook_text=' '.join(w['text'] for w in cue['words'] if w['start']<cue['start']+2.2)
+            if not hook_text:hook_text=' '.join(w['text'] for w in cue['words'][:4])
+        else:
+            count=max(1,math.ceil(len(opening.split())*min(1,2.2/max(.1,cue['end']-cue['start']))))
+            hook_text=' '.join(opening.split()[:count])
+        if '?' in hook_text and len(hook_text.split())>=3:
+            hook+=3;reasons.append('Opening question')
+        if re.search(r'\b(wait|what|why|how|imagine|look|watch|never|actually|hear me out|stop doing|don.t ever|remember when)\b',hook_text,re.I):
+            hook+=2;reasons.append('Potential curiosity hook')
+        if re.search(r'\b(no way|unexpected|unbelievable|secret|wrong|cannot|can.t|surprise|won|failed|crazy|insane|plot twist|instant regret|best part|worst part)\b',hook_text,re.I):
+            hook+=2;reasons.append('Opening surprise or stakes')
+        if re.search(r'\b(truth|mistake|nobody|not what|everyone thinks|people think|the problem|the moment)\b',hook_text,re.I):
+            hook+=2;reasons.append('Contrarian or curiosity-gap wording in opening')
+        if re.search(r'\d|\b(percent|million|billion)\b',hook_text,re.I):
+            hook+=1;reasons.append('Specific figure in opening; check context')
+        intro=bool(re.match(r'^(?:hello|hi everyone|hey guys|welcome|my name is|thanks for watching)\b',opening,re.I))
+        if intro:hook=max(0,hook-5);reasons.append('Greeting or introduction; weaker feed opening')
+        if len(opening.split())<3 or re.match(r'^(?:um|uh|huh|yeah|okay|ok|well)\b',opening,re.I):
+            hook=max(0,hook-3);reasons.append('Weak or context-dependent opening; review hook')
+        if hook==0:reasons.append('No strong opening signal; review hook')
+        matches=topic_match(text,campaign)
+        if campaign:reasons.append('Campaign topic words: '+', '.join(matches) if matches else 'No campaign topic words found; check relevance')
+        if sentence:reasons.append('Sentence-ending cut')
+        if pause:reasons.append('Speech pause after ending')
+        reasons.append('Whole speech cues preserved; word-timed boundaries used where available. Review the final thought and visual action')
+        if approach=='loop':reasons.append('Loop-friendly tail: short hold after complete speech; check the replay transition')
+        gaps=[{'start':a['end'],'end':b['start']} for a,b in zip(cues[i:j+1],cues[i+1:j+1]) if b['start']-a['end']>=.45]
+        gap_seconds=sum(g['end']-g['start'] for g in gaps)
+        if gaps:reasons.append(f'{len(gaps)} transcript speech gap(s), {gap_seconds:.1f}s total; review pacing')
+        # Transparent transcript-only editorial signals; deliberately avoid
+        # claiming visual humour/action or audio quality from text.
+        words=re.findall(r"[\w']+",text.casefold())
+        unique_ratio=len(set(words))/max(1,len(words))
+        clip_len=max(1.0,end-start)
+        wps=len(words)/clip_len
+        pacing_bonus=2 if 2.0<=wps<=4.5 else 0
+        tail_cues=cues[max(i,j-max(0,(j-i)//4)):j+1]
+        tail_text=' '.join(c['text'] for c in tail_cues)
+        payoff_score=min(4,int('!' in tail_text)*2+int('?' in tail_text)+int(bool(re.search(r'\b(finally|turns out|that.s why|never again|actually worked|won|lost|boom|bro|crazy|insane|worth it|lesson|twist)\b',tail_text,re.I)))*2)
+        outro_penalty=6 if re.search(r'\b(like and subscribe|link in bio|moving on|anyway|so yeah|thanks for watching)\b',tail_text,re.I) else 0
+        if payoff_score>=2:reasons.append('Stronger closing payoff wording')
+        if outro_penalty:reasons.append('Weak or outro-style ending; check where to trim')
+        story_signals=sum(bool(re.search(p,text,re.I)) for p in (
+            r'\b(because|so|therefore|that means)\b', r'\b(but|however|except)\b',
+            r'\b(then|until|finally|turned out)\b', r'[.!?].{0,40}[.!?]'))
+        curiosity=bool(re.search(r'\b(wait|what|why|how|turns out|guess what|the problem)\b',text,re.I))
+        story_score=min(6,story_signals*2)
+        interest_score=min(4,int(curiosity)*2+int('!' in text)+int('?' in text))
+        repetition_penalty=round(max(0,.48-unique_ratio)*10)
+        duration_fit_penalty=abs(clip_len-target)*0.18+(max(0.0,clip_len-25.0)*0.35 if approach in ('tight','campaign') else 0.0)
+        sweet_spot_bonus=4.0 if (approach in ('tight','campaign') and 12.0<=clip_len<=25.0) else 0.0
+        energy_bonus=0.0;energy_quiet=0.0;energy_info=None
+        if audio_energy:
+            from audio_energy import window_energy_score
+            energy_info=window_energy_score(audio_energy,start,end)
+            energy_bonus=energy_info['bonus']*1.35+(3.5 if energy_info.get('opening_hot') else 0.0)
+            energy_quiet=energy_info['quiet_penalty']
+            if energy_info['spikes'] or energy_info['opening_hot']:
+                reasons.append(f"Audio energy: {energy_info['spikes']} reaction spike(s), +{energy_info['peak_above_db']:.1f} dB peak" + (', strong 1-2s opening' if energy_info['opening_hot'] else ''))
+        score=hook*9+min(4,len(matches))+story_score+interest_score+payoff_score*1.5+pacing_bonus+energy_bonus+sweet_spot_bonus+2*int(sentence)+int(pause)-min(6,gap_seconds/clip_len*20)-20*intro-repetition_penalty-outro_penalty-duration_fit_penalty-energy_quiet
+        reasons.append(f'Transcript signals: story {story_score}/6, interest {interest_score}/4, payoff {payoff_score}/4, pace {wps:.1f} w/s, repetition penalty {repetition_penalty}; visual/audio quality still needs review')
+        creative_format=None
+        if approach=='campaign':
+            from campaign_creative import score as creative_score
+            bonus,creative_format=creative_score(cues[i:j+1],opening,campaign)
+            score+=bonus
+            reasons.append('Campaign-guided: '+creative_format+'; tentative transcript signals, not a visual/music judgement')
+            reasons.append('Preserve original dialogue/music, let reactions and punchlines land; review spoilers and the full campaign brief')
+        from title_suggestions import opening_sentence as _opening_sentence
+        hook_label=_opening_sentence(cues[i:j+1],120) or opening[:150]
+        candidates.append({'creative_format':creative_format,'id':uuid.uuid4().hex,'start':round(start,3),'end':round(end,3),
+            'hook':hook_label,'reason':'; '.join(reasons),'rank':score,'hook_score':hook,
+            'ending_review_required':True,'campaign_matches':matches,'feedback':'unreviewed','crop_x':50,
+            'editing_approach':approach,'transcript_score':{'story':story_score,'interest':interest_score,'repetition_penalty':repetition_penalty,'unique_word_ratio':round(unique_ratio,2)},'pacing_review':{'speech_gaps':gaps,'gap_seconds':round(gap_seconds,2),
+                'note':'Transcript gaps may contain reactions or meaningful pauses. Review before removing them; words and internal timing are unchanged.'}})
+    if campaign and campaign.get('topics'):
+        source_matches=topic_match(source_context,campaign)
+        if source_matches:
+            for c in candidates:
+                if not c['campaign_matches']:
+                    c['reason']+='; Source filename matches campaign topic words; scene relevance and approved assets still require review'
+                    c['source_campaign_matches']=source_matches
+        else:candidates=[c for c in candidates if c['campaign_matches']]
+    # Exclude reviewed regions BEFORE choosing the next best five.
+    candidates=[m for m in candidates if all(max(0,min(m['end'],r['end'])-max(m['start'],r['start']))/min(m['end']-m['start'],r['end']-r['start'])<.25 for r in (excluded or []))]
+    chosen=[]
+    for candidate in sorted(candidates,key=lambda c:c['rank'],reverse=True):
+        if all(max(0,min(candidate['end'],c['end'])-max(candidate['start'],c['start'])) /
+               min(candidate['end']-candidate['start'],c['end']-c['start'])<.25 for c in chosen):chosen.append(candidate)
+        if len(chosen)==5:break
+    return chosen
+
+
+def validate_moment(body, duration):
+    try:
+        start, end = float(body["start"]), float(body["end"])
+        crop_x = float(body.get("crop_x", 50))
+        caption_size=float(body.get('caption_size',48));caption_y=float(body.get('caption_y',58.33))
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("Enter start/end times in seconds and a crop position from 0 to 100.") from None
+    if not all(math.isfinite(v) for v in (start, end, crop_x)) or not (0 <= start < end <= duration and 3 <= end-start <= 180 and 0 <= crop_x <= 100):
+        raise ValueError("Choose a 3–180 second moment inside the source. Crop position must be 0–100.")
+    feedback = body.get("feedback", "unreviewed")
+    if feedback not in ("unreviewed", "keep", "reject"):
+        raise ValueError("Choose Keep, Reject or Unreviewed.")
+    if not math.isfinite(caption_size) or not 24<=caption_size<=80 or not math.isfinite(caption_y) or not 15<=caption_y<=85:
+        raise ValueError('Caption size must be 24–80 and vertical position 15–85%.')
+    color=body.get('caption_color','white')
+    if color not in ('white','yellow'):raise ValueError('Choose white or yellow captions.')
+    return {"start": start, "end": end, "hook": str(body.get("hook", "Selected moment"))[:150],
+            "feedback": feedback, "crop_x": crop_x, "note": str(body.get("note", ""))[:1000],
+            'caption_size':caption_size,'caption_y':caption_y,'caption_color':color}
+
+
+def caption_cues(cues, start, end):
+    result = []
+    for cue in cues:
+        if cue["end"] <= start or cue["start"] >= end:
+            continue
+        a, b = max(start,cue["start"])-start, min(end,cue["end"])-start
+        words = cue["text"].split()
+        chunks = [" ".join(words[i:i+6]) for i in range(0,len(words),6)]
+        for i, text in enumerate(chunks):
+            result.append({"start": a+(b-a)*i/len(chunks), "end": a+(b-a)*(i+1)/len(chunks), "text": text})
+    return result
+
+
+def srt_text(cues):
+    def timestamp(seconds):
+        ms = round(seconds*1000); s, ms = divmod(ms,1000); m, s = divmod(s,60); h, m = divmod(m,60)
+        return f"{h:02}:{m:02}:{s:02},{ms:03}"
+    return "\n\n".join(f"{i+1}\n{timestamp(c['start'])} --> {timestamp(c['end'])}\n{c['text']}" for i,c in enumerate(cues))+"\n"
+
+
+def render_pair(source, moment, folder, with_captions=True):
+    folder.mkdir(parents=True, exist_ok=True)
+    silence_note = None
+    if moment.get('trim_silence') and source.get('cues'):
+        from silence_trim import detect_speech_segments, remap_cues, trim_video_to_segments
+        orig_len = moment['end'] - moment['start']
+        segments = detect_speech_segments(source['cues'], moment['start'], moment['end'])
+        kept_len = sum(e - s for s, e in segments)
+        if orig_len - kept_len >= 0.8 and kept_len >= 3.0:
+            trimmed_path = folder / 'trimmed-source.mp4'
+            new_len = trim_video_to_segments(source['video'], moment['start'], segments, trimmed_path, has_audio=source['info']['audio'])
+            remapped = remap_cues(source['cues'], segments, moment['start'])
+            source = dict(source, video=str(trimmed_path), cues=remapped)
+            # Sound-effect, zoom and song timings were set against the untrimmed cut, so they would drift.
+            dropped = [k for k in ('sfx', 'zoom_cuts', 'music') if moment.get(k)]
+            moment = dict(moment, start=0.0, end=round(new_len, 3), sfx=[], zoom_cuts=[], music=None)
+            silence_note = f"Silence trim removed {orig_len - kept_len:.1f}s of dead air across {len(segments)} speech segment(s)."
+            if dropped:
+                silence_note += " Timed " + ", ".join(dropped) + " were skipped because trimming changes the timeline."
+    quality=export_quality(inspect_source(source['video']))
+    from render_enhancements import settings as enhancement_settings,filters as enhancement_filters
+    finishing=enhancement_settings(moment.get('finishing',{}),source.get('campaign'))
+    quality.update(frame_rate='60',finishing=finishing)
+    width,height=quality['width'],quality['height']
+    canvas_scale=width/1080
+    (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
+    cues = caption_cues(source.get("cues", []), moment["start"], moment["end"]) if with_captions else []
+    (folder / "captions.srt").write_text(srt_text(cues), encoding="utf-8")
+    style=moment.get('caption_style','standard')
+    caption_source=source.get('cues',[])
+    if with_captions and style in DYNAMIC_STYLES and source.get('transcript_origin','').startswith('Local') and not any(c.get('words') for c in caption_source):
+        saved=sorted(Path(source['video']).parent.glob('transcript-*/transcript.json'),key=lambda p:p.stat().st_mtime,reverse=True)
+        if saved:
+            try:
+                recovered=normalized_cues(json.loads(saved[0].read_text(encoding='utf-8-sig')),source['info']['duration'],keep_word_times=True)
+                text=lambda items:''.join(''.join(c['text'].split()) for c in items)
+                if text(recovered)==text(caption_source):caption_source=recovered
+            except (OSError,ValueError,KeyError,TypeError):pass
+    visual_cues=reveal_cues(caption_source,moment['start'],moment['end']) if with_captions and style in DYNAMIC_STYLES else cues
+    if style=='cinema':
+        import textwrap
+        visual_cues=[dict(c,text=textwrap.fill(c['text'],width=38,break_long_words=False)) for c in visual_cues]
+    # Check if landscape streamer-playing-game facecam split-screen is active so captions & overlays position cleanly.
+    plan=source.get('campaign')
+    src_w=int(source.get('info',{}).get('width',0) or 0)
+    src_h=int(source.get('info',{}).get('height',0) or 0)
+    facecam=None
+    use_split_screen=False
+    if src_w>src_h and src_w>=640 and moment.get('streamer_split',True) is not False and (not plan or plan.get('layout')!='fit') and not moment.get('auto_reframe'):
+        try:
+            from streamer_cover import detect_facecam, is_gaming_source, clip_has_corner_facecam
+            if is_gaming_source(source, moment=moment, cues=cues or source.get('cues')):
+                facecam=source.get('facecam')
+                if not facecam:
+                    facecam=detect_facecam(source['video'],moment['start'],moment['end'],folder,source_duration=source.get('info',{}).get('duration'))
+                    if facecam:
+                        source['facecam']=facecam
+                if facecam and not clip_has_corner_facecam(source['video'],moment['start'],moment['end'],facecam,folder):
+                    facecam=None
+        except Exception:
+            facecam=None
+        use_split_screen=bool(facecam)
+
+    caption_filter = []
+    if cues:
+        font_candidates = [Path("C:/Windows/Fonts/seguibl.ttf"), Path("C:/Windows/Fonts/ariblk.ttf"), Path("C:/Windows/Fonts/arialbd.ttf")]
+        font = next((p for p in font_candidates if p.exists()), Path("C:/Windows/Fonts/arialbd.ttf"))
+        if not font.exists():
+            raise ValueError("Arial Bold is missing. Render without captions or install the font.")
+        shutil.copyfile(font, folder / "caption-font.ttf")
+        for i, cue in enumerate(visual_cues):
+            (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
+            size=moment.get('caption_size',48)*canvas_scale;color=moment.get('caption_color','white');y=height*moment.get('caption_y',72 if use_split_screen else 58.33)/100
+            appearance=f'fontsize={size}:fontcolor={color}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}'
+            dyn_y=f'{height*(0.72 if use_split_screen else 0.60)}-(text_h/2)'
+            if style in DYNAMIC_STYLES:
+                size=min(62,900/max(1,len(cue['text']))/0.64)*canvas_scale
+                border_w=max(2,round(5*canvas_scale))
+                sh_x=max(1,round(3*canvas_scale));sh_y=max(2,round(4*canvas_scale))
+                appearance=f'fontsize={size}:fontcolor=white:borderw={border_w}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={sh_x}:shadowy={sh_y}:box=0:x=(w-text_w)/2:y={dyn_y}'
+            preset=preset_appearance(style,cue['text'],width,height)
+            if preset:appearance=preset['filter'];size=preset['size']
+            caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-{i}.txt:expansion=none:{appearance}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
+            if style in ('highlight_reveal','mint_focus'):
+                from PIL import ImageFont
+                active=cue.get('active_text',cue['text'])
+                (folder/f'caption-active-{i}.txt').write_text(active,encoding='utf-8')
+                face=ImageFont.truetype(str(font),round(size))
+                x=width/2-float(face.getlength(cue['text']))/2+float(face.getlength(cue.get('prefix','')))
+                active_y=preset['y'] if preset else dyn_y
+                active_color=preset['active_color'] if preset else '0xFFE600'
+                active_bw=max(2,round(5*canvas_scale)) if not preset else max(1,round(3*canvas_scale))
+                caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-active-{i}.txt:expansion=none:fontsize={size}:fontcolor={active_color}:borderw={active_bw}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={max(1,round(3*canvas_scale))}:shadowy={max(2,round(4*canvas_scale))}:box=0:x={x}:y={active_y}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
+    tail = ","+enhancement_filters(finishing)+(","+",".join(caption_filter) if caption_filter else "")
+    music=moment.get('music')
+    if music:
+        if not track_path(source,music).is_file():raise ValueError('Saved soundtrack file is missing. Upload the song again.')
+        (folder/'soundtrack.json').write_text(json.dumps(music,indent=2),encoding='utf-8')
+        (folder/'SOUNDTRACK-CREDITS.md').write_text('Uploaded soundtrack: '+music.get('filename','Song')+'\nSource: owner-supplied local upload. Licence: not verified. The owner is responsible for clearing this music for the intended use.\n',encoding='utf-8')
+    bank=sound_catalog();events=validate_events(moment.get('sfx',[]),moment['end']-moment['start'],bank,source.get('campaign'))
+    if events:
+        (folder/'SOUND-CREDITS.json').write_text(json.dumps([{'event':e,'title':bank[e['sound_id']]['title'],'source_url':bank[e['sound_id']]['source_url'],'license':bank[e['sound_id']]['license']} for e in events],indent=2),encoding='utf-8')
+    warnings = []
+    if silence_note:
+        warnings.append(silence_note)
+    crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{moment['crop_x']/100}:(ih-oh)/2,setsar=1"
+    if moment.get('auto_reframe') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+        from auto_reframe import analyze_crop, dynamic_crop_filter
+        reframe = analyze_crop(source['video'], moment['start'], moment['end'])
+        keyframes = reframe.get('keyframes') or []
+        crop = dynamic_crop_filter(width, height, keyframes, moment['crop_x'])
+        (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
+        warnings.append(f"Auto-reframe tracking applied to crop version ({len(keyframes)} keyframe(s), median X={reframe['crop_x']}%). Review subject framing.")
+    fitted = "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25:steps=2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
+    fitted=fitted.replace("1080:1920",f"{width}:{height}")
+    if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
+    if finishing.get("optical_flow"):warnings.append("Optical flow generates intermediate frames; review faces, fast motion and cuts for warping. CPU rendering can be slow.")
+    if finishing.get("smart_hdr"):warnings.append("Adaptive HDR-style enhancement is SDR colour/contrast processing, not true HDR. Review highlights and skin tones.")
+    if finishing.get("campaign_skipped"):warnings.append("Optical flow/HDR-style processing skipped because campaign rules restrict visual alterations.")
+    if moment.get('music_note'):warnings.append(moment['music_note'])
+    if music:warnings.append('Song mixed under original audio. Zoom changes use detected beat positions; review timing and song clearance before posting.')
+    if style in DYNAMIC_STYLES and any(c.get('estimated') for c in visual_cues):warnings.append('Word-reveal rhythm is estimated from phrase timings. Review synchronisation; word-timed transcription gives more precise reveals.')
+    plan=source.get('campaign')
+    if plan:
+        (folder/'campaign-brief.json').write_text(json.dumps(plan,indent=2),encoding='utf-8')
+        warnings.append('Campaign rules attached. Topic matches are lexical; manually check footage, logos, disclosures and all other instructions.')
+    if with_captions and any(c["start"] < boundary < c["end"] for c in source.get("cues",[]) for boundary in (moment["start"],moment["end"])):
+        warnings.append("A cut crosses a subtitle cue. Check opening/closing caption wording against the audio.")
+    original_audio = None
+    if source["info"]["audio"]:
+        original_audio = folder / "original-cut.wav"
+        run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(moment["start"]),"-i",source["video"],"-t",str(moment["end"]-moment["start"]),"-vn","-c:a","pcm_s16le",str(original_audio)],timeout=90)
+    zooms=moment.get('zoom_cuts',[]) if zoom_allowed(plan) else []
+    if zooms:
+        (folder/'zoom-cuts.json').write_text(json.dumps(zooms,indent=2),encoding='utf-8')
+        warnings.append('Crop version uses 10% punch-ins. Check faces, text and logos near the frame edge. Full-frame version stays unzoomed.')
+    if moment.get('zoom_note'):warnings.append(moment['zoom_note'])
+    if moment.get('zoom_blocked'):warnings.append('Zoom cuts automatically skipped. '+moment.get('zoom_block_reason','Campaign framing directions prohibit them.'))
+    overlay_filter = ""
+    if plan and plan.get('id'):
+        assets_dir = Path(folder).parents[2] / 'campaign-assets' / plan['id']
+        overlays = sorted(assets_dir.glob('*.png')) if assets_dir.is_dir() else []
+        if overlays:
+            shutil.copyfile(overlays[0], folder / 'campaign-overlay.png')
+            ov_w = round(width * (0.34 if use_split_screen else 0.38))
+            ov_y = 'H*0.032' if use_split_screen else 'H*0.08'
+            overlay_filter = f"[pre_ov];movie=campaign-overlay.png,scale={ov_w}:-1[ov];[pre_ov][ov]overlay=(W-w)/2:{ov_y}"
+            warnings.append(f"Campaign overlay applied ({overlays[0].name}) throughout entire clip.")
+
+    hook_banner_filter = ""
+    crop_base = crop_graph(crop, zooms, width, height)
+    if use_split_screen and facecam:
+        from streamer_cover import split_screen_filter, render_hook_banner_png
+        crop_base, split_seam_y = split_screen_filter(src_w, src_h, facecam, width=width, height=height)
+        warnings.append(f"Streamer split-screen framing applied ({facecam.get('corner', 'facecam')} on top + gameplay below).")
+        rules_blob = '\n'.join((plan or {}).get('rules', []))
+        no_extra_text = bool(re.search(r"\b(?:no|without|do not add) (?:text|overlays|graphics|filters)\b", rules_blob, re.I))
+        if moment.get('hook_banner', True) is not False and not no_extra_text:
+            try:
+                from title_suggestions import best_title, short_video_hook
+                pseudo_clip = {
+                    'filename': source.get('filename', ''),
+                    'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
+                    'studio_provenance': {'campaign': plan or {}},
+                }
+                rec_title, _, _ = best_title(pseudo_clip, cues)
+                banner_text = moment.get('hook_banner_text') or short_video_hook(rec_title)
+                banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
+                if banner_info:
+                    banner_y = max(round(height * 0.25), split_seam_y - banner_info['height'] // 2)
+                    hook_banner_filter = f"[pre_hb];movie=hook-banner.png[hb];[pre_hb][hb]overlay=0:{banner_y}"
+            except Exception:
+                hook_banner_filter = ""
+
+    variants=(("crop", crop_base+tail+hook_banner_filter+overlay_filter+"[out]"), ("fit", fitted+tail+overlay_filter+"[out]"))
+    if plan and plan.get('layout')=='fit':variants=variants[1:]
+    if moment.get('render_variant'):variants=tuple((name,graph) for name,graph in variants if name==moment['render_variant'])
+    for variant, graph in variants:
+        if events or music:graph+=';'+audio_graph(events,moment['end']-moment['start'],source['info']['audio'],music)
+        graph_file = folder / f"{variant}-filter.txt"
+        graph_file.write_text(graph, encoding="utf-8")
+        encoder, encoder_extra = detect_video_encoder()
+        threads = _render_threads()
+        def build_command(codec, extra):
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
+                   "-/filter_complex", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *extra, "-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate'], "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
+            if source["info"]["audio"]:
+                cmd += ["-af", "alimiter=limit=0.89:level=false"]
+            if events or music:
+                # Insert additional inputs before filter options; exact file paths come only from the catalog.
+                insert=cmd.index('-/filter_complex');inputs=[]
+                for e in events:inputs+=['-i',bank[e['sound_id']]['path']]
+                if music:inputs+=['-i',str(track_path(source,music))]
+                cmd[insert:insert]=inputs
+                mapping=cmd.index('0:a:0?');cmd[mapping]='[audioout]'
+                if '-af' in cmd:
+                    n=cmd.index('-af');del cmd[n:n+2]
+                n=cmd.index('-t');del cmd[n:n+2]
+                cmd+=['-t',str(moment['end']-moment['start'])]
+            return cmd
+        try:
+            run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=600)
+        except ValueError:
+            if encoder != "h264_mf" or encoder_extra:
+                run(build_command("h264_mf", [])+[f"{variant}.mp4"], cwd=folder, timeout=600)
+            else:
+                raise
+        info = probe(folder / f"{variant}.mp4")
+        if abs(info["duration"] - (moment["end"]-moment["start"])) > .5:
+            raise ValueError("Export duration did not match the selected cut.")
+        # Measured QC stays beside the export; do not label this an editorial review.
+        voyager = shutil.which("voyager")
+        if voyager:
+            try:
+                review_command = [voyager,"media","review",str(folder/f"{variant}.mp4"),"--output",str(folder/f"{variant}-qc"),"--json"]
+                if original_audio:
+                    review_command += ["--audio-source",str(original_audio)]
+                review = run(review_command,timeout=120)
+                (folder/f"{variant}-review.json").write_text(review,encoding="utf-8")
+                report = json.loads(review).get("result",{})
+                if report.get("passed") is False:
+                    warnings.append(f"{variant}: media checks flagged an issue; review before posting.")
+                audio = report.get("audio") or {}
+                if isinstance(audio.get("truePeakDBTP"),(float,int)) and audio["truePeakDBTP"] > -1:
+                    warnings.append(f"{variant}: true peak is above -1 dBTP; check the audio.")
+                if isinstance(audio.get("integratedLUFS"),(float,int)) and not -18 <= audio["integratedLUFS"] <= -10:
+                    warnings.append(f"{variant}: audio is {audio['integratedLUFS']:.1f} LUFS; source level was preserved. Listen before posting.")
+            except (ValueError, subprocess.TimeoutExpired):
+                warnings.append(f"{variant}: automatic media review unavailable; check picture and sound before posting.")
+        else:
+            warnings.append(f"{variant}: Voyager media review is not installed.")
+    if not cues:
+        warnings.append("No burned captions: add a transcript and render again for captions.")
+    return warnings
+
+
+def install_studio(app, store, data, import_export, vault=None):
+    root = data / "studio"; root.mkdir(exist_ok=True)
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-studio")
+    app.config["STUDIO_POOL"] = executor
+    lock = threading.RLock()
+    active_renders={}
+    engagement = Engagement(store)
+
+    def lab_selection(body):
+        platform=body.get('platform','youtube')
+        try:window=int(body.get('window_hours',24))
+        except (TypeError,ValueError):raise ValueError('Choose an observation window.') from None
+        if platform not in ('youtube','instagram') or window not in (24,72,168):
+            raise ValueError('Choose YouTube or Instagram and a 24-hour, 72-hour or 7-day window.')
+        return platform,window
+
+    @app.get('/api/studio/engagement')
+    def engagement_status():
+        platform,window=lab_selection(request.args)
+        return jsonify(engagement.status(platform,window))
+
+    @app.post('/api/studio/engagement/train')
+    def engagement_train():
+        platform,window=lab_selection(request.get_json())
+        engagement.train(platform,window)
+        return jsonify(engagement.status(platform,window))
+    with store.connect() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS studio (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+
+    def save(source):
+        with store.connect() as db:
+            db.execute("INSERT OR REPLACE INTO studio VALUES (?,?)", (source["id"],json.dumps(source)))
+
+    def all_sources():
+        with store.connect() as db:
+            return [json.loads(r["body"]) for r in db.execute("SELECT body FROM studio ORDER BY rowid DESC")]
+
+    def get(id):
+        with store.connect() as db:
+            row = db.execute("SELECT body FROM studio WHERE id=?",(id,)).fetchone()
+        if not row: abort(404)
+        return json.loads(row["body"])
+
+    def public(source):
+        result={k:v for k,v in source.items() if k not in ("video","cues","moment_history","removed_rejected_moments","audio_energy")}
+        reason=zoom_block_reason(source.get('campaign'))
+        result['library_moment_ids']=list(dict.fromkeys(e['moment']['id'] for e in source.get('exports',[]) if e.get('review_archived_at')))
+        result['zoom_policy']=zoom_policy(source)
+        result['music_policy']={'allowed':not bool(music_block_reason(source.get('campaign'))),'reason':music_block_reason(source.get('campaign'))}
+        return result
+
+    def require_idle(source):
+        if source["state"] in ("downloading","inspecting","transcribing","rendering","cancelling","analysing_music","automatic"):
+            raise ValueError("Wait for the current Clip Studio task to finish.")
+
+    # Nothing external is retried on restart. Keep completed exports and feedback.
+    for source in all_sources():
+        if source["state"] in ("downloading","inspecting","transcribing","rendering","cancelling","analysing_music","automatic"):
+            if source.get('automatic_job'):source['automatic_job'].update(state='interrupted',phase='Relay closed during generation. Completed drafts remain available; start a new batch for unfinished work.')
+            source.update(state="interrupted", error="Relay closed during this task. Retry inspection, transcription or rendering; existing files remain.")
+            for export in source.get("exports",[]):
+                if export["state"] in ('rendering','cancelling'): export["state"] = "interrupted"
+            save(source)
+
+    def task(id, action):
+        try:
+            action()
+        except Exception as exc:
+            with lock:
+                source = get(id)
+                source.update(state="error", error=str(exc)[:1500] if isinstance(exc,(ValueError,subprocess.TimeoutExpired)) else "Local processing failed. You can retry; the original is preserved.")
+                for export in source.get("exports",[]):
+                    if export["state"] == "rendering":
+                        export["state"]="error";export['error']=source['error']
+                save(source)
+
+    def inspect(id):
+        source=get(id); info=inspect_source(source["video"])
+        energy=None
+        if info.get("audio"):
+            from audio_energy import analyze_audio_energy
+            energy=analyze_audio_energy(source["video"])
+        with lock:
+            source=get(id);source.update(info=info,audio_energy=energy,state="ready",error="");save(source)
+
+    @app.get("/api/studio")
+    def studio_state():
+        from local_transcription import transcription_available
+        from groq_ai import get_ai_settings
+        ai_st = get_ai_settings(vault) if vault else {}
+        return jsonify(
+            sources=[public(s) for s in all_sources()],
+            local_transcription=bool(transcription_available(shutil.which("voyager")) or (ai_st.get("groq_configured") and ai_st.get("groq_whisper_enabled"))),
+            groq_whisper=bool(ai_st.get("groq_configured") and ai_st.get("groq_whisper_enabled")),
+            squidswift_available=bool(squidswift_executable()),
+        )
+
+    @app.get("/api/studio/jobs")
+    def studio_jobs():
+        jobs = []
+        for s in all_sources():
+            st = (s.get("state") or "").lower()
+            if st in ("inspecting", "transcribing"):
+                jobs.append({
+                    "kind": st,
+                    "source_id": s["id"],
+                    "export_id": "",
+                    "title": s.get("filename") or "Studio video",
+                    "progress_pct": int(s.get("progress_pct") or (35 if st == "transcribing" else 15)),
+                    "progress_stage": s.get("progress_stage") or ("Transcribing audio..." if st == "transcribing" else "Inspecting video..."),
+                })
+            for ex in (s.get("exports") or []):
+                if (ex.get("state") or "").lower() == "rendering":
+                    jobs.append({
+                        "kind": "beat_sync" if ex.get("beat_sync") else "render",
+                        "source_id": s["id"],
+                        "export_id": ex["id"],
+                        "title": (ex.get("moment") or {}).get("hook") or (ex.get("moment") or {}).get("title") or s.get("filename") or "Rendering Short",
+                        "progress_pct": int(ex.get("progress_pct") or 18),
+                        "progress_stage": ex.get("progress_stage") or "Rendering vertical Short...",
+                    })
+        return jsonify(jobs=jobs)
+
+    @app.get('/api/studio/campaigns/<campaign_id>')
+    def studio_campaign_preview(campaign_id):
+        return jsonify(campaign_plan(app.config['CAMPAIGNS'],campaign_id))
+
+    campaign_source_cache = {}
+
+    def _campaign_sources_for(campaign_id, force=False):
+        plan = campaign_plan(app.config['CAMPAIGNS'], campaign_id)
+        key = (campaign_id, plan.get('rules_hash', ''))
+        cached = campaign_source_cache.get(key)
+        if cached and not force and time.time() - cached[0] < 300:
+            return plan, cached[1]
+        from campaign_sources import discover_campaign_sources
+        items = discover_campaign_sources(plan)
+        campaign_source_cache[key] = (time.time(), items)
+        return plan, items
+
+    @app.get('/api/studio/campaigns/<campaign_id>/sources')
+    def studio_campaign_sources(campaign_id):
+        force = request.args.get('refresh') == '1'
+        _, items = _campaign_sources_for(campaign_id, force=force)
+        return jsonify(ok=True, sources=items)
+
+    @app.post('/api/studio/campaigns/<campaign_id>/fetch-source')
+    def fetch_campaign_source(campaign_id):
+        body = request.get_json() or {}
+        source_id = str(body.get('source_id', '')).strip()
+        if not source_id:
+            raise ValueError('Choose a campaign video to import.')
+        plan, items = _campaign_sources_for(campaign_id)
+        item = next((x for x in items if x['id'] == source_id), None)
+        if not item:
+            raise ValueError('That video was not found in the current campaign links. Refresh the list and try again.')
+        if not item.get('downloadable'):
+            raise ValueError(item.get('note') or 'This source cannot be downloaded automatically.')
+        if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+            raise ValueError('Free at least 500 MB before downloading a campaign video.')
+        cid = uuid.uuid4().hex
+        folder = root / cid
+        folder.mkdir()
+        path = folder / 'source.mp4'
+        auto_find = bool(body.get('auto_find'))
+        with lock:
+            source = {
+                'id': cid,
+                'filename': item.get('filename') or 'campaign-source.mp4',
+                'video': str(path),
+                'hash': 'pending-' + cid,
+                'state': 'downloading',
+                'error': '',
+                'moments': [],
+                'exports': [],
+                'cues': [],
+                'transcript_count': 0,
+                'campaign': plan,
+                'editing_approach': 'campaign' if plan.get('rules_complete') else 'tight',
+                'auto_find': auto_find,
+                'campaign_source_url': item.get('url'),
+                'created_at': datetime.now(timezone.utc).isoformat(),
+            }
+            save(source)
+
+        def download_and_prepare():
+            from campaign_sources import download_campaign_source
+            download_campaign_source(item, path, max_bytes=SOURCE_UPLOAD_BYTES)
+            digest = _fast_file_hash(path)
+            with lock:
+                latest = get(cid)
+                if any(s.get('id') != cid and s.get('hash') == digest for s in all_sources()):
+                    path.unlink(missing_ok=True)
+                    raise ValueError('This campaign video is already in Clip Studio.')
+                latest.update(hash=digest, state='inspecting')
+                save(latest)
+            inspect(cid)
+            if auto_find and get(cid).get('info', {}).get('audio'):
+                with lock:
+                    latest = get(cid)
+                    latest.update(state='transcribing')
+                    save(latest)
+                transcribe_work(cid)
+
+        executor.submit(task, cid, download_and_prepare)
+        return jsonify(ok=True, id=cid), 202
+
+    @app.post('/api/studio/<id>/music')
+    def upload_music(id):
+        with lock:
+            source=get(id);require_idle(source)
+            file=request.files.get('music')
+            if not file:
+                body=request.get_json()
+                if body.get('detach'):source.pop('music',None)
+                elif source.get('music'):source['music']=music_settings(source['music'],body)
+                else:raise ValueError('Upload a song first.')
+                save(source);return jsonify(ok=True)
+            if Path(file.filename or '').suffix.lower() not in ('.mp3','.wav','.m4a','.aac','.ogg','.flac'):
+                raise ValueError('Choose an MP3, WAV, M4A, AAC, OGG or FLAC song (up to 100 MB and 10 minutes).')
+            file.stream.seek(0,2);size=file.stream.tell();file.stream.seek(0)
+            if not 0<size<=100*1024**2:raise ValueError('Song must be between 1 byte and 100 MB.')
+            if shutil.disk_usage(data).free<size+256*1024**2:raise ValueError('Free more disk space before uploading music.')
+            token=uuid.uuid4().hex;folder=root/id/('music-'+token);folder.mkdir()
+            path=folder/'track.audio';file.save(path)
+            source.update(state='analysing_music',error='');save(source)
+        def analyse():
+            raw=json.loads(run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(path)],timeout=45))
+            info={'duration':float(raw.get('format',{}).get('duration',0)),'audio':any(x.get('codec_type')=='audio' for x in raw.get('streams',[]))}
+            if not info.get('audio') or not 3<=info['duration']<=600:raise ValueError('Song must contain audio and be 3 seconds to 10 minutes long.')
+            decoded=folder/'analysis.wav'
+            run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path),'-vn','-ac','1','-ar','11025','-c:a','pcm_s16le',str(decoded)],timeout=90)
+            with wave.open(str(decoded),'rb') as w:samples=np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(float)/32768
+            detected=detect_beats(samples)
+            track=dict(id=token,filename=Path(file.filename).name,duration=info['duration'],offset=0,gain_db=-18,**detected)
+            (folder/'beats.json').write_text(json.dumps(track,indent=2),encoding='utf-8')
+            decoded.unlink(missing_ok=True)
+            with lock:
+                latest=get(id);latest.update(music=track,state='ready',error='');save(latest)
+        executor.submit(task,id,analyse)
+        return jsonify(ok=True,state='analysing_music')
+
+    @app.get('/api/studio/<id>/music/audio')
+    def music_audio(id):
+        source=get(id)
+        if not source.get('music'):abort(404)
+        return send_file(track_path(source,source['music']),mimetype={'.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.aac':'audio/aac','.ogg':'audio/ogg','.flac':'audio/flac'}.get(Path(source['music']['filename']).suffix.lower(),'audio/mpeg'),download_name=source['music']['filename'],conditional=True)
+
+    @app.post("/api/studio/sources")
+    def upload_source():
+        campaign_id=request.form.get('campaign_id','')
+        plan=campaign_plan(app.config['CAMPAIGNS'],campaign_id) if campaign_id else None
+        file=request.files.get("video")
+        if not file or not file.filename or Path(file.filename).suffix.lower() != ".mp4":
+            raise ValueError("Choose an MP4 source video (500 MB to 10 GB). Landscape and long videos are supported.")
+        file.stream.seek(0,2)
+        size=file.stream.tell()
+        file.stream.seek(0)
+        check_source_size(size)
+        if shutil.disk_usage(data).free < size + EXPORT_RESERVE_BYTES:
+            raise ValueError("Not enough disk space: leave room for the saved source plus at least 500 MB for exports.")
+        id=uuid.uuid4().hex; folder=root/id;folder.mkdir()
+        path=folder/"source.mp4";file.save(path)
+        with path.open("rb") as handle:
+            digest=hashlib.file_digest(handle,"sha256").hexdigest()
+        with lock:
+            if any(s.get("hash")==digest for s in all_sources()):
+                path.unlink();folder.rmdir();raise ValueError("This source is already in Clip Studio.")
+            source={"id":id,"filename":Path(file.filename).name,"video":str(path),"hash":digest,"state":"inspecting","error":"","moments":[],"exports":[],"cues":[],"transcript_count":0,"created_at":datetime.now(timezone.utc).isoformat()}
+            if plan:source['campaign']=plan
+            source['auto_find']=bool(plan and request.form.get('auto_find')=='on')
+            save(source)
+        def prepare_source():
+            inspect(id)
+            if source['auto_find'] and get(id).get('info',{}).get('audio'):
+                with lock:
+                    latest=get(id);latest.update(state='transcribing');save(latest)
+                transcribe_work(id)
+        executor.submit(task,id,prepare_source)
+        return jsonify(id=id),202
+
+    @app.post("/api/studio/sources/stream")
+    def upload_source_stream():
+        """Zero-RAM 1 MB chunked binary upload for 2-10GB 4K MP4/MOV source videos."""
+        raw_name = request.headers.get("X-Filename") or request.args.get("filename") or f"source-{uuid.uuid4().hex[:8]}.mp4"
+        campaign_id = request.headers.get("X-Campaign-Id") or request.args.get("campaign_id") or ""
+        plan = campaign_plan(app.config["CAMPAIGNS"], campaign_id) if campaign_id else None
+        ext = Path(raw_name).suffix.lower()
+        if ext not in (".mp4", ".mov", ".m4v"):
+            ext = ".mp4"
+        id = uuid.uuid4().hex
+        folder = root / id
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"source{ext}"
+        h = hashlib.sha256()
+        total = 0
+        try:
+            with path.open("wb") as out_fp:
+                while True:
+                    chunk = request.stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out_fp.write(chunk)
+                    h.update(chunk)
+                    total += len(chunk)
+            check_source_size(total)
+            digest = h.hexdigest()
+            with lock:
+                if any(s.get("hash") == digest for s in all_sources()):
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise ValueError("This source is already in Clip Studio.")
+                source = {
+                    "id": id,
+                    "filename": Path(raw_name).name,
+                    "video": str(path),
+                    "hash": digest,
+                    "state": "inspecting",
+                    "progress_pct": 10,
+                    "progress_stage": "Inspecting streamed video...",
+                    "error": "",
+                    "moments": [],
+                    "exports": [],
+                    "cues": [],
+                    "transcript_count": 0,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+                if plan:
+                    source["campaign"] = plan
+                save(source)
+            executor.submit(task, id, lambda: inspect(id))
+            return jsonify(id=id, bytes=total), 202
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    def _fast_file_hash(file_path):
+        """Fast SHA-256 fingerprint using file size + first/last 4 MB (instant even on 10 GB MP4s)."""
+        h = hashlib.sha256()
+        size = file_path.stat().st_size
+        h.update(f"local:{size}:".encode())
+        chunk = 4 * 1024 * 1024
+        with file_path.open("rb") as f:
+            h.update(f.read(chunk))
+            if size > chunk:
+                f.seek(max(chunk, size - chunk))
+                h.update(f.read(chunk))
+        return h.hexdigest()
+
+    @app.post("/api/studio/sources/pick-local")
+    def pick_local_source():
+        if os.name != "nt":
+            raise ValueError("Native file picker is only available on Windows.")
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $f.Opacity = 0; $f.ShowInTaskbar = $false; "
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+            "$d.Title = 'Select source MP4 for Clip Studio (500 MB to 10 GB)'; "
+            "$d.Filter = 'MP4 videos (*.mp4)|*.mp4'; "
+            "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }; "
+            "$f.Dispose()"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        picked = proc.stdout.strip()
+        return jsonify(ok=True, path=picked, cancelled=not bool(picked))
+
+    @app.post("/api/studio/sources/local")
+    def import_local_source():
+        body = request.get_json() or {}
+        raw_path = str(body.get("path", "")).strip().strip('"')
+        if not raw_path:
+            raise ValueError("Choose a local MP4 file path.")
+        local_path = Path(raw_path).resolve()
+        if not local_path.is_file() or local_path.suffix.lower() != ".mp4":
+            raise ValueError("Choose an existing MP4 source video (500 MB to 10 GB).")
+        size = local_path.stat().st_size
+        check_source_size(size)
+        if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+            raise ValueError("Not enough disk space: leave at least 500 MB free for exports.")
+        campaign_id = str(body.get("campaign_id", "")).strip()
+        plan = campaign_plan(app.config['CAMPAIGNS'], campaign_id) if campaign_id else None
+        digest = _fast_file_hash(local_path)
+        id = uuid.uuid4().hex
+        folder = root / id
+        folder.mkdir()
+        with lock:
+            if any(s.get("hash") == digest or s.get("video") == str(local_path) for s in all_sources()):
+                folder.rmdir()
+                raise ValueError("This source is already in Clip Studio.")
+            source = {
+                "id": id,
+                "filename": local_path.name,
+                "video": str(local_path),
+                "linked_local": True,
+                "hash": digest,
+                "state": "inspecting",
+                "error": "",
+                "moments": [],
+                "exports": [],
+                "cues": [],
+                "transcript_count": 0,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if plan:
+                source["campaign"] = plan
+                if plan.get("rules_complete"):
+                    source["editing_approach"] = "campaign"
+            source["auto_find"] = bool(plan and body.get("auto_find"))
+            save(source)
+
+        def prepare_source():
+            inspect(id)
+            if source["auto_find"] and get(id).get("info", {}).get("audio"):
+                with lock:
+                    latest = get(id)
+                    latest.update(state="transcribing")
+                    save(latest)
+                transcribe_work(id)
+
+        executor.submit(task, id, prepare_source)
+        return jsonify(id=id), 202
+
+    def _source_removable(source):
+        """True when nothing is actively in progress and no pending automatic drafts."""
+        if source.get("state") in ("downloading", "inspecting", "transcribing", "rendering", "cancelling", "analysing_music", "automatic"):
+            return False
+        for exp in source.get('exports', []):
+            if exp.get('state') in ('rendering', 'cancelling'):
+                return False
+            if exp.get('automatic') and exp.get('automatic_decision') == 'pending' and exp.get('state') == 'ready':
+                return False
+        return True
+
+    def _delete_source_files(id):
+        folder = (root / id).resolve()
+        if not re.fullmatch(r'[a-f0-9]{32}', id) or not folder.is_relative_to(root.resolve()):
+            raise ValueError('Unsafe source path; nothing was deleted.')
+        if folder.exists():
+            try:
+                shutil.rmtree(folder)
+            except OSError:
+                raise ValueError('Close source files in other apps and try again.') from None
+
+    @app.post('/api/studio/<id>/delete')
+    def delete_source(id):
+        """Remove a source video and all its local files from Clip Studio."""
+        with lock:
+            source = get(id)
+            if not _source_removable(source):
+                raise ValueError(
+                    'Wait for the current task to finish and accept or decline any automatic drafts before removing this source.'
+                )
+            _delete_source_files(id)
+            with store.connect() as db:
+                db.execute('DELETE FROM studio WHERE id=?', (id,))
+        return jsonify(ok=True)
+
+    @app.post('/api/studio/clear-sent')
+    def clear_sent_sources():
+        """Remove all sources whose exports have all been sent to the library (or have none pending)."""
+        removed = 0
+        with lock:
+            sources = all_sources()
+            for source in sources:
+                if not _source_removable(source):
+                    continue
+                # Keep sources that still have un-sent ready exports
+                unsent = [
+                    e for e in source.get('exports', [])
+                    if not e.get('review_archived_at') and e['state'] == 'ready'
+                    and e.get('automatic_decision') != 'declined'
+                ]
+                if unsent:
+                    continue
+                try:
+                    _delete_source_files(source['id'])
+                except ValueError:
+                    continue
+                with store.connect() as db:
+                    db.execute('DELETE FROM studio WHERE id=?', (source['id'],))
+                removed += 1
+        return jsonify(ok=True, removed=removed)
+
+    @app.post("/api/studio/<id>/inspect")
+    def retry_inspect(id):
+        with lock:
+            source=get(id);require_idle(source);source.update(state="inspecting",error="");save(source)
+        executor.submit(task,id,lambda:inspect(id));return jsonify(ok=True),202
+
+    @app.get("/api/studio/<id>/video")
+    def source_video(id):
+        return send_file(get(id)["video"],mimetype="video/mp4",conditional=True)
+
+    def ensure_energy(source):
+        energy=source.get('audio_energy')
+        if not energy and source.get('info',{}).get('audio') and Path(source.get('video','')).is_file():
+            from audio_energy import analyze_audio_energy
+            energy=analyze_audio_energy(source['video'])
+            if energy:source['audio_energy']=energy
+        return energy
+
+    def apply_cues(id,cues,origin):
+        source=get(id)
+        if source.get('campaign'):
+            source['campaign']=campaign_plan(app.config['CAMPAIGNS'],source['campaign']['id'])
+        if source["moments"]:
+            source.setdefault("moment_history",[]).append(source["moments"])
+        energy=ensure_energy(source)
+        source.update(cues=cues, transcript_count=len(cues), transcript_origin=origin, moments=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),source_context=source.get('filename',''),audio_energy=energy),state="ready",error="")
+        bank=sound_catalog()
+        for m in source['moments']:m['sfx']=suggest_events(cues,m,bank,source.get('campaign'))
+        save(source)
+
+    @app.get('/api/studio/sounds')
+    def sound_library():return jsonify(sounds=[{k:v for k,v in sound.items() if k!='path'} for sound in sound_catalog().values()])
+
+    @app.get('/api/studio/sounds/<sound_id>/audio')
+    def sound_audio(sound_id):
+        item=sound_catalog().get(sound_id)
+        if not item:abort(404)
+        return send_file(item['path'],mimetype='audio/mpeg',conditional=True)
+
+    @app.post('/api/studio/<id>/moments/<moment_id>/sounds')
+    def save_sounds(id,moment_id):
+        with lock:
+            source=get(id);require_idle(source)
+            moment=next((m for m in source['moments'] if m['id']==moment_id),None)
+            if not moment:abort(404)
+            body=request.get_json();bank=sound_catalog()
+            events=suggest_events(source.get('cues',[]),moment,bank,source.get('campaign')) if body.get('suggest') is True else body.get('events',[])
+            moment['sfx']=validate_events(events,moment['end']-moment['start'],bank,source.get('campaign'));save(source)
+        return jsonify(ok=True,events=moment['sfx'])
+
+    @app.post('/api/studio/<id>/campaign')
+    def attach_campaign(id):
+        body=request.get_json();campaign_id=body.get('campaign_id','')
+        plan=campaign_plan(app.config['CAMPAIGNS'],campaign_id) if campaign_id else None
+        with lock:
+            source=get(id);require_idle(source)
+            source['campaign']=plan
+            # Existing Keep/Reject decisions and exports remain unchanged.
+            save(source)
+        return jsonify(ok=True)
+
+    def transcribe_work(id):
+        from local_transcription import transcription_command
+        source=get(id)
+        folder=root/id/('transcript-'+uuid.uuid4().hex)
+        used_groq = False
+        if vault is not None:
+            try:
+                from groq_ai import transcribe_via_groq
+                used_groq = transcribe_via_groq(vault, source['video'], folder)
+            except Exception:
+                used_groq = False
+        if not used_groq:
+            cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'))
+            if not cmd:raise ValueError('Local transcription is unavailable. Save a Groq key or import an SRT.')
+            run(cmd,timeout=1800)
+        transcript=json.loads((folder/'transcript.json').read_text(encoding='utf-8-sig'))
+        cues=normalized_cues(transcript,source['info']['duration'],keep_word_times=True)
+        origin_label = 'Groq Whisper Turbo (fast cloud transcription)' if used_groq else 'Local transcription (distil-large-v3 · review the words)'
+        with lock:apply_cues(id,cues,origin_label)
+
+    @app.post("/api/studio/<id>/transcript")
+    def import_transcript(id):
+        with lock:
+            source=get(id);require_idle(source)
+            if not source.get("info"): raise ValueError("Inspect the video first.")
+            cues=parse_srt(str(request.get_json().get("srt","")),source["info"]["duration"])
+            apply_cues(id,cues,"Imported SRT")
+        return jsonify(ok=True)
+
+    @app.post('/api/studio/<id>/moments/remove-rejected')
+    def remove_rejected_moments(id):
+        with lock:
+            source=get(id);require_idle(source)
+            rejected=[m for m in source['moments'] if m.get('feedback')=='reject']
+            if rejected:
+                source.setdefault('removed_rejected_moments',[]).extend(rejected)
+                source['moments']=[m for m in source['moments'] if m.get('feedback')!='reject']
+                save(source)
+        return jsonify(ok=True,removed=len(rejected))
+
+    @app.post('/api/studio/<id>/suggest')
+    def refresh_suggestions(id):
+        with lock:
+            source=get(id);require_idle(source)
+            approach=request.get_json().get('approach',source.get('editing_approach','tight'))
+            if approach not in ('tight','balanced','loop','campaign'):raise ValueError('Choose a valid clipping approach.')
+            source['editing_approach']=approach
+            if not source.get('cues'):raise ValueError('Transcribe or import an SRT first.')
+            if source.get('campaign'):source['campaign']=campaign_plan(app.config['CAMPAIGNS'],source['campaign']['id'])
+            automatic_ids={e['moment']['id'] for e in source.get('exports',[]) if e.get('automatic')}
+            reviewed=[m for m in source['moments'] if m.get('feedback') in ('keep','reject') or m['id'] in automatic_ids]
+            energy=ensure_energy(source)
+            fresh=suggest(source['cues'],source['info']['duration'],source.get('campaign'),approach,excluded=reviewed+source.get('removed_rejected_moments',[]),source_context=source.get('filename',''),audio_energy=energy)
+            bank=sound_catalog()
+            for m in fresh:m['sfx']=suggest_events(source['cues'],m,bank,source.get('campaign'))
+            fresh=[m for m in fresh if all(max(0,min(m['end'],r['end'])-max(m['start'],r['start']))/min(m['end']-m['start'],r['end']-r['start'])<.25 for r in reviewed+source.get('removed_rejected_moments',[]))]
+            source.setdefault('moment_history',[]).append(source['moments'])
+            source['moments']=reviewed+fresh;save(source)
+        return jsonify(ok=True,added=len(fresh),message=f'{len(fresh)} new hook-first suggestions. Kept/rejected moments and exports are preserved.' if fresh else 'No new suitable moments found: check campaign relevance and complete speech boundaries, or select a moment manually.')
+
+    @app.post('/api/studio/<id>/suggest-ai')
+    def refresh_suggestions_ai(id):
+        if vault is None:
+            raise ValueError('Gemini AI is not enabled in this server configuration.')
+        with lock:
+            source = get(id); require_idle(source)
+            if not source.get('cues'):
+                raise ValueError('Transcribe or import an SRT first.')
+            if source.get('campaign'):
+                source['campaign'] = campaign_plan(app.config['CAMPAIGNS'], source['campaign']['id'])
+            automatic_ids = {e['moment']['id'] for e in source.get('exports', []) if e.get('automatic')}
+            reviewed = [m for m in source['moments'] if m.get('feedback') in ('keep', 'reject') or m['id'] in automatic_ids]
+            cues = list(source['cues'])
+            duration = source['info']['duration']
+            campaign = source.get('campaign')
+            excluded = reviewed + source.get('removed_rejected_moments', [])
+        from groq_ai import suggest_moments_unified, get_ai_settings
+        fresh = suggest_moments_unified(vault, cues, duration, campaign=campaign, excluded=excluded)
+        ai_label = get_ai_settings(vault).get("active_label", "AI")
+        with lock:
+            source = get(id); require_idle(source)
+            bank = sound_catalog()
+            for m in fresh:
+                m['sfx'] = suggest_events(source['cues'], m, bank, source.get('campaign'))
+            automatic_ids = {e['moment']['id'] for e in source.get('exports', []) if e.get('automatic')}
+            reviewed = [m for m in source['moments'] if m.get('feedback') in ('keep', 'reject') or m['id'] in automatic_ids]
+            source.setdefault('moment_history', []).append(source['moments'])
+            source['moments'] = reviewed + fresh
+            save(source)
+        return jsonify(ok=True, added=len(fresh), message=f'{len(fresh)} new {ai_label} suggestions added.')
+
+    @app.get("/api/studio/<id>/transcript")
+    def read_transcript(id):
+        return jsonify(srt=srt_text(get(id).get("cues",[])))
+
+    @app.post("/api/studio/<id>/transcribe")
+    def transcribe(id):
+        from local_transcription import transcription_available
+        with lock:
+            source=get(id);require_idle(source)
+            if not source.get("info",{}).get("audio"): raise ValueError("This source has no audio. Add moments manually.")
+            if not transcription_available(shutil.which("voyager")): raise ValueError("Local transcription is unavailable, or import an SRT.")
+            source.update(state="transcribing",error="");save(source)
+        executor.submit(task,id,lambda:transcribe_work(id));return jsonify(ok=True),202
+
+    @app.post("/api/studio/<id>/moments")
+    def save_moment(id):
+        with lock:
+            source=get(id);require_idle(source)
+            if not source.get("info"): raise ValueError("Inspect the source first.")
+            body=request.get_json();moment=validate_moment(body,source["info"]["duration"])
+            existing=next((m for m in source["moments"] if m["id"]==body.get("id")),None)
+            if body.get("id") and not existing: abort(404)
+            if existing:
+                existing.update(moment)
+                for key in ('predicted_watch_ratio','model_platform','model_window'):
+                    existing.pop(key,None)
+            else:
+                moment.update(id=uuid.uuid4().hex,reason="Manually selected",rank=None);source["moments"].append(moment)
+            save(source)
+        return jsonify(ok=True)
+
+    @app.post("/api/studio/<id>/auto-reframe")
+    def auto_reframe_route(id):
+        with lock:
+            source = get(id)
+            if not source.get("info"):
+                raise ValueError("Inspect the source first.")
+            video_path = source["video"]
+            duration = source["info"]["duration"]
+        body = request.get_json() or {}
+        try:
+            start = max(0.0, min(duration, float(body.get("start", 0))))
+            end = max(start + 0.5, min(duration, float(body.get("end", duration))))
+        except (TypeError, ValueError):
+            raise ValueError("Provide valid start and end times.") from None
+        from auto_reframe import analyze_crop
+        result = analyze_crop(video_path, start, end)
+        return jsonify(ok=True, **result)
+
+    @app.post("/api/studio/<id>/render")
+    def render(id):
+        with lock:
+            source=get(id);require_idle(source);body=request.get_json()
+            if source.get('campaign'):source['campaign']=campaign_plan(app.config['CAMPAIGNS'],source['campaign']['id'])
+            moment=next((m for m in source["moments"] if m["id"]==body.get("moment_id")),None)
+            if not moment or moment.get("feedback") != "keep": raise ValueError("Save this moment with Keep before rendering.")
+            if body.get('editorial_review') is not True:raise ValueError('Watch the complete cut and confirm: engaging opening, funny or active action moment, and a clean ending before exporting.')
+            with_captions=body.get("captions",True) is not False
+            editorial_review={'confirmed_at':datetime.now(timezone.utc).isoformat(),'criteria':'Engaging opening, funny or active action moment, clean ending','kind':'owner_review'}
+            caption_style=body.get('caption_style','clean_reveal')
+            if caption_style not in ALL_STYLES:raise ValueError('Choose a valid caption style.')
+            check_campaign(source.get('campaign'),moment,with_captions)
+            plan=source.get('campaign')
+            if plan and plan.get('topics'):
+                speech=' '.join(c['text'] for c in source.get('cues',[]) if c['start']<moment['end'] and c['end']>moment['start'])
+                if not topic_match(speech,plan) and not topic_match(source.get('filename',''),plan):raise ValueError('The selected speech has no campaign topic matches. Review the campaign brief and choose relevant footage before rendering.')
+            if with_captions and not source.get("cues"): raise ValueError("Transcribe or import an SRT first, or turn captions off.")
+            if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES: raise ValueError("Free at least 500 MB before rendering.")
+            export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"captions":with_captions,"editorial_review":editorial_review,"warnings":[],"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
+            export['moment']['auto_reframe']=bool(body.get('auto_reframe'))
+            export['moment']['trim_silence']=bool(body.get('trim_silence'))
+            export['moment']['caption_style']=reserve_caption_style(store) if with_captions else caption_style
+            policy=zoom_policy(source)
+            from render_enhancements import settings as enhancement_settings
+            export['moment']['finishing']=enhancement_settings(body,source.get('campaign'))
+            requested_zooms=body.get('zoom_cuts',policy['default_on']) is True
+            if not requested_zooms and not policy['default_on']:export['moment']['zoom_note']=policy['reason']
+            music=source.get('music')
+            blocked_music=music_block_reason(source.get('campaign'))
+            if music and blocked_music:
+                export['moment']['music_note']='Song automatically skipped. '+blocked_music
+                music=None
+            if music:
+                duration=moment['end']-moment['start']
+                if music['duration']-music['offset']<duration:raise ValueError('The song ends before this cut. Choose an earlier song offset or a longer track.')
+                export['moment']['music']=dict(music)
+            beats=relative_beats(music,moment['end']-moment['start']) if music else None
+            export['moment']['zoom_cuts']=plan_zoom_cuts(source.get('cues',[]),moment,source.get('campaign'),beats=beats) if requested_zooms else []
+            if music and requested_zooms and not export['moment']['zoom_cuts'] and zoom_allowed(source.get('campaign')):
+                export['moment']['music_note']='No suitable emphasis point with a nearby detected song beat. Zoom cuts skipped; music continues without forced zooms.' 
+            export['moment']['zoom_blocked']=not zoom_allowed(source.get('campaign'))
+            export['moment']['zoom_block_reason']=zoom_block_reason(source.get('campaign'))
+            export['moment']['sfx']=validate_events(moment.get('sfx',[]) if body.get('sound_effects') is True else [],moment['end']-moment['start'],sound_catalog(),source.get('campaign'))
+            if source.get('campaign'):
+                export['campaign']=source['campaign']
+                export['variants']=['fit'] if source['campaign']['layout']=='fit' else ['crop','fit']
+            auto_send = bool(body.get('auto_send_to_library'))
+            if body.get('caption_style') in ALL_STYLES and body.get('explicit_caption_style'):
+                export['moment']['caption_style'] = body['caption_style']
+            export['fps'] = 60 if int(body.get('fps') or 60) >= 60 else 30
+            export['progress_pct'] = 12
+            export['progress_stage'] = 'Preparing vertical Short...'
+            source["exports"].append(export);source.update(state="rendering",error="");save(source)
+            key=(id,export['id']);control={'cancel':threading.Event(),'future':None};active_renders[key]=control
+        def work():
+            render_context.cancel=control['cancel']
+            try:
+                check_render_cancelled()
+                folder=root/id/export["id"]
+                with lock:
+                    latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
+                    entry.update(progress_pct=42,progress_stage=f"Rendering {export['fps']}fps Short...");save(latest)
+                warnings=render_pair(source,export['moment'],folder,with_captions)
+                auto_clip_id = None
+                if auto_send:
+                    with lock:
+                        latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
+                        entry.update(progress_pct=88,progress_stage="Auto-dropping into Video Library...");save(latest)
+                    pref_variant = (export.get('variants') or ['crop'])[0]
+                    out_mp4 = folder / f"{pref_variant}.mp4"
+                    if out_mp4.is_file():
+                        prov = {'source_id': source['id'], 'moment_id': export['moment']['id'], 'export_id': export['id'], 'variant': pref_variant}
+                        if export.get('campaign'):
+                            prov['campaign'] = export['campaign']
+                        auto_clip_id = import_export(out_mp4, export['moment'].get('hook') or export['moment'].get('title') or source['filename'], source['filename'], [], prov)
+                with lock:
+                    check_render_cancelled()
+                    latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
+                    entry.update(state="ready",warnings=warnings,progress_pct=100,progress_stage="Done")
+                    if auto_clip_id:
+                        entry['sent_clip_id'] = auto_clip_id
+                        entry['review_archived_at'] = datetime.now(timezone.utc).isoformat()
+                        entry.setdefault('library_receipts',[]).append({'clip_id':auto_clip_id,'variant':(export.get('variants') or ['crop'])[0],'added_at':entry['review_archived_at']})
+                    latest.update(state="ready",error="");save(latest)
+            except RenderCancelled:
+                with lock:
+                    latest=get(id);entry=next(e for e in latest['exports'] if e['id']==export['id'])
+                    entry.update(state='cancelled',error='',progress_pct=0,progress_stage='Cancelled');latest.update(state='ready',error='');save(latest)
+            finally:
+                render_context.cancel=None
+                with lock:active_renders.pop(key,None)
+        future=executor.submit(task,id,work)
+        with lock:
+            if key in active_renders:control['future']=future
+        return jsonify(ok=True,export_id=export['id']),202
+
+    @app.post('/api/studio/<id>/beat-sync')
+    def render_beat_sync(id):
+        """1-Tap Beat-Sync Montage (Edits-Only Mode): cuts shots chronologically on music beats."""
+        from beat_sync import build_edits_only_montage
+        from background_music import get_track
+        with lock:
+            source = get(id); require_idle(source)
+            if not source.get('info') or not source['info'].get('duration'):
+                raise ValueError('Inspect the video first before creating a Beat-Sync montage.')
+            body = request.get_json(silent=True) or {}
+            fps = 60 if int(body.get('fps') or 30) >= 60 else 30
+            target_dur = float(body.get('duration') or 22.0)
+            track_id = str(body.get('track_id') or '').strip()
+            auto_send = body.get('auto_send_to_library', True) is not False
+            music_path = None
+            music_label = 'Source rhythm'
+            if track_id:
+                track_info = get_track(data, track_id)
+                if not track_info or not track_info.get('path'):
+                    raise ValueError('Selected music track was not found in your Offloaded Music Library.')
+                music_path = track_info['path']
+                music_label = track_info.get('name') or Path(music_path).stem
+            export_id = uuid.uuid4().hex
+            export = {
+                'id': export_id,
+                'state': 'rendering',
+                'beat_sync': True,
+                'mode': 'edits_only',
+                'fps': fps,
+                'progress_pct': 8,
+                'progress_stage': 'Starting Beat-Sync Edits-Only...',
+                'variants': ['crop'],
+                'moment': {
+                    'id': uuid.uuid4().hex,
+                    'start': 0.0,
+                    'end': min(target_dur, float(source['info']['duration'])),
+                    'hook': f"{Path(source.get('filename', 'Edit')).stem} — Beat-Sync Edit",
+                    'title': f"Beat-Sync Edit ({music_label})",
+                    'reason': 'Edits-Only chronological beat-synced montage',
+                },
+                'captions': False,
+                'warnings': [],
+            }
+            if source.get('campaign'):
+                export['campaign'] = source['campaign']
+            source['exports'].append(export)
+            source.update(state='rendering', error='')
+            save(source)
+            src_video = source['video']
+            src_dur = float(source['info']['duration'])
+            src_name = source.get('filename', 'video.mp4')
+            src_camp = source.get('campaign')
+
+        def work():
+            def on_prog(pct, stage):
+                with lock:
+                    latest = get(id)
+                    entry = next((e for e in latest['exports'] if e['id'] == export_id), None)
+                    if entry:
+                        entry.update(progress_pct=int(pct), progress_stage=str(stage))
+                        save(latest)
+
+            folder = root / id / export_id
+            folder.mkdir(parents=True, exist_ok=True)
+            out_mp4 = folder / 'crop.mp4'
+            stats = build_edits_only_montage(
+                src_video,
+                src_dur,
+                out_mp4,
+                music_path=music_path,
+                fps=fps,
+                target_duration=target_dur,
+                progress_cb=on_prog,
+            )
+            clip_id = None
+            if auto_send and out_mp4.is_file():
+                on_prog(94, 'Dropping into Video Library...')
+                prov = {'source_id': id, 'moment_id': export['moment']['id'], 'export_id': export_id, 'variant': 'crop', 'beat_sync': True}
+                if src_camp:
+                    prov['campaign'] = src_camp
+                clip_id = import_export(out_mp4, export['moment']['hook'], src_name, [], prov)
+            with lock:
+                latest = get(id)
+                entry = next(e for e in latest['exports'] if e['id'] == export_id)
+                entry.update(state='ready', progress_pct=100, progress_stage='Done', beat_stats=stats)
+                if clip_id:
+                    entry['sent_clip_id'] = clip_id
+                    entry['review_archived_at'] = datetime.now(timezone.utc).isoformat()
+                latest.update(state='ready', error='')
+                save(latest)
+
+        executor.submit(task, id, work)
+        return jsonify(ok=True, export_id=export_id), 202
+
+    @app.post('/api/studio/<id>/exports/<export_id>/cancel')
+    def cancel_export(id,export_id):
+        with lock:
+            source=get(id);entry=next((e for e in source['exports'] if e['id']==export_id),None)
+            if not entry:abort(404)
+            if entry['state'] not in ('rendering','cancelling'):return jsonify(ok=True,state=entry['state'])
+            control=active_renders.get((id,export_id))
+            if not control:raise ValueError('This render is not active in this Relay session. Refresh the page.')
+            control['cancel'].set()
+            future=control['future']
+            if future is not None and future.cancel():
+                entry['state']='cancelled';source.update(state='ready',error='');active_renders.pop((id,export_id),None)
+            else:entry['state']='cancelling';source['state']='cancelling'
+            save(source)
+        return jsonify(ok=True,state=entry['state'])
+
+    @app.post('/api/studio/<id>/exports/<export_id>/retry')
+    def retry_export(id, export_id):
+        with lock:
+            source = get(id); require_idle(source)
+            entry = next((e for e in source['exports'] if e['id'] == export_id), None)
+            if not entry:
+                abort(404)
+            if entry['state'] not in ('error', 'interrupted', 'cancelled'):
+                raise ValueError('Only failed, interrupted or cancelled exports can be retried.')
+            if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+                raise ValueError('Free at least 500 MB before rendering.')
+            folder = (root / id / export_id).resolve()
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+            entry.update(state='rendering', error='', warnings=[])
+            source.update(state='rendering', error='')
+            save(source)
+            snapshot = dict(source)
+            moment_snap = dict(entry['moment'])
+            with_captions = entry.get('captions', True)
+            key = (id, export_id)
+            control = {'cancel': threading.Event(), 'future': None}
+            active_renders[key] = control
+
+        def work():
+            render_context.cancel = control['cancel']
+            try:
+                warnings = render_pair(snapshot, moment_snap, root / id / export_id, with_captions)
+                with lock:
+                    latest = get(id)
+                    saved = next(e for e in latest['exports'] if e['id'] == export_id)
+                    saved.update(state='ready', error='', warnings=warnings)
+                    latest.update(state='ready', error='')
+                    save(latest)
+            except RenderCancelled:
+                with lock:
+                    latest = get(id)
+                    saved = next(e for e in latest['exports'] if e['id'] == export_id)
+                    saved.update(state='cancelled', error='')
+                    latest.update(state='ready', error='')
+                    save(latest)
+            finally:
+                render_context.cancel = None
+                with lock:
+                    active_renders.pop(key, None)
+
+        future = executor.submit(task, id, work)
+        with lock:
+            if key in active_renders:
+                control['future'] = future
+        return jsonify(ok=True), 202
+
+    @app.post('/api/studio/<id>/exports/<export_id>/delete')
+    def delete_export(id,export_id):
+        with lock:
+            source=get(id);entry=next((e for e in source['exports'] if e['id']==export_id),None)
+            if not entry:abort(404)
+            if entry.get('automatic') and entry.get('automatic_decision')=='pending' and entry['state']=='ready':raise ValueError('Accept or Decline this automatic draft first. Decline preserves the decision history.')
+            if entry['state'] in ('rendering','cancelling') or (id,export_id) in active_renders:raise ValueError('Cancel this render and wait for it to stop before deleting.')
+            folder=(root/id/export_id).resolve();parent=(root/id).resolve()
+            if not re.fullmatch(r'[a-f0-9]{32}',id) or not re.fullmatch(r'[a-f0-9]{32}',export_id) or folder.parent!=parent or not folder.is_relative_to(root.resolve()) or not folder.is_relative_to(Path(__file__).resolve().parent.parent):
+                raise ValueError('Unsafe export path; nothing was deleted.')
+            if folder.exists():
+                try:shutil.rmtree(folder)
+                except OSError:raise ValueError('Close the export in other apps and try deleting again.') from None
+            source['exports']=[e for e in source['exports'] if e['id']!=export_id];save(source)
+        return jsonify(ok=True)
+
+    def export_file(id,export_id,variant):
+        source=get(id);export=next((e for e in source["exports"] if e["id"]==export_id),None)
+        if not export or export["state"] != "ready" or variant not in ("crop","fit","captions"): abort(404)
+        if variant!='captions' and variant not in export.get('variants',['crop','fit']):abort(404)
+        return source,export,root/id/export_id/("captions.srt" if variant=="captions" else variant+".mp4")
+
+    @app.get("/api/studio/<id>/exports/<export_id>/<variant>")
+    def download_export(id,export_id,variant):
+        _,_,path=export_file(id,export_id,variant)
+        return send_file(path,mimetype="application/x-subrip" if variant=="captions" else "video/mp4",as_attachment=request.args.get("download")=="1",download_name=f"clip-{export_id[:8]}-{path.name}",conditional=True)
+
+    @app.post('/api/studio/<id>/exports/<export_id>/<variant>/squidswift')
+    def edit_in_squidswift(id,export_id,variant):
+        if variant not in ('crop','fit'):abort(404)
+        _,_,path=export_file(id,export_id,variant)
+        exe=squidswift_executable()
+        if not exe:raise ValueError('SquidSwift is not installed in its expected location. Install it for this Windows account first.')
+        if not path.is_file():raise ValueError('The exported MP4 is missing. Render this moment again first.')
+        # Only a validated Relay export goes to the documented media-file argument.
+        # Do not use --insert: the owner controls their existing editor timeline.
+        try:
+            process=subprocess.Popen([str(exe),'--maximized',str(path.resolve())],cwd=exe.parent,
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except OSError:raise ValueError('SquidSwift could not be opened. Try its Desktop shortcut and then retry.') from None
+        with lock:
+            source=get(id)
+            source.setdefault('editor_handoffs',[]).append({'editor':'SquidSwift','export_id':export_id,'variant':variant,
+                'launched_at':datetime.now(timezone.utc).isoformat(),'pid':process.pid})
+            save(source)
+        return jsonify(ok=True,message='Sent to SquidSwift. Export your finished edit as a new MP4, then import it into Relay’s video library. Nothing was posted.')
+
+    @app.post("/api/studio/<id>/exports/<export_id>/<variant>/send")
+    def send_to_library(id,export_id,variant):
+        if variant not in ("crop","fit"): abort(404)
+        source,export,path=export_file(id,export_id,variant)
+        if export.get('automatic') and export.get('automatic_decision')!='accepted':raise ValueError('Use Accept or Decline on this automatic draft before adding it to the library.')
+        check_campaign(export.get('campaign'),export['moment'],export.get('captions',True),variant)
+        provenance={'source_id':source['id'],'moment_id':export['moment']['id'],'export_id':export['id'],'variant':variant,'features':export.get('engagement_features') if export.get('engagement_feature_kind')=='transcript' else None}
+        if export.get('campaign'):provenance['campaign']=export['campaign']
+        clip_id=import_export(path,export["moment"]["hook"],source["filename"],request.get_json().get("platforms",[]),provenance)
+        # Hide only after the library import succeeds. Preserve files and provenance.
+        with lock:
+            latest=get(id)
+            saved=next(e for e in latest['exports'] if e['id']==export_id)
+            saved['review_archived_at']=datetime.now(timezone.utc).isoformat()
+            saved.setdefault('library_receipts',[]).append({'clip_id':clip_id,'variant':variant,'added_at':saved['review_archived_at']})
+            save(latest)
+        return jsonify(ok=True,id=clip_id)
+
+    @app.post('/api/studio/<id>/exports/<export_id>/<variant>/results')
+    def record_engagement(id,export_id,variant):
+        if variant not in ('crop','fit'):abort(404)
+        source,export,_=export_file(id,export_id,variant)
+        body=request.get_json()
+        engagement.record(source,export,variant,body)
+        with lock:
+            for saved in all_sources():
+                changed=False
+                for moment in saved['moments']:
+                    if moment.get('model_platform')==body['platform'] and moment.get('model_window')==body.get('window_hours',24):
+                        for key in ('predicted_watch_ratio','model_platform','model_window'):
+                            moment.pop(key,None)
+                        changed=True
+                if changed:save(saved)
+        return jsonify(ok=True)
+
+    @app.post('/api/studio/<id>/rank')
+    def rank_engagement(id):
+        body=request.get_json()
+        if body.get('channel'):
+            platform=body['channel'];window='day_7_to_9'
+            model=app.config['POST_LAB'].model(platform)
+        else:
+            platform,window=lab_selection(body)
+            model=engagement.model(platform,window)
+        if not model or not model.get('active'):
+            raise ValueError('No usable model yet. Record results and train; the model must beat the average baseline on held-out source videos.')
+        with lock:
+            source=get(id);require_idle(source)
+            for moment in source['moments']:
+                moment.update(predicted_watch_ratio=predict(model,features(moment,source.get('cues',[]))),model_platform=platform.split(':')[0],model_window=window,model_channel=body.get('channel'))
+            source['moments'].sort(key=lambda m:m['predicted_watch_ratio'],reverse=True)
+            save(source)
+        return jsonify(ok=True)
+
+    @app.get("/studio")
+    def studio_page():
+        return send_file(Path(__file__).parent / "static" / "studio.html")
+
+    from automatic_clipping import install as install_automatic_clipping
+    install_automatic_clipping(app,store,data,{
+        'get':get,'save':save,'lock':lock,'require_idle':require_idle,
+        'root':root,'executor':executor,'render_context':render_context,
+        'check_cancelled':check_render_cancelled,'run':lambda *a,**kw:run(*a,**kw),'normalized_cues':normalized_cues,
+        'suggest':suggest,'features':features,'render_pair':lambda *args:render_pair(*args),
+        'plan_zooms':plan_zoom_cuts,'import_export':import_export,
+    })

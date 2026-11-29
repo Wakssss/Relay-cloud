@@ -1,0 +1,14 @@
+services:
+  relay:
+    build: .
+    container_name: relay-studio
+    restart: unless-stopped
+    ports:
+      - "8767:8767"
+    volumes:
+      - ./relay-data:/data
+    environment:
+      - RELAY_PORT=8767
+      - RELAY_DATA_DIR=/data
+      # Optional: set a strong secret if exposing over public HTTPS without Tailscale
+      # - RELAY_CLOUD_TOKEN=your-long-secret-token

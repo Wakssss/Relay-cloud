@@ -1,0 +1,431 @@
+"""Browser-bound OAuth for accounts owned/authorized by the app user."""
+
+import base64
+import hashlib
+from html import escape
+import json
+import re
+import secrets
+import threading
+import time
+from urllib.parse import urlencode
+
+from flask import Blueprint, request, jsonify, redirect
+import requests
+
+from publisher import decoded, ProviderError, META, META_VERSION, GOOGLE, PLATFORMS
+
+GOOGLE_SCOPES = (
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+)
+META_SCOPES = (
+    "pages_show_list",
+    "pages_read_engagement",
+    "instagram_basic",
+    "instagram_content_publish",
+)
+
+
+def install_connections(app, vault, store, publisher_factory, session=None):
+    http = session or requests.Session()
+    routes = Blueprint("connections", __name__)
+    pending = {}
+    lock = threading.Lock()
+
+    def disarm():
+        settings = store.settings()
+        settings.update(armed=False, auto=False)
+        store.save_settings(settings)
+
+    @routes.post("/api/connections/config")
+    def config():
+        body = request.get_json()
+        text = str(body.get("google_client_json", "")).strip()
+        if text:
+            try:
+                parsed = json.loads(text)
+                google = parsed.get("installed") or parsed.get("web")
+                if (
+                    not google
+                    or not google.get("client_id")
+                    or not google.get("client_secret")
+                ):
+                    raise ValueError()
+            except (ValueError, AttributeError, TypeError):
+                raise ValueError(
+                    "Choose the OAuth client JSON downloaded from your Google Cloud project."
+                ) from None
+            safe = {k: google[k] for k in ("client_id", "client_secret")}
+            if safe != vault.get("youtube_config"):
+                vault.set("youtube_config", safe)
+                vault.set("youtube", None)
+                disarm()
+        current = vault.get("instagram_config", {})
+        meta_requested = bool(
+            current
+            or str(body.get("meta_app_id", "")).strip()
+            or str(body.get("meta_app_secret", "")).strip()
+        )
+        for key, field in [
+            ("app_id", "meta_app_id"),
+            ("app_secret", "meta_app_secret"),
+            ("config_id", "meta_config_id"),
+            ("version", "meta_version"),
+        ]:
+            value = str(body.get(field, "")).strip()
+            if value and meta_requested:
+                current[key] = value
+        if current:
+            if not str(current.get("app_id", "")).isdigit():
+                raise ValueError("Meta App ID must be numeric.")
+            if not re.fullmatch(r"v\d+\.\d+", current.get("version", META_VERSION)):
+                raise ValueError("Use a Meta API version such as v27.0.")
+            if current != vault.get("instagram_config"):
+                vault.set("instagram_config", current)
+                vault.set("instagram", None)
+                vault.set("meta_pages", None)
+                disarm()
+        return jsonify(ok=True)
+
+    @routes.post("/api/connections/<platform>/start")
+    def start(platform):
+        if platform not in PLATFORMS:
+            raise ValueError("TikTok is manual only.")
+        config = vault.get(platform + "_config", {})
+        if platform == "youtube" and not config.get("client_id"):
+            raise ValueError(
+                "Save your Google OAuth client JSON first. Open the setup guide below."
+            )
+        if platform == "instagram" and not (
+            config.get("app_id") and config.get("app_secret")
+        ):
+            raise ValueError(
+                "Save your Meta App ID and App Secret first. Open the setup guide below."
+            )
+        state = secrets.token_urlsafe(32)
+        binding = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(48)
+        callback = request.host_url.rstrip("/") + "/auth/" + platform + "/callback"
+        with lock:
+            for k in list(pending):
+                if pending[k]["expires"] < time.time():
+                    pending.pop(k)
+            pending[state] = {
+                "platform": platform,
+                "binding": binding,
+                "expires": time.time() + 600,
+                "verifier": verifier,
+                "callback": callback,
+            }
+        if platform == "youtube":
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                .rstrip(b"=")
+                .decode()
+            )
+            url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
+                {
+                    "client_id": config["client_id"],
+                    "redirect_uri": callback,
+                    "response_type": "code",
+                    "scope": " ".join(GOOGLE_SCOPES),
+                    "state": state,
+                    "access_type": "offline",
+                    "prompt": "consent",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                }
+            )
+        else:
+            params = {
+                "client_id": config["app_id"],
+                "redirect_uri": callback,
+                "response_type": "code",
+                "scope": ",".join(META_SCOPES),
+                "state": state,
+            }
+            if config.get("config_id"):
+                params["config_id"] = config["config_id"]
+            url = (
+                "https://www.facebook.com/"
+                + config.get("version", META_VERSION)
+                + "/dialog/oauth?"
+                + urlencode(params)
+            )
+        response = jsonify(url=url)
+        response.set_cookie(
+            "relay_oauth_" + state[:12],
+            binding,
+            httponly=True,
+            samesite="Lax",
+            secure=request.is_secure,
+            max_age=600,
+            path="/auth/",
+        )
+        return response
+
+    @routes.get("/auth/<platform>/callback")
+    def callback(platform):
+        state = request.args.get("state", "")
+        with lock:
+            item = pending.pop(state, None)
+        binding = request.cookies.get("relay_oauth_" + state[:12], "")
+        if (
+            not item
+            or item["platform"] != platform
+            or item["expires"] < time.time()
+            or not secrets.compare_digest(binding, item["binding"])
+        ):
+            return (
+                "Connection expired or browser did not match. Return to Relay and Connect again.",
+                400,
+            )
+        if request.args.get("error") or not request.args.get("code"):
+            return (
+                "Account permission was not granted. Return to Relay to try again.",
+                400,
+            )
+        config = vault.get(platform + "_config", {})
+        try:
+            if platform == "youtube":
+                tokens = decoded(
+                    http.post(
+                        "https://oauth2.googleapis.com/token",
+                        data={
+                            "grant_type": "authorization_code",
+                            "code": request.args["code"],
+                            "client_id": config["client_id"],
+                            "client_secret": config["client_secret"],
+                            "redirect_uri": item["callback"],
+                            "code_verifier": item["verifier"],
+                        },
+                        timeout=(15, 45),
+                    ),
+                    "Google sign-in",
+                )
+                granted = set(tokens.get("scope", "").split())
+                if not set(GOOGLE_SCOPES) <= granted:
+                    raise ProviderError(
+                        "Grant both YouTube upload and channel-read permissions, then reconnect."
+                    )
+                if not tokens.get("refresh_token"):
+                    raise ProviderError(
+                        "Google did not grant offline access. Reconnect and grant the requested access."
+                    )
+                channels = decoded(
+                    http.get(
+                        GOOGLE + "/youtube/v3/channels",
+                        params={"part": "snippet", "mine": "true"},
+                        headers={"Authorization": "Bearer " + tokens["access_token"]},
+                        timeout=(15, 45),
+                    ),
+                    "YouTube channel lookup",
+                ).get("items", [])
+                if len(channels) != 1:
+                    raise ProviderError(
+                        "Choose one YouTube channel during sign-in and connect again."
+                    )
+                channel = channels[0]
+                vault.set(
+                    "youtube",
+                    {
+                        "id": channel["id"],
+                        "name": channel["snippet"]["title"],
+                        "access_token": tokens["access_token"],
+                        "refresh_token": tokens["refresh_token"],
+                        "scopes": sorted(granted),
+                        "refresh_token_expires_at": time.time()+float(tokens["refresh_token_expires_in"]) if tokens.get("refresh_token_expires_in") else 0,
+                        "expires_at": time.time() + tokens.get("expires_in", 3600),
+                    },
+                )
+            else:
+                base = META + "/" + config.get("version", META_VERSION)
+                tokens = decoded(
+                    http.get(
+                        base + "/oauth/access_token",
+                        params={
+                            "client_id": config["app_id"],
+                            "client_secret": config["app_secret"],
+                            "redirect_uri": item["callback"],
+                            "code": request.args["code"],
+                        },
+                        timeout=(15, 45),
+                    ),
+                    "Meta sign-in",
+                )
+                long = decoded(
+                    http.get(
+                        base + "/oauth/access_token",
+                        params={
+                            "grant_type": "fb_exchange_token",
+                            "client_id": config["app_id"],
+                            "client_secret": config["app_secret"],
+                            "fb_exchange_token": tokens["access_token"],
+                        },
+                        timeout=(15, 45),
+                    ),
+                    "Meta token exchange",
+                )
+                pages = []
+                after = None
+                for _ in range(20):
+                    params = {
+                        "fields": "id,name,access_token,instagram_business_account{id,username}",
+                        "limit": 100,
+                    }
+                    if after:
+                        params["after"] = after
+                    result = decoded(
+                        http.get(
+                            base + "/me/accounts",
+                            params=params,
+                            headers={"Authorization": "Bearer " + long["access_token"]},
+                            timeout=(15, 45),
+                        ),
+                        "Facebook Pages lookup",
+                    )
+                    for p in result.get("data", []):
+                        ig = p.get("instagram_business_account")
+                        if ig and p.get("access_token"):
+                            pages.append(
+                                {
+                                    "id": ig["id"],
+                                    "name": ig.get("username") or p["name"],
+                                    "username": ig.get("username", ""),
+                                    "page_id": p["id"],
+                                    "access_token": p["access_token"],
+                                }
+                            )
+                    if not result.get("paging", {}).get("next"):
+                        break
+                    after = result.get("paging", {}).get("cursors", {}).get("after")
+                    if not after:
+                        break
+                if not pages:
+                    # Business portfolio Pages can be omitted by /me/accounts.
+                    # Only look up Page IDs explicitly authorized in this token.
+                    authorization = decoded(
+                        http.get(
+                            base + "/debug_token",
+                            params={"input_token": long["access_token"]},
+                            headers={"Authorization": "Bearer " + config["app_id"] + "|" + config["app_secret"]},
+                            timeout=(15, 45),
+                        ),
+                        "Meta authorization lookup",
+                    ).get("data", {})
+                    targets = set()
+                    if authorization.get("is_valid") and str(authorization.get("app_id")) == config["app_id"]:
+                        for grant in authorization.get("granular_scopes", []):
+                            if grant.get("scope") == "pages_show_list":
+                                targets.update(str(id) for id in grant.get("target_ids", []) if str(id).isdigit())
+                    for page_id in sorted(targets)[:100]:
+                        page = decoded(
+                            http.get(
+                                base + "/" + page_id,
+                                params={"fields": "id,name,access_token,instagram_business_account{id,username}"},
+                                headers={"Authorization": "Bearer " + long["access_token"]},
+                                timeout=(15, 45),
+                            ),
+                            "Authorized Facebook Page lookup",
+                        )
+                        ig = page.get("instagram_business_account")
+                        if ig and page.get("access_token"):
+                            pages.append({"id": ig["id"], "name": ig.get("username") or page["name"], "username": ig.get("username", ""), "page_id": page["id"], "access_token": page["access_token"]})
+                if not pages:
+                    raise ProviderError(
+                        "No eligible Instagram account found. Link a professional Instagram account to a Facebook Page you manage, then reconnect."
+                    )
+                vault.set("meta_pages", pages)
+                if len(pages) == 1:
+                    vault.set("instagram", pages[0])
+                else:
+                    vault.set("instagram", None)
+            disarm()
+        except ProviderError as error:
+            return (escape(str(error)) + " Return to Relay and reconnect. No post was made.", 400)
+        except (KeyError, requests.RequestException):
+            return (
+                "Connection could not be completed. Check the developer setup, requested permissions, and eligible channel or Page. Return to Relay and reconnect. No post was made.",
+                400,
+            )
+        response = redirect("/?connected=" + platform)
+        response.delete_cookie("relay_oauth_" + state[:12], path="/auth/")
+        return response
+
+    @routes.post("/api/connections/instagram/select")
+    def select_instagram():
+        id = str(request.get_json().get("id", ""))
+        choices = vault.get("meta_pages", [])
+        account = next((p for p in choices if p["id"] == id), None)
+        if not account:
+            raise ValueError("Choose one of your authorized Instagram accounts.")
+        vault.set("instagram", account)
+        disarm()
+        return jsonify(ok=True)
+
+    @routes.post("/api/connections/<platform>/disconnect")
+    def disconnect(platform):
+        if platform not in PLATFORMS:
+            raise ValueError("Unsupported connection.")
+        vault.set(platform, None)
+        if platform == "instagram":
+            vault.set("meta_pages", None)
+        disarm()
+        return jsonify(ok=True)
+
+    @routes.post('/api/connections/limits')
+    def check_limits():
+        publisher=publisher_factory(vault)
+        results={'youtube':{'remaining':None,'note':'Exact project quota is available in Google Cloud Console. Relay does not infer remaining quota from its own uploads.'}}
+        if vault.get('instagram',{}).get('id'):
+            try:results['instagram']=publisher.instagram_quota()
+            except (ProviderError,requests.RequestException):results['instagram']={'remaining':None,'note':'Quota lookup unavailable. Publishing permission was not changed; remaining quota is unknown.'}
+        else:results['instagram']={'remaining':None,'note':'Not connected'}
+        return jsonify(results=results)
+
+    @routes.post("/api/connections/test")
+    def test_connections():
+        publisher = publisher_factory(vault)
+        results = {}
+        for platform in PLATFORMS:
+            a = vault.get(platform, {})
+            if not a.get("id"):
+                results[platform] = "Not connected"
+                continue
+            try:
+                if platform == "youtube":
+                    data = decoded(
+                        http.get(
+                            GOOGLE + "/youtube/v3/channels",
+                            params={"mine": "true", "part": "snippet"},
+                            headers=publisher.authorization(platform),
+                            timeout=(15, 45),
+                        ),
+                        "YouTube connection",
+                    )
+                    if a["id"] not in [i["id"] for i in data.get("items", [])]:
+                        raise ProviderError("Connected YouTube channel does not match.")
+                else:
+                    config = vault.get("instagram_config", {})
+                    decoded(
+                        http.get(
+                            META
+                            + "/"
+                            + config.get("version", META_VERSION)
+                            + "/"
+                            + a["id"],
+                            params={"fields": "id,username"},
+                            headers=publisher.authorization(platform),
+                            timeout=(15, 45),
+                        ),
+                        "Instagram connection",
+                    )
+                results[platform] = "Connected: " + a.get("name", a["id"])
+            except ProviderError as exc:
+                results[platform]=a.get('name',platform.title())+': '+str(exc)
+            except requests.RequestException:
+                results[platform]=a.get('name',platform.title())+': Connection check unavailable. Check the network and retry; saved permissions were preserved.' 
+        return jsonify(results=results)
+
+    app.register_blueprint(routes)

@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: relay-studio-cloud
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: RELAY_DATA_DIR
+        value: /tmp/relay-data
+      - key: RELAY_CLOUD_TOKEN
+        generateValue: true

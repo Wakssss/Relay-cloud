@@ -1,0 +1,11 @@
+data/
+__pycache__/
+.ruff_cache/
+.pytest_cache/
+desktop/
+packaging/
+tests/
+*.pyc
+*.log
+*.sqlite3
+*.enc

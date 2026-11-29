@@ -1,0 +1,1746 @@
+"""Local creator dashboard. Run with start.cmd. No publishing without an armed connection."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+import uuid
+import webbrowser
+import zipfile
+
+from flask import Flask, Request, abort, jsonify, request, send_file
+from werkzeug.exceptions import HTTPException
+
+from content import metadata, probe, make_cover, ensure_compatible
+from publisher import DirectPublisher, PLATFORMS, summarize, ProviderError, ProviderLimitError
+from connections import install_connections
+from storage import Store, Vault
+from studio import install_studio, SOURCE_UPLOAD_BYTES, UPLOAD_OVERHEAD_BYTES
+from analytics import install_analytics
+from automatic_analytics import install_automatic_analytics
+from post_lab import PostLab, install_post_lab
+from campaigns import install_campaigns
+from publishing_metadata import disclosure_settings,validate_metadata
+from media_tools import ensure_media_tools
+
+ROOT = Path(__file__).resolve().parent
+
+
+def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=None):
+    ensure_media_tools()
+    data = Path(directory or ROOT / "data").resolve()
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "tmp").mkdir(exist_ok=True)
+    store = Store(data)
+    post_lab = PostLab(store)
+    vault = Vault(data)
+    if store.settings().get("backend") != "direct":
+        old = store.settings()
+        selected = [p for p in old.get("platforms", PLATFORMS) if p in PLATFORMS]
+        store.save_settings(
+            {"backend": "direct", "armed": False, "auto": False, "platforms": selected}
+        )
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="publisher")
+    locks = {}
+    guard = threading.Lock()
+    csrf = secrets.token_urlsafe(32)
+    app = Flask(__name__, static_folder=str(ROOT / "static"))
+
+    class LocalUploadRequest(Request):
+        def _get_file_stream(
+            self, total_content_length, content_type, filename=None, content_length=None
+        ):
+            return tempfile.TemporaryFile(mode="rb+", dir=data / "tmp")
+
+    app.request_class = LocalUploadRequest
+    app.config.update(
+        MAX_CONTENT_LENGTH=1024 * 1024 * 1024,
+        STORE=store,
+        VAULT=vault,
+        DATA=data,
+        POOL=pool,
+        POST_LAB=post_lab,
+    )
+    install_connections(app, vault, store, provider_factory, session=oauth_session)
+
+    def lock_for(id):
+        with guard:
+            return locks.setdefault(id, threading.Lock())
+
+    def public(clip):
+        result={k:v for k,v in clip.items() if k not in ('video','cover','thumbnail_options','thumbnail_history','library_transcript','title_options_history')}
+        result['thumbnail_options']=[{k:v for k,v in option.items() if k!='path'} for option in clip.get('thumbnail_options',[])]
+        try:
+            from music_beats import music_block_reason
+            plan=(clip.get('studio_provenance') or {}).get('campaign')
+            reason=music_block_reason(plan) if plan else ''
+            if reason:result['music_blocked_reason']=reason
+        except Exception:
+            pass
+        return result
+
+    def persist(clip):
+        store.save(clip)
+        try:
+            post_lab.enroll(clip)
+        except Exception:
+            app.logger.exception('Post Lab enrollment deferred; collector reconciliation will retry')
+        folder = data / "clips" / clip["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        # Human-readable recovery receipt, with no API keys.
+        temp = folder / "receipt.tmp"
+        temp.write_text(
+            json.dumps(public(clip), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        os.replace(temp, folder / "receipt.json")
+
+    def process(id, resume=False, scheduled=False):
+        with lock_for(id):
+            if scheduled and not store.settings().get("armed"):
+                return
+            if scheduled:
+                clip = store.claim_scheduled(id, datetime.now(timezone.utc).isoformat())
+            else:
+                clip = store.get(id)
+            if not clip or clip.get("backend") != "direct":
+                return
+            permitted = (
+                ("ready", "blocked", "manual_ready")
+                if not resume
+                else (
+                    "ready",
+                    "blocked",
+                    "processing",
+                    "uncertain",
+                    "partial",
+                    "submitting",
+                    "failed",
+                )
+            )
+            if not scheduled and clip["state"] not in permitted:
+                return
+            if not clip["platforms"]:
+                clip["state"] = "manual_ready"
+                persist(clip)
+                return
+            if not store.settings().get("armed"):
+                clip.update(
+                    state="blocked",
+                    error="Enable live posting in Connections before submitting or continuing.",
+                )
+                persist(clip)
+                return
+            clip["state"] = "submitting"
+            clip["error"] = ""
+            clip.setdefault("submitted_at", datetime.now(timezone.utc).isoformat())
+            persist(clip)
+            publisher = provider_factory(vault)
+            publisher.permit = lambda: bool(store.settings().get("armed"))
+            def campaign_permit(platform,active_clip):
+                from campaign_preflight import require as require_campaign
+                try:require_campaign(store,app.config['CAMPAIGNS'],active_clip,platform)
+                except ValueError as exc:raise ProviderError(str(exc)) from exc
+            publisher.campaign_permit=campaign_permit
+            published_now = []
+            for platform in clip["platforms"]:
+                if platform not in PLATFORMS:
+                    continue
+                r = clip.setdefault("results", {}).setdefault(
+                    platform, {"state": "ready"}
+                )
+                prev_state = r.get("state")
+                prev_ext_id = r.get("video_id" if platform == "youtube" else "media_id")
+                if prev_state in ("published", "uploaded_private", "uploaded_unlisted"):
+                    continue
+                if not store.settings().get("armed"):
+                    r.update(state="blocked", error="Live posting was disabled.")
+                    persist(clip)
+                    continue
+                allow_new = r["state"] in ("ready", "blocked") and not r.get("stage")
+                if allow_new and platform == "instagram" and "instagram_audio" not in clip:
+                    if store.settings().get("instagram_auto_trending_audio", False):
+                        try:
+                            from campaign_preflight import snapshot as _csnap
+                            _cplan = _csnap(app.config["CAMPAIGNS"], clip)
+                        except Exception:
+                            _cplan = (clip.get("studio_provenance") or {}).get("campaign")
+                        from music_beats import music_block_reason as _mbr
+                        if not _mbr(_cplan):
+                            clip["instagram_audio"] = {
+                                "enabled": True,
+                                "mode": "auto_trending",
+                                "audio_type": "music",
+                                "audio_id": "",
+                                "audio_volume": 20,
+                                "video_volume": 100,
+                            }
+                try:
+                    # Apply to manual, automatic and scheduled submissions alike.
+                    # Accepted uploads retain their existing receipt/status workflow.
+                    if allow_new:
+                        from campaign_preflight import require as require_campaign
+                        try:require_campaign(store,app.config['CAMPAIGNS'],clip,platform)
+                        except ValueError as exc:raise ProviderError(str(exc)) from exc
+                    publisher.run(
+                        platform, clip, lambda: persist(clip), allow_new=allow_new
+                    )
+                    r.pop('limit_kind',None);r.pop('limit_check_after',None)
+                    if r["state"] not in ("failed", "processing"):
+                        r.pop("error", None)
+                except ProviderLimitError as exc:
+                    if r.get('stage')=='published':r.setdefault('warnings',[]).append(str(exc))
+                    else:
+                        r.update(state='processing' if r.get('stage') else 'blocked',error=str(exc),limit_kind=exc.kind,limit_check_after=datetime.fromtimestamp(time.time()+exc.delay,timezone.utc).isoformat())
+                except ProviderError as exc:
+                    # Preserve confirmed success if only a final link/status lookup failed.
+                    if r.get("stage") == "published":
+                        r.setdefault("warnings", []).append(str(exc))
+                    else:
+                        r["state"] = "uncertain" if r.get("stage") else "blocked"
+                        r["error"] = str(exc)
+                except Exception:
+                    if r.get("stage") == "published":
+                        r.setdefault("warnings", []).append(
+                            "Post was accepted, but its final link could not be read. Check your profile."
+                        )
+                    else:
+                        r.update(
+                            state="uncertain" if r.get("stage") else "blocked",
+                            error="The connection was interrupted. Continue checks the same upload/container; no duplicate is created.",
+                        )
+                r = clip.get("results", {}).get(platform, r)
+                new_ext_id = r.get("video_id" if platform == "youtube" else "media_id")
+                if (
+                    r.get("state") in ("published", "uploaded_private", "uploaded_unlisted")
+                    and prev_state not in ("published", "uploaded_private", "uploaded_unlisted")
+                ) or (new_ext_id and new_ext_id != prev_ext_id):
+                    acct_id = r.get("account_id") or (vault.get(platform) or {}).get("id")
+                    published_now.append((platform, acct_id))
+                clip["state"] = summarize(clip)
+                persist(clip)
+            clip["state"] = summarize(clip)
+            persist(clip)
+        if published_now:
+            trigger_post_upload_analytics(published_now)
+
+    def submit(id):
+        process(id)
+
+    def refresh(id):
+        process(id, resume=True)
+
+    def prepare(id):
+        with lock_for(id):
+            clip = store.get(id)
+            try:
+                ensure_compatible(clip["video"])
+                clip["info"] = probe(clip["video"])
+                from thumbnail_selection import generate_thumbnail
+                clip.update(generate_thumbnail(clip,store))
+                try:
+                    from gemini_ai import is_configured as _ai_configured, suggest_titles_ai as _ai_titles
+                    if _ai_configured(vault) and clip.get("library_transcript"):
+                        ai_res = _ai_titles(vault, clip, clip.get("library_transcript") or [])
+                        if ai_res.get("options"):
+                            clip["title_options"] = ai_res["options"]
+                except Exception:
+                    pass
+                if clip.get("origin") == "clip-studio" and clip.get("title_options"):
+                    best = clip["title_options"][0].get("title", "").strip()
+                    if best:
+                        from title_suggestions import make_cover_headline
+                        from studio_campaign import apply_campaign_hashtags
+                        old_title = (clip["metadata"].get("youtube_title") or "").strip()
+                        clip["metadata"]["title"] = best
+                        clip["metadata"]["youtube_title"] = best
+                        clip["metadata"]["cover_text"] = make_cover_headline(best, 56)
+                        if old_title and old_title != best:
+                            for f in ("description", "instagram_title", "tiktok_title"):
+                                val = clip["metadata"].get(f, "")
+                                if val.startswith(old_title):
+                                    clip["metadata"][f] = best + val[len(old_title):]
+                        plan = (clip.get("studio_provenance") or {}).get("campaign")
+                        if plan:
+                            clip["metadata"] = apply_campaign_hashtags(clip["metadata"], plan)
+                        else:
+                            # Keep non-campaign Shorts description as lowercase hashtags & Instagram as title + hashtags next to it.
+                            yt_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("youtube_hashtags", []))
+                            ig_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("instagram_hashtags", []))
+                            if yt_tags:
+                                clip["metadata"]["youtube_description"] = yt_tags
+                            if ig_tags:
+                                clip["metadata"]["instagram_title"] = f"{best} {ig_tags}".strip()
+                clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip["platforms"] else "manual_ready"
+                persist(clip)
+            except Exception as exc:
+                clip.update(
+                    state="invalid",
+                    error=str(exc)
+                    if isinstance(exc, ValueError)
+                    else "Video preparation failed. Check FFmpeg and available disk space.",
+                )
+                persist(clip)
+                return
+        if clip.get("auto_requested") and not clip.get("scheduled_at"):
+            submit(id)
+
+    # Recover interrupted local preparation, but never repeat an uncertain external submission.
+    for clip in store.clips():
+        if not clip.get("backend"):
+            if clip["state"] in ("ready", "blocked", "preparing", "invalid"):
+                clip["backend"] = "direct"
+                clip["platforms"] = [p for p in clip["platforms"] if p in PLATFORMS]
+                clip["auto_requested"] = False
+            else:
+                clip["backend"] = "legacy-uploadpost"
+                clip["state"] = "legacy_receipt"
+            persist(clip)
+        if clip["state"] == "preparing":
+            pool.submit(prepare, clip["id"])
+        elif clip["state"] == "submitting":
+            clip.update(
+                state="uncertain",
+                error="App closed during submission. Continue checks the existing saved session/container.",
+            )
+            persist(clip)
+
+    def _mobile_token():
+        tok = vault.get("mobile_pairing_token")
+        if not isinstance(tok, str) or len(tok) < 16:
+            tok = secrets.token_urlsafe(24)
+            vault.set("mobile_pairing_token", tok)
+        return tok
+
+    def _lan_ip():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+        except Exception:
+            return "127.0.0.1"
+        finally:
+            s.close()
+
+    _TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
+    _TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+    def _is_private_lan(addr):
+        try:
+            ip = ipaddress.ip_address((addr or "").split("%")[0])
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                ip = ip.ipv4_mapped
+            if ip.is_private or ip.is_loopback:
+                return True
+            if isinstance(ip, ipaddress.IPv4Address) and ip in _TAILSCALE_V4:
+                return True
+            if isinstance(ip, ipaddress.IPv6Address) and ip in _TAILSCALE_V6:
+                return True
+            return False
+        except Exception:
+            return False
+
+    def _is_mobile_authed():
+        expected = _mobile_token()
+        cloud_token = os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
+        hdr = request.headers.get("X-Relay-Mobile-Token", "")
+        auth_hdr = request.headers.get("Authorization", "")
+        bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        # Allow Private Cloud / HF Space deployments when RELAY_CLOUD_TOKEN is configured
+        if cloud_token and (
+            (hdr and secrets.compare_digest(hdr, cloud_token))
+            or (bearer and secrets.compare_digest(bearer, cloud_token))
+        ):
+            return True
+        if not _is_private_lan(request.remote_addr):
+            return False
+        if hdr and secrets.compare_digest(hdr, expected):
+            return True
+        if bearer and secrets.compare_digest(bearer, expected):
+            return True
+        if request.method in ("GET", "HEAD"):
+            q = request.args.get("token", "")
+            media_ok = any(
+                request.path.endswith(sfx) or "/thumbnail-options/" in request.path
+                for sfx in ("/cover", "/video", "/audio")
+            )
+            if media_ok and q and secrets.compare_digest(q, expected):
+                return True
+        return False
+
+    @app.before_request
+    def local_boundary():
+        if request.path == "/api/health" and request.method in ("GET", "HEAD"):
+            return None
+        authority = urlsplit("http://" + request.host)
+        is_local = (
+            authority.hostname in ("127.0.0.1", "localhost")
+            and request.remote_addr in ("127.0.0.1", "::1")
+        )
+        if request.method == "OPTIONS" and _is_private_lan(request.remote_addr):
+            return ("", 204)
+        mobile_ok = (not is_local) and _is_mobile_authed()
+        if not is_local and not mobile_ok:
+            abort(403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if is_local:
+                origin = request.headers.get("Origin")
+                if origin and origin != request.host_url.rstrip("/"):
+                    abort(403)
+                if not secrets.compare_digest(
+                    request.headers.get("X-CSRF-Token", ""), csrf
+                ):
+                    abort(403)
+            if request.path.startswith('/api/studio/') and request.path.endswith('/music'):
+                request.max_content_length=101*1024**2
+            if request.path in ("/api/studio/sources", "/api/studio/sources/stream", "/api/clips/stream"):
+                # Multipart headers are additional to the actual 10 GB video.
+                request.max_content_length = SOURCE_UPLOAD_BYTES + UPLOAD_OVERHEAD_BYTES
+                length = request.content_length
+                if length and length > request.max_content_length:
+                    abort(413, description="Choose a source video no larger than 10 GB.")
+                # Parsing spools to disk before saving the source, so reserve for both copies.
+                if length and shutil.disk_usage(data).free < 2 * length + 500 * 1024**2:
+                    raise ValueError("Not enough disk space for the temporary upload, saved source and 500 MB of export space.")
+
+    @app.after_request
+    def headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.method == "OPTIONS" or _is_mobile_authed():
+            response.headers["Access-Control-Allow-Origin"] = "*"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSRF-Token, X-Relay-Mobile-Token, X-Filename, X-Description, X-Campaign-Id"
+        image_sources = "'self' blob:"
+        if request.path == '/automatic-analytics':
+            image_sources += ' https://i.ytimg.com https://i9.ytimg.com https://*.cdninstagram.com https://*.fbcdn.net'
+        if request.path == '/campaigns':
+            image_sources += ' https://crusercontent.com'
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src " + image_sources + "; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.errorhandler(Exception)
+    def error(exc):
+        if isinstance(exc, HTTPException):
+            return jsonify(error=exc.description), exc.code
+        if isinstance(exc, (ValueError, ProviderError)):
+            return jsonify(error=str(exc)), 400
+        return jsonify(
+            error="The operation failed. Your existing files and receipts were preserved."
+        ), 500
+
+    @app.get("/")
+    def index():
+        return send_file(ROOT / "static/index.html")
+
+    SCHEDULE_PRESETS = {
+        "us_eu": {
+            "id": "us_eu",
+            "label": "1st World — US + Europe Peak (3/day · Recommended)",
+            "slots": ["17:00", "19:30", "22:00"],
+            "note": "17:00 SAST (10am EST / 3pm UK / 4pm CET) · 19:30 SAST (12:30pm EST / 5:30pm UK / 6:30pm CET) · 22:00 SAST (3pm EST / 12pm PST / 8pm UK / 9pm CET).",
+        },
+        "us_eu_4": {
+            "id": "us_eu_4",
+            "label": "1st World — US + Europe High Volume (4/day)",
+            "slots": ["17:00", "19:30", "22:00", "01:00"],
+            "note": "All 3 US+EU overlap peaks plus 01:00 SAST (6pm EST / 3pm PST) for US prime evening.",
+        },
+        "us_prime": {
+            "id": "us_prime",
+            "label": "USA Prime Only (3/day)",
+            "slots": ["19:00", "22:00", "01:00"],
+            "note": "19:00 SAST (12pm EST / 9am PST) · 22:00 SAST (3pm EST / 12pm PST) · 01:00 SAST (6pm EST / 3pm PST).",
+        },
+        "eu_prime": {
+            "id": "eu_prime",
+            "label": "UK & Europe Prime (3/day)",
+            "slots": ["14:00", "18:00", "21:00"],
+            "note": "14:00 SAST (12pm UK / 1pm CET) · 18:00 SAST (4pm UK / 5pm CET) · 21:00 SAST (7pm UK / 8pm CET).",
+        },
+        "za_local": {
+            "id": "za_local",
+            "label": "South Africa Local (3/day)",
+            "slots": ["08:00", "14:00", "20:00"],
+            "note": "Local morning (8am), afternoon (2pm), and evening (8pm) SAST.",
+        },
+    }
+    DEFAULT_SCHEDULE_PRESET = "us_eu"
+    DEFAULT_SCHEDULE_SLOTS = list(SCHEDULE_PRESETS[DEFAULT_SCHEDULE_PRESET]["slots"])
+
+    @app.get("/api/health")
+    def health_check():
+        return jsonify(ok=True, service="relay-studio")
+
+    @app.get("/api/mobile/pair")
+    def mobile_pair():
+        ip = _lan_ip()
+        port = urlsplit(request.host_url).port or 8767
+        return jsonify(
+            lan_url=f"http://{ip}:{port}",
+            local_url=f"http://127.0.0.1:{port}",
+            token=_mobile_token(),
+            version="1.0",
+        )
+
+    @app.post("/api/mobile/rotate")
+    def mobile_rotate():
+        tok = secrets.token_urlsafe(24)
+        vault.set("mobile_pairing_token", tok)
+        ip = _lan_ip()
+        port = urlsplit(request.host_url).port or 8767
+        return jsonify(lan_url=f"http://{ip}:{port}", token=tok)
+
+    @app.get("/api/state")
+    def state():
+        accounts = provider_factory(vault).accounts()
+        meta = vault.get("instagram_config", {})
+        choices = [
+            {k: a.get(k, "") for k in ("id", "name", "username")}
+            for a in vault.get("meta_pages", [])
+        ]
+        from gemini_ai import public_status as gemini_status
+        from groq_ai import get_ai_settings
+        saved_settings = store.settings()
+        saved_settings.setdefault("schedule_preset", DEFAULT_SCHEDULE_PRESET)
+        saved_settings.setdefault("schedule_slots", list(DEFAULT_SCHEDULE_SLOTS))
+        saved_settings.setdefault("inbox_enabled", True)
+        saved_settings.setdefault("instagram_auto_trending_audio", True)
+        saved_settings.setdefault("youtube_unlisted_for_studio", False)
+        saved_settings.setdefault("active_campaign_id", "")
+        saved_settings.setdefault("active_campaign_title", "")
+        saved_settings.setdefault("payout_entries", [])
+        return jsonify(
+            csrf=csrf,
+            settings=saved_settings,
+            accounts=accounts,
+            ai=get_ai_settings(vault),
+            setup={
+                "youtube_configured": bool(vault.get("youtube_config")),
+                "meta_app_id": meta.get("app_id", ""),
+                "meta_secret_saved": bool(meta.get("app_secret")),
+                "meta_config_id": meta.get("config_id", ""),
+                "meta_version": meta.get("version", "v27.0"),
+                "instagram_choices": choices,
+                "inbox_path": str(data / "inbox"),
+                "schedule_presets": list(SCHEDULE_PRESETS.values()),
+                **gemini_status(vault),
+                **get_ai_settings(vault),
+            },
+            clips=[public(c) for c in store.clips()],
+        )
+
+    @app.post("/api/ai/config")
+    def ai_config():
+        from groq_ai import verify_and_save_atomic, get_ai_settings
+        body = request.get_json() or {}
+        # Support both new atomic Groq/Gemini provider payloads and legacy Gemini-only payloads
+        provider = str(body.get("provider") or ("gemini" if "api_key" in body and "groq_api_key" not in body and not body.get("provider") else "groq")).strip().lower()
+        api_key = str(body.get("groq_api_key") if provider == "groq" and "groq_api_key" in body else body.get("api_key", "")).strip()
+        model = str(body.get("model", "")).strip()
+        viral_baseline = body.get("viral_baseline")
+        groq_whisper = body.get("groq_whisper_enabled")
+        clear = bool(body.get("clear"))
+        verify = body.get("verify", True) is not False
+        if not verify and not clear:
+            # Save preferences without making an external network call
+            prefs = dict(vault.get("ai_prefs") or {})
+            if body.get("provider") in ("groq", "gemini"):
+                prefs["provider"] = body["provider"]
+            if viral_baseline is not None:
+                prefs["viral_baseline"] = bool(viral_baseline)
+            if groq_whisper is not None:
+                prefs["groq_whisper_enabled"] = bool(groq_whisper)
+            vault.set("ai_prefs", prefs)
+            return jsonify(ok=True, **get_ai_settings(vault))
+        res = verify_and_save_atomic(
+            vault,
+            provider=provider,
+            api_key=api_key,
+            model=model,
+            viral_baseline=viral_baseline,
+            groq_whisper_enabled=groq_whisper,
+            clear=clear,
+        )
+        return jsonify(res)
+
+    @app.post("/api/ai/test")
+    def ai_test():
+        from groq_ai import verify_and_save_atomic, get_ai_settings
+        body = request.get_json(silent=True) or {}
+        st = get_ai_settings(vault)
+        provider = str(body.get("provider") or st["provider"] or "groq").strip().lower()
+        res = verify_and_save_atomic(
+            vault,
+            provider=provider,
+            api_key=str(body.get("api_key", "")).strip(),
+            model=str(body.get("model", "")).strip(),
+        )
+        return jsonify(res)
+
+    @app.post("/api/connections/instagram/quick-token")
+    def instagram_quick_token():
+        import requests as _req
+        body = request.get_json() or {}
+        token = str(body.get("access_token") or body.get("token") or "").strip()
+        ig_id = str(body.get("account_id") or body.get("ig_id") or "").strip()
+        version = str((vault.get("instagram_config") or {}).get("version") or "v27.0")
+        if not token or len(token) < 20:
+            raise ValueError("Paste a valid Meta Instagram access token first.")
+        base = f"https://graph.facebook.com/{version}"
+        headers_req = {"Authorization": f"Bearer {token}"}
+        account = None
+        if ig_id:
+            r = _req.get(f"{base}/{ig_id}", params={"fields": "id,username,name"}, headers=headers_req, timeout=(10, 25))
+            if not r.ok:
+                raise ValueError(f"Meta rejected token or Account ID (HTTP {r.status_code}).")
+            info = r.json()
+            account = {
+                "id": str(info.get("id") or ig_id),
+                "name": info.get("username") or info.get("name") or ig_id,
+                "username": info.get("username") or "",
+                "page_id": "",
+                "access_token": token,
+            }
+        else:
+            r = _req.get(
+                f"{base}/me/accounts",
+                params={"fields": "id,name,access_token,instagram_business_account{id,username,name}"},
+                headers=headers_req,
+                timeout=(10, 25),
+            )
+            if not r.ok:
+                raise ValueError(f"Meta could not verify this token (HTTP {r.status_code}). If using an IG token directly, include your IG Account ID.")
+            for page in (r.json().get("data") or []):
+                ig = page.get("instagram_business_account")
+                if ig and ig.get("id"):
+                    account = {
+                        "id": str(ig["id"]),
+                        "name": ig.get("username") or ig.get("name") or page.get("name") or str(ig["id"]),
+                        "username": ig.get("username") or "",
+                        "page_id": str(page.get("id") or ""),
+                        "access_token": page.get("access_token") or token,
+                    }
+                    break
+            if not account:
+                raise ValueError("No linked Instagram Professional account found on this token. Enter your IG Account ID manually.")
+        vault.set("instagram", account)
+        return jsonify(ok=True, account={k: account.get(k, "") for k in ("id", "name", "username")})
+
+    @app.get("/api/clips/<id>/post-pack")
+    def clip_post_pack(id):
+        clip = store.clip(id)
+        if not clip:
+            abort(404)
+        title = (clip.get("title") or "").strip()
+        tags = [t.lower() if t.startswith("#") else f"#{t.lower()}" for t in (clip.get("hashtags") or [])]
+        desc = (clip.get("description") or "").strip()
+        tags_line = " ".join(tags)
+        ig_caption = f"{title} {tags_line}".strip()
+        yt_desc = tags_line if not desc else f"{desc}\n\n{tags_line}".strip()
+        return jsonify(
+            id=clip["id"],
+            title=title,
+            hashtags=tags,
+            tags_line=tags_line,
+            youtube_description=yt_desc,
+            instagram_caption=ig_caption,
+            tiktok_caption=ig_caption,
+            category_label=clip.get("category_label", ""),
+            copy_all=f"{title}\n\n{tags_line}".strip(),
+        )
+
+    @app.post("/api/clips/stream")
+    def upload_clip_stream():
+        raw_name = request.headers.get("X-Filename") or request.args.get("filename") or f"clip-{uuid.uuid4().hex[:8]}.mp4"
+        note = request.headers.get("X-Description") or request.args.get("description") or ""
+        ext = Path(raw_name).suffix.lower()
+        if ext not in (".mp4", ".mov", ".m4v"):
+            ext = ".mp4"
+        clip_id = uuid.uuid4().hex
+        folder = data / "clips" / clip_id
+        folder.mkdir(parents=True, exist_ok=True)
+        raw_path = folder / f"incoming{ext}"
+        h = hashlib.sha256()
+        total = 0
+        try:
+            with raw_path.open("wb") as out_fp:
+                while True:
+                    chunk = request.stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out_fp.write(chunk)
+                    h.update(chunk)
+                    total += len(chunk)
+            if total < 1024:
+                raise ValueError("Uploaded video is empty.")
+            digest = h.hexdigest()
+            final_mp4 = folder / "video.mp4"
+            if ext != ".mp4":
+                ensure_compatible(raw_path, final_mp4)
+                raw_path.unlink(missing_ok=True)
+            else:
+                raw_path.rename(final_mp4)
+            info = probe(final_mp4)
+            meta = metadata(final_mp4, note, Path(raw_name).stem)
+            cover = folder / "cover.jpg"
+            make_cover(final_mp4, cover, info.get("duration", 10))
+            now = datetime.now(timezone.utc).isoformat()
+            clip = {
+                "id": clip_id,
+                "hash": digest,
+                "state": "ready",
+                "status": "ready",
+                "video": str(final_mp4),
+                "cover": str(cover),
+                "filename": Path(raw_name).name,
+                "duration": info.get("duration", 0),
+                "width": info.get("width", 1080),
+                "height": info.get("height", 1920),
+                "title": meta.get("title", Path(raw_name).stem),
+                "description": meta.get("description", ""),
+                "hashtags": [t.lower() for t in meta.get("hashtags", [])],
+                "category_id": meta.get("category_id", "22"),
+                "category_label": meta.get("category_label", ""),
+                "visibility": "public",
+                "made_for_kids": False,
+                "results": {},
+                "created_at": now,
+                "origin": "ios-stream",
+            }
+            store.save_clip(clip)
+            return jsonify(ok=True, id=clip_id, clip=public(clip)), 201
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    @app.post("/api/settings")
+    def settings():
+        body = request.get_json()
+        platforms = body.get("platforms", list(PLATFORMS))
+        if (
+            not isinstance(platforms, list)
+            or len(platforms) != len(set(platforms))
+            or any(p not in PLATFORMS for p in platforms)
+        ):
+            raise ValueError(
+                "Only YouTube and Instagram can be automatic destinations. TikTok is manual only."
+            )
+        armed = bool(body.get("armed"))
+        accounts = provider_factory(vault).accounts()
+        if armed and any(not accounts[p]["connected"] for p in platforms):
+            raise ValueError(
+                "Connect every selected destination first, or deselect it until you are ready."
+            )
+        prev = store.settings()
+        req_preset = str(body.get("schedule_preset", prev.get("schedule_preset", DEFAULT_SCHEDULE_PRESET)) or "").strip()
+        if req_preset in SCHEDULE_PRESETS and "schedule_slots" not in body:
+            raw_slots = list(SCHEDULE_PRESETS[req_preset]["slots"])
+        else:
+            raw_slots = body.get("schedule_slots", prev.get("schedule_slots", list(DEFAULT_SCHEDULE_SLOTS)))
+        if isinstance(raw_slots, str):
+            raw_slots = [s.strip() for s in raw_slots.split(",") if s.strip()]
+        if not isinstance(raw_slots, list) or not (1 <= len(raw_slots) <= 6):
+            raise ValueError("Enter 1 to 6 posting times in 24-hour HH:MM format (e.g. 17:00, 19:30, 22:00).")
+        clean_slots = []
+        for s in raw_slots:
+            m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(s).strip())
+            if not m:
+                raise ValueError(f"Invalid posting time '{s}'. Use 24-hour HH:MM format (e.g. 17:00, 19:30, 22:00).")
+            clean_slots.append(f"{int(m[1]):02d}:{int(m[2]):02d}")
+        clean_slots = sorted(set(clean_slots))
+        matched_preset = next((pid for pid, p in SCHEDULE_PRESETS.items() if sorted(p["slots"]) == clean_slots), None)
+        saved_preset = matched_preset or ("custom" if req_preset not in SCHEDULE_PRESETS else "custom")
+        inbox_enabled = bool(body.get("inbox_enabled", prev.get("inbox_enabled", True)))
+        ig_auto_audio = bool(body.get("instagram_auto_trending_audio", prev.get("instagram_auto_trending_audio", True)))
+        yt_unlisted = bool(body.get("youtube_unlisted_for_studio", prev.get("youtube_unlisted_for_studio", False)))
+        active_camp_id = str(body.get("active_campaign_id", prev.get("active_campaign_id", "")) or "").strip()
+        active_camp_title = str(body.get("active_campaign_title", prev.get("active_campaign_title", "")) or "").strip()
+        payout_entries = body.get("payout_entries", prev.get("payout_entries", []))
+        if not isinstance(payout_entries, list):
+            payout_entries = prev.get("payout_entries", [])
+        store.save_settings(
+            {
+                "backend": "direct",
+                "armed": armed,
+                "auto": bool(body.get("auto")),
+                "platforms": platforms,
+                "schedule_preset": saved_preset,
+                "schedule_slots": clean_slots,
+                "inbox_enabled": inbox_enabled,
+                "instagram_auto_trending_audio": ig_auto_audio,
+                "youtube_unlisted_for_studio": yt_unlisted,
+                "active_campaign_id": active_camp_id,
+                "active_campaign_title": active_camp_title,
+                "payout_entries": payout_entries[:200],
+            }
+        )
+        return jsonify(ok=True)
+
+    @app.get("/setup")
+    def setup_guide():
+        return send_file(ROOT / "static/setup.html")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return "", 204
+
+    @app.post("/api/clips")
+    def upload():
+        file = request.files.get("video")
+        if (
+            not file
+            or not file.filename
+            or Path(file.filename).suffix.lower() != ".mp4"
+        ):
+            raise ValueError("Choose an MP4 video.")
+        settings = store.settings()
+        try:
+            platforms = json.loads(request.form["platforms"]) if "platforms" in request.form else settings.get("platforms", list(PLATFORMS))
+        except (ValueError, TypeError):
+            raise ValueError("Choose valid YouTube or Instagram destinations.") from None
+        if (not isinstance(platforms, list) or
+                any(not isinstance(p, str) or p not in PLATFORMS for p in platforms) or
+                len(platforms) != len(set(platforms))):
+            raise ValueError("Choose YouTube, Instagram, both, or neither for manual packs.")
+        scheduled_at = parse_schedule(request.form.get("scheduled_at", ""))
+        if scheduled_at and not platforms:
+            raise ValueError("Select YouTube or Instagram for this video before scheduling.")
+        m = metadata(
+            request.form.get("description", ""),
+            request.form.get("topic", ""),
+            request.form.get("hashtags", ""),
+            request.form.get("title", ""),
+        )
+        selected_disclosures=disclosure_settings(request.form)
+        for platform in platforms:validate_metadata({'metadata':m,**selected_disclosures},platform)
+        id = uuid.uuid4().hex
+        directory = data / "clips" / id
+        directory.mkdir(parents=True)
+        video = directory / "video.mp4"
+        file.save(video)
+        with video.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        clip = {
+            "id": id,
+            "hash": digest,
+            "filename": Path(file.filename).name,
+            "state": "preparing",
+            "metadata": m,
+            "video": str(video),
+            "cover": str(directory / "cover.jpg"),
+            "platforms": platforms,
+            "backend": "direct",
+            "request_id": "sp-" + id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "results": {},
+            "error": "",
+            "visibility": request.form.get("visibility", "public"),
+            "auto_requested": bool(settings.get("auto")),
+            "scheduled_at": scheduled_at,
+            "made_for_kids": request.form.get("made_for_kids") == "true",
+            "ai_generated": request.form.get("ai_generated") == "true",
+            "paid_promotion": request.form.get("paid_promotion") == "true",
+            "own_brand": request.form.get("own_brand") == "true",
+        }
+        clip.update(selected_disclosures)
+        if clip["visibility"] not in ("public", "unlisted", "private"):
+            raise ValueError("Choose a valid YouTube visibility.")
+        try:
+            store.add(clip)
+        except sqlite3.IntegrityError:
+            shutil.rmtree(directory)
+            raise ValueError(
+                "This exact video is already in your library. Open the existing entry to avoid duplicates."
+            ) from None
+        pool.submit(prepare, id)
+        return jsonify(id=id), 202
+
+    def require_clip(id):
+        clip = store.get(id)
+        if not clip:
+            abort(404)
+        return clip
+
+    def parse_schedule(value):
+        if not value:
+            return None
+        try:
+            when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if when.utcoffset() is None:
+                raise ValueError()
+            when = when.astimezone(timezone.utc)
+            if when <= datetime.now(timezone.utc):
+                raise ValueError()
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("Choose a future date and time with a timezone.") from None
+        return when.isoformat()
+
+    @app.post("/api/clips/<id>/schedule")
+    def schedule_route(id):
+        with lock_for(id):
+            clip = require_clip(id)
+            if (clip.get("backend") != "direct" or
+                    clip["state"] not in ("ready", "blocked", "scheduled") or
+                    any(r.get("stage") or r.get("state") not in ("ready", "blocked")
+                        for r in clip.get("results", {}).values())):
+                raise ValueError("Only unsubmitted videos can be scheduled.")
+            if not clip["platforms"]:
+                raise ValueError("This video has no automatic destinations.")
+            when = parse_schedule(request.get_json().get("scheduled_at"))
+            clip.update(scheduled_at=when, state="scheduled" if when else "ready", error="", auto_requested=False)
+            persist(clip)
+        return jsonify(ok=True)
+
+    @app.get("/api/clips/<id>/cover")
+    def cover(id):
+        clip = require_clip(id)
+        if not Path(clip["cover"]).exists():
+            abort(404)
+        resp = send_file(clip["cover"], mimetype="image/jpeg",as_attachment=request.args.get("download")=="1",download_name="cover-"+id[:8]+".jpg")
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+
+    @app.get("/api/clips/<id>/video")
+    def video(id):
+        resp = send_file(
+            require_clip(id)["video"], mimetype="video/mp4", conditional=True
+        )
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+
+    @app.get("/api/music-library")
+    def music_library_list():
+        from background_music import list_tracks
+        include_builtin = request.args.get("builtin") == "1"
+        return jsonify(tracks=list_tracks(data, include_builtin=include_builtin))
+
+    @app.post("/api/music-library")
+    def music_library_upload():
+        from background_music import save_uploaded_track
+        files = [f for f in request.files.getlist("audio") if f and f.filename]
+        if not files:
+            raise ValueError("Choose one or more MP3, WAV, M4A, AAC, OGG, or FLAC tracks to upload.")
+        saved = [save_uploaded_track(data, f.filename, f) for f in files]
+        return jsonify(ok=True, track=saved[0], tracks=saved, count=len(saved)), 201
+
+    @app.get("/api/music-library/<track_id>/audio")
+    def music_library_audio(track_id):
+        from background_music import get_track
+        track = get_track(data, track_id)
+        if not track:
+            abort(404)
+        ext = Path(track["path"]).suffix.lower()
+        mime = {
+            ".mp3": "audio/mpeg",
+            ".wav": "audio/wav",
+            ".m4a": "audio/mp4",
+            ".aac": "audio/aac",
+            ".ogg": "audio/ogg",
+            ".flac": "audio/flac",
+        }.get(ext, "audio/mpeg")
+        return send_file(track["path"], mimetype=mime, conditional=True)
+
+    @app.post("/api/music-library/<track_id>/delete")
+    def music_library_delete(track_id):
+        from background_music import delete_uploaded_track
+        delete_uploaded_track(data, track_id)
+        return jsonify(ok=True)
+
+    @app.get("/api/instagram/trending-audio")
+    def instagram_trending_audio_route():
+        audio_type = request.args.get("audio_type", "music")
+        query = request.args.get("q", "")
+        tracks = provider_factory(vault).instagram_trending_audio(audio_type=audio_type, query=query)
+        return jsonify(ok=True, tracks=tracks)
+
+    @app.post("/api/clips/<id>/instagram-audio")
+    def clip_instagram_audio_route(id):
+        body = request.get_json(silent=True) or {}
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] not in ("ready", "blocked", "manual_ready"):
+                raise ValueError("Only prepared, unsubmitted videos can update Instagram audio.")
+            enabled = bool(body.get("enabled"))
+            if not enabled:
+                clip["instagram_audio"] = {"enabled": False, "mode": "off"}
+                persist(clip)
+                return jsonify(ok=True, instagram_audio=clip["instagram_audio"])
+            from campaign_preflight import snapshot as campaign_snapshot
+            try:
+                plan = campaign_snapshot(app.config["CAMPAIGNS"], clip)
+            except Exception:
+                plan = (clip.get("studio_provenance") or {}).get("campaign")
+            from music_beats import music_block_reason
+            reason = music_block_reason(plan)
+            if reason:
+                raise ValueError(f"Instagram trending audio overruled by campaign rules ({reason}).")
+            try:
+                audio_vol = int(round(float(body.get("audio_volume", 20))))
+                video_vol = int(round(float(body.get("video_volume", 100))))
+            except (TypeError, ValueError):
+                raise ValueError("Enter valid volume percentages (1–100).") from None
+            if not (1 <= audio_vol <= 100) or not (1 <= video_vol <= 100):
+                raise ValueError("Instagram API volumes must be between 1% and 100%.")
+            mode = str(body.get("mode") or ("selected" if body.get("audio_id") else "auto_trending"))
+            if mode not in ("auto_trending", "selected"):
+                mode = "auto_trending"
+            audio_type = str(body.get("audio_type") or "music")
+            if audio_type not in ("music", "original_sound"):
+                audio_type = "music"
+            cfg = {
+                "enabled": True,
+                "mode": mode,
+                "audio_type": audio_type,
+                "audio_id": str(body.get("audio_id") or "").strip(),
+                "title": str(body.get("title") or "").strip()[:140],
+                "display_artist": str(body.get("display_artist") or "").strip()[:100],
+                "preview_url": str(body.get("preview_url") or "").strip()[:300],
+                "audio_volume": audio_vol,
+                "video_volume": video_vol,
+            }
+            if mode == "selected" and not cfg["audio_id"]:
+                raise ValueError("Choose a trending Instagram sound or switch to Auto-pick trending sound.")
+            clip["instagram_audio"] = cfg
+            persist(clip)
+            return jsonify(ok=True, instagram_audio=cfg)
+
+    @app.post("/api/clips/<id>/music")
+    def clip_music_route(id):
+        body = request.get_json(silent=True) or {}
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] not in ("ready", "blocked", "manual_ready"):
+                raise ValueError("Only prepared, unsubmitted videos can have background music edited.")
+            if body.get("remove"):
+                from background_music import remove_music_from_clip
+                new_info = remove_music_from_clip(clip)
+                clip["info"] = new_info
+                clip.pop("background_music", None)
+                persist(clip)
+                return jsonify(ok=True, background_music=None)
+            from campaign_preflight import snapshot as campaign_snapshot
+            try:
+                plan = campaign_snapshot(app.config['CAMPAIGNS'], clip)
+            except Exception:
+                plan = (clip.get("studio_provenance") or {}).get("campaign")
+            from music_beats import music_block_reason
+            reason = music_block_reason(plan)
+            if reason:
+                raise ValueError(f"Background music overruled by campaign rules ({reason}).")
+            track_id = str(body.get("track_id", "")).strip()
+            if not track_id:
+                raise ValueError("Choose a background music track first.")
+            from background_music import apply_music_to_clip
+            bg_meta, new_info = apply_music_to_clip(
+                clip,
+                data,
+                track_id=track_id,
+                clip_volume=body.get("clip_volume", 100),
+                music_volume=body.get("music_volume", 20),
+                music_offset=body.get("music_offset", 0),
+                duck_under_speech=body.get("duck_under_speech", True),
+            )
+            clip["info"] = new_info
+            clip["background_music"] = bg_meta
+            persist(clip)
+            return jsonify(ok=True, background_music=bg_meta)
+
+    def thumbnail_option(clip,option_id):
+        option=next((o for o in clip.get('thumbnail_options',[]) if o['id']==option_id),None)
+        if not option:raise ValueError("Choose one of this clip's thumbnail options.")
+        path=Path(option['path']).resolve()
+        if not path.is_relative_to(Path(clip['video']).parent.resolve()) or not path.is_file():raise ValueError('Thumbnail option is missing. Generate options again.')
+        return option
+
+    @app.get('/api/clips/<id>/thumbnail-options/<option_id>')
+    def thumbnail_option_image(id,option_id):
+        option=thumbnail_option(require_clip(id),option_id)
+        return send_file(option['path'],mimetype='image/jpeg',conditional=True)
+
+    @app.post('/api/clips/<id>/title-options')
+    def generate_title_options(id):
+        body = request.get_json(silent=True) or {}
+        apply_best = bool(body.get('apply_best'))
+        with lock_for(id):
+            clip=require_clip(id)
+            if clip['state'] not in ('ready','blocked','manual_ready'):raise ValueError('Wait until this unsubmitted clip is ready.')
+            previous=clip['state'];clip.update(state='preparing',error='');persist(clip)
+        def work():
+            with lock_for(id):
+                clip=store.get(id)
+                try:
+                    from thumbnail_selection import transcript_cues
+                    from title_suggestions import best_title
+                    folder=Path(clip['video']).parent/('titles-'+uuid.uuid4().hex);folder.mkdir()
+                    cues,origin=transcript_cues(clip,store,folder)
+                    rec_title,rec_cover,options=best_title(clip,cues)
+                    clip.setdefault('title_options_history',[]).append(clip.get('title_options',[]))
+                    clip.update(title_options=options,library_transcript=cues,library_transcript_origin=origin)
+                    if apply_best and rec_title:
+                        clip['metadata']['title']=rec_title
+                        clip['metadata']['youtube_title']=rec_title
+                        clip['metadata']['cover_text']=rec_cover
+                    (folder/'titles.json').write_text(json.dumps(options,indent=2),encoding='utf-8')
+                except Exception:
+                    clip['error']='Title suggestions could not be generated. Your current title is preserved; retry or type your own.'
+                clip['state']=previous;persist(clip)
+        pool.submit(work)
+        return jsonify(ok=True),202
+
+    @app.post('/api/clips/<id>/ai-titles')
+    def generate_ai_titles(id):
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip['state'] not in ('ready', 'blocked', 'manual_ready'):
+                raise ValueError('Wait until this unsubmitted clip is ready.')
+            cues = clip.get('library_transcript') or []
+            clip_copy = dict(clip)
+        from gemini_ai import suggest_titles_ai
+        result = suggest_titles_ai(vault, clip_copy, cues)
+        with lock_for(id):
+            clip = store.get(id)
+            if clip:
+                clip.setdefault('title_options_history', []).append(clip.get('title_options', []))
+                clip['title_options'] = result['options']
+                persist(clip)
+        return jsonify(ok=True, **result)
+
+    @app.post('/api/clips/<id>/auto-thumbnail')
+    def auto_thumbnail(id):
+        body = request.get_json(silent=True) or {}
+        plain_override = body.get('plain') if 'plain' in body else None
+        reset_history = bool(body.get('reset'))
+        with lock_for(id):
+            clip=require_clip(id)
+            if clip['state'] not in ('ready','blocked','manual_ready'):raise ValueError('Only unsubmitted library clips can get a new thumbnail.')
+            previous=clip['state'];clip.update(state='preparing',error='');persist(clip)
+        def work():
+            with lock_for(id):
+                clip=store.get(id)
+                try:
+                    from thumbnail_selection import generate_thumbnail
+                    res = generate_thumbnail(clip,store,plain_override=plain_override,reset_history=reset_history)
+                    clip.update(res)
+                    if res.get('thumbnail_selection',{}).get('text'):
+                        clip['metadata']['cover_text'] = res['thumbnail_selection']['text']
+                    clip.pop('error',None)
+                except ValueError as exc:
+                    clip['error']=str(exc)
+                except Exception:
+                    clip['error']='Automatic thumbnail failed. Previous cover is preserved; choose a frame in Edit details or retry.'
+                clip['state']=previous;persist(clip)
+        pool.submit(work)
+        return jsonify(ok=True),202
+
+    @app.post("/api/clips/<id>/edit")
+    def edit(id):
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] not in ("ready", "blocked", "manual_ready"):
+                raise ValueError("Only prepared, unsubmitted videos can be edited.")
+            body = request.get_json()
+            clip.update(disclosure_settings(body,clip))
+            m = clip["metadata"]
+            from content import lowercase_hashtags, detect_category_info, hashtags as extract_tags
+            for field, limit in [
+                ("youtube_title", 100),
+                ("youtube_description", 5000),
+                ("instagram_title", 2200),
+                ("tiktok_title", 2200),
+                ("cover_text", 65),
+            ]:
+                value = str(body.get(field, m[field])).strip()
+                if not value or len(value) > limit:
+                    raise ValueError(
+                        f"{field.replace('_', ' ')} must be between 1 and {limit} characters."
+                    )
+                if field in ("youtube_title", "youtube_description", "instagram_title", "tiktok_title"):
+                    value = lowercase_hashtags(value)
+                m[field] = value
+            m["title"] = m["youtube_title"]
+            for tfield in ("hashtags", "youtube_hashtags", "instagram_hashtags"):
+                if isinstance(m.get(tfield), list):
+                    m[tfield] = extract_tags(" ".join(str(x).lstrip("#") for x in m[tfield]))
+            cat_info = detect_category_info(clip=clip)
+            m["youtube_category_id"] = cat_info["id"]
+            m["youtube_category_name"] = cat_info["name"]
+            t = float(body.get("cover_time", clip["cover_time"]))
+            if not 0 <= t < clip["info"]["duration"]:
+                raise ValueError("Choose a cover time inside the video.")
+            url = str(
+                body.get("instagram_cover_url", clip.get("instagram_cover_url", ""))
+            ).strip()
+            if url:
+                parsed = urlsplit(url)
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or parsed.username
+                    or parsed.password
+                    or parsed.fragment
+                ):
+                    raise ValueError(
+                        "Instagram cover URL must be a public HTTPS image URL, or leave it blank to use the selected video frame."
+                    )
+            for platform in clip.get('platforms',[]):validate_metadata(clip,platform)
+            clip["instagram_cover_url"] = url
+            option_id=body.get('thumbnail_option','')
+            option=thumbnail_option(clip,option_id) if option_id else None
+            prev_plain=(clip.get('thumbnail_selection') or {}).get('plain',False)
+            plain=bool(body['plain_cover']) if 'plain_cover' in body else prev_plain
+            if option and abs(t-option['time'])<.001 and m['cover_text']==option['text'] and plain==bool(option.get('plain',False)):
+                clip.update(cover=option['path'],cover_time=option['time'],thumbnail_option_id=option_id)
+            else:
+                folder=Path(clip['video']).parent/('thumbnail-manual-'+uuid.uuid4().hex);folder.mkdir()
+                sel=dict(clip.get('thumbnail_selection') or {})
+                facecam=sel.get('streamer_facecam')
+                used_streamer=False
+                if facecam:
+                    try:
+                        from streamer_cover import resolve_source_context,make_streamer_cover_from_source,VIRAL_COVER_STYLES,is_gaming_clip
+                        from title_suggestions import cover_hook_variants
+                        src_ctx=resolve_source_context(clip,store)
+                        if src_ctx and is_gaming_clip(clip,source_ctx=src_ctx,cues=clip.get('library_transcript')):
+                            opt_layout=(option or {}).get('layout') or sel.get('layout') or 'red_pill'
+                            if opt_layout not in VIRAL_COVER_STYLES:opt_layout='red_pill'
+                            hv=cover_hook_variants(m['cover_text'] or m['youtube_title'],clip.get('library_transcript'),clip=clip)
+                            clip['cover_time']=make_streamer_cover_from_source(src_ctx,facecam,folder,'' if plain else m['cover_text'],candidates=[t],selected=t,layout=opt_layout,plain=plain,hook_variants=hv)
+                            sel['layout']=opt_layout
+                            used_streamer=True
+                    except Exception:
+                        used_streamer=False
+                if not used_streamer:
+                    clip['cover_time']=make_cover(clip['video'],folder,clip['info'],'' if plain else m['cover_text'],selected=t,plain=plain)
+                clip['cover']=str(folder/'cover.jpg');clip.pop('thumbnail_option_id',None)
+                sel.update(plain=plain,selected_time=clip['cover_time'],text='' if plain else m['cover_text'])
+                clip['thumbnail_selection']=sel
+            from studio_campaign import apply_campaign_hashtags
+            from campaign_preflight import snapshot as campaign_snapshot
+            clip['metadata']=apply_campaign_hashtags(m,campaign_snapshot(app.config['CAMPAIGNS'],clip))
+            for platform in clip.get('platforms',[]):validate_metadata(clip,platform)
+            persist(clip)
+        return jsonify(ok=True)
+
+    # States that are safe to remove from the library without interrupting active/scheduled work.
+    FINISHED_STATES = frozenset(
+        ["published", "complete", "failed", "legacy_receipt", "uploaded_private", "uploaded_unlisted"]
+    )
+    REMOVABLE_STATES = FINISHED_STATES | frozenset(
+        ["ready", "blocked", "invalid", "manual_ready", "partial"]
+    )
+    SAST = timezone(timedelta(hours=2))
+    SAST_SLOT_HOURS = (8, 14, 20)
+
+    def _delete_clip_files(clip_id):
+        if not re.fullmatch(r"[a-f0-9]{32}", str(clip_id)):
+            return
+        clips_root = (data / "clips").resolve()
+        folder = (clips_root / clip_id).resolve()
+        if folder.parent != clips_root or not folder.is_relative_to(clips_root):
+            return
+        if folder.exists():
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _dir_size(path):
+        total = 0
+        if not path.exists():
+            return 0
+        for root_dir, _, files in os.walk(path):
+            for name in files:
+                try:
+                    total += (Path(root_dir) / name).stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def _can_schedule(clip):
+        return (
+            clip.get("backend") == "direct"
+            and clip["state"] in ("ready", "blocked")
+            and bool(clip.get("platforms"))
+            and not any(
+                r.get("stage") or r.get("state") not in ("ready", "blocked")
+                for r in clip.get("results", {}).values()
+            )
+        )
+
+    def _slot_pairs():
+        raw = store.settings().get("schedule_slots") or list(DEFAULT_SCHEDULE_SLOTS)
+        pairs = []
+        for s in raw:
+            m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(s).strip())
+            if m:
+                pairs.append((int(m[1]), int(m[2])))
+        return sorted(set(pairs)) or [(17, 0), (19, 30), (22, 0)]
+
+    def _next_open_slots(count):
+        if count <= 0:
+            return []
+        taken = []
+        for c in store.clips():
+            if c.get("state") == "scheduled" and c.get("scheduled_at"):
+                try:
+                    taken.append(datetime.fromisoformat(str(c["scheduled_at"]).replace("Z", "+00:00")).astimezone(timezone.utc))
+                except ValueError:
+                    pass
+        now_utc = datetime.now(timezone.utc)
+        min_time = now_utc + timedelta(minutes=5)
+        day = now_utc.astimezone(SAST).date()
+        slot_pairs = _slot_pairs()
+        slots = []
+        for offset in range(365):
+            current_day = day + timedelta(days=offset)
+            for hour, minute in slot_pairs:
+                candidate = datetime(current_day.year, current_day.month, current_day.day, hour, minute, tzinfo=SAST).astimezone(timezone.utc)
+                if candidate < min_time:
+                    continue
+                if any(abs((candidate - t).total_seconds()) < 1800 for t in taken):
+                    continue
+                slots.append(candidate.isoformat())
+                taken.append(candidate)
+                if len(slots) >= count:
+                    return slots
+        return slots
+
+    @app.get("/api/storage")
+    def storage_usage():
+        lib_bytes = _dir_size(data / "clips")
+        studio_bytes = _dir_size(data / "studio")
+        free_bytes = shutil.disk_usage(data).free
+        return jsonify(
+            library_bytes=lib_bytes,
+            studio_bytes=studio_bytes,
+            total_bytes=lib_bytes + studio_bytes,
+            free_bytes=free_bytes,
+        )
+
+    @app.post("/api/clips/<id>/schedule-next")
+    def schedule_next_route(id):
+        with lock_for(id):
+            clip = require_clip(id)
+            if not _can_schedule(clip):
+                raise ValueError("Only unsubmitted ready videos with destinations can be auto-scheduled.")
+            slots = _next_open_slots(1)
+            if not slots:
+                raise ValueError("Could not find an available posting slot.")
+            when = slots[0]
+            clip.update(scheduled_at=when, state="scheduled", error="", auto_requested=False)
+            persist(clip)
+        return jsonify(ok=True, scheduled_at=when)
+
+    @app.post("/api/clips/schedule-all-ready")
+    def schedule_all_ready_route():
+        eligible = [c for c in reversed(store.clips()) if _can_schedule(c)]
+        if not eligible:
+            return jsonify(ok=True, scheduled=0, slots=[])
+        slots = _next_open_slots(len(eligible))
+        scheduled_items = []
+        for clip, when in zip(eligible, slots):
+            with lock_for(clip["id"]):
+                latest = store.get(clip["id"])
+                if not latest or not _can_schedule(latest):
+                    continue
+                latest.update(scheduled_at=when, state="scheduled", error="", auto_requested=False)
+                persist(latest)
+                scheduled_items.append({"id": latest["id"], "scheduled_at": when})
+        return jsonify(ok=True, scheduled=len(scheduled_items), slots=scheduled_items)
+
+    @app.post("/api/clips/<id>/remove")
+    def remove_clip(id):
+        """Remove a single non-active clip from the library and free its local files."""
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] not in REMOVABLE_STATES:
+                raise ValueError(
+                    "Cancel the schedule or wait for the current upload/preparation to finish before removing this video."
+                )
+            store.remove(id)
+            _delete_clip_files(id)
+        return jsonify(ok=True)
+
+    @app.post("/api/clips/clear-finished")
+    def clear_finished():
+        """Remove all finished clips at once and free their local files."""
+        removed = store.remove_by_states(list(FINISHED_STATES))
+        for clip_id in removed:
+            _delete_clip_files(clip_id)
+        return jsonify(ok=True, removed=len(removed))
+
+    @app.post("/api/clips/clear-all")
+    def clear_all_clips():
+        """Remove all non-active, non-scheduled videos from the library and free their local files."""
+        removed = store.remove_by_states(list(REMOVABLE_STATES))
+        for clip_id in removed:
+            _delete_clip_files(clip_id)
+        return jsonify(ok=True, removed=len(removed))
+
+    @app.post("/api/clips/<id>/review")
+    def review_clip_route(id):
+        body = request.get_json(silent=True) or {}
+        mode = str(body.get("mode", "local")).strip().lower()
+        if mode not in ("local", "ai"):
+            raise ValueError("Choose 'local' or 'ai' review mode.")
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] in ("preparing", "invalid"):
+                raise ValueError("Wait for video preparation to finish before reviewing.")
+            clip_copy = dict(clip)
+        from clip_reviewer import review_clip_local, review_clip_ai
+        review = review_clip_ai(vault, clip_copy) if mode == "ai" else review_clip_local(clip_copy)
+        with lock_for(id):
+            latest = store.get(id)
+            if latest:
+                latest["prepost_review"] = review
+                persist(latest)
+        return jsonify(ok=True, review=review)
+
+    @app.post("/api/clips/<id>/submit")
+    def submit_route(id):
+        clip = require_clip(id)
+        if clip.get("backend") != "direct" or clip["state"] not in (
+            "ready",
+            "blocked",
+            "manual_ready",
+        ):
+            raise ValueError(
+                "Already submitted or not ready. Use Continue for an existing direct submission."
+            )
+        pool.submit(submit, id)
+        return jsonify(ok=True), 202
+
+    @app.post("/api/clips/<id>/refresh")
+    def refresh_route(id):
+        clip = require_clip(id)
+        if clip.get("backend") != "direct":
+            raise ValueError(
+                "This is an older publishing-service receipt. Direct publishing will not resubmit it."
+            )
+        pool.submit(refresh, id)
+        return jsonify(ok=True), 202
+
+    @app.get("/api/clips/<id>/bundle")
+    def bundle(id):
+        clip = require_clip(id)
+        if clip["state"] in ("invalid", "preparing"):
+            raise ValueError("Wait for video preparation to finish.")
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.write(clip["cover"], "cover.jpg")
+            archive.writestr(
+                "metadata.json",
+                json.dumps(clip["metadata"], indent=2, ensure_ascii=False),
+            )
+            for platform in (*PLATFORMS, "tiktok"):
+                archive.writestr(
+                    platform + "-caption.txt",
+                    clip["metadata"][
+                        platform + "_description"
+                        if platform == "youtube"
+                        else platform + "_title"
+                    ],
+                )
+            archive.writestr("receipt.json", json.dumps(public(clip), indent=2))
+        stream.seek(0)
+        return send_file(
+            stream,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name="post-pack-" + id[:8] + ".zip",
+        )
+
+    @app.get('/api/clips/<id>/tiktok-video')
+    @app.get('/api/clips/<id>/tiktok-pack')
+    def tiktok_video(id):
+        clip=require_clip(id)
+        if clip['state'] in ('invalid','preparing'):raise ValueError('Wait for video preparation to finish.')
+        from campaign_preflight import require as require_campaign
+        require_campaign(store,app.config['CAMPAIGNS'],clip,'tiktok')
+        return send_file(clip['video'],mimetype='video/mp4',as_attachment=True,download_name='tiktok-'+id[:8]+'.mp4',conditional=True)
+
+    @app.get('/api/clips/<id>/campaign-review/<platform>')
+    def campaign_review(id,platform):
+        if platform not in ('youtube','instagram','tiktok'):abort(404)
+        from campaign_preflight import inspect
+        return jsonify(inspect(store,app.config['CAMPAIGNS'],require_clip(id),platform))
+
+    @app.post('/api/clips/<id>/campaign-review/<platform>')
+    def save_campaign_review(id,platform):
+        if platform not in ('youtube','instagram','tiktok'):abort(404)
+        from campaign_preflight import inspect
+        with lock_for(id):
+            clip=require_clip(id)
+            if clip['state'] in ('submitting','preparing'):raise ValueError('Wait for the current operation before reviewing.')
+            result=inspect(store,app.config['CAMPAIGNS'],clip,platform)
+            body=request.get_json(silent=True) or {};checks=body.get('checks',{})
+            if not result['required']:raise ValueError('No campaign is attached.')
+            if result['errors']:raise ValueError(' '.join(result['errors']))
+            if body.get('key')!=result['key']:raise ValueError('Video, details or campaign rules changed. Refresh this review.')
+            if not isinstance(checks,dict) or not all(checks.get(i['id']) is True for i in result['review_items']):raise ValueError('Review every item before saving.')
+            clip.setdefault('campaign_reviews',{})[platform]={'key':result['key'],'checks':checks,'reviewed_at':datetime.now(timezone.utc).isoformat()}
+            res=clip.get('results',{}).get(platform)
+            if isinstance(res,dict) and str(res.get('error','')).startswith('Campaign check:'):
+                res['error']=''
+                if res.get('state')=='blocked':res['state']='ready'
+            if clip.get('state')=='blocked' and not any(r.get('state')=='blocked' for r in clip.get('results',{}).values()):
+                clip['state']='scheduled' if clip.get('scheduled_at') else 'ready'
+            persist(clip)
+        return jsonify(ok=True)
+
+    @app.get('/api/clips/<id>/tiktok-caption')
+    def tiktok_caption(id):
+        clip=require_clip(id)
+        if clip['state'] in ('invalid','preparing'):raise ValueError('Wait for video preparation to finish.')
+        return send_file(io.BytesIO(clip['metadata']['tiktok_title'].encode('utf-8')),mimetype='text/plain',as_attachment=True,download_name='tiktok-caption-'+id[:8]+'.txt')
+
+    def import_studio_export(path, hook, source_name, platforms, provenance=None):
+        if (not isinstance(platforms, list) or
+                any(not isinstance(p, str) or p not in PLATFORMS for p in platforms) or
+                len(platforms) != len(set(platforms))):
+            raise ValueError("Choose YouTube, Instagram, both or neither.")
+        from studio_campaign import apply_campaign_hashtags,campaign_plan
+        plan=(provenance or {}).get('campaign')
+        if plan:
+            provenance=dict(provenance,campaign=campaign_plan(app.config['CAMPAIGNS'],plan['id']))
+            plan=provenance['campaign']
+        clip_metadata=apply_campaign_hashtags(metadata(hook or 'Selected video moment'),plan)
+        with Path(path).open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        if any(c["hash"] == digest for c in store.clips()):
+            raise ValueError("This export is already in your video library.")
+        id = uuid.uuid4().hex
+        folder = data / "clips" / id
+        folder.mkdir(parents=True)
+        shutil.copyfile(path, folder / "video.mp4")
+        clip = {
+            "id": id, "hash": digest, "backend": "direct", "state": "preparing",
+            "filename": "clip-" + source_name, "metadata": clip_metadata,
+            "video": str(folder / "video.mp4"), "cover": str(folder / "cover.jpg"),
+            "platforms": platforms, "request_id": "sp-" + id,
+            "created_at": datetime.now(timezone.utc).isoformat(), "results": {}, "error": "",
+            "visibility": "unlisted" if store.settings().get("youtube_unlisted_for_studio") else "public", "auto_requested": False, "scheduled_at": None,
+            "made_for_kids": False, "ai_generated": False, "paid_promotion": False,
+            "own_brand": False, "origin": "clip-studio",
+            "studio_provenance": provenance,
+        }
+        try:
+            store.add(clip)
+        except sqlite3.IntegrityError:
+            shutil.rmtree(folder)
+            raise ValueError("This export is already in your library.") from None
+        pool.submit(prepare, id)
+        return id
+
+    install_studio(app, store, data, import_studio_export, vault=vault)
+    install_analytics(app, store, vault, provider_factory)
+    install_automatic_analytics(app, store, vault, provider_factory)
+    install_campaigns(app, store)
+    install_post_lab(app, post_lab)
+    app.extensions["submit_clip"] = submit
+    app.extensions["refresh_clip"] = refresh
+    def run_schedules():
+        if not store.settings().get("armed"):
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        for clip in store.clips():
+            if clip["state"] == "scheduled" and clip.get("scheduled_at", "") <= now:
+                process(clip["id"], scheduled=True)
+
+    post_upload_analytics_lock = threading.Lock()
+    post_upload_analytics_queue = []
+
+    def _run_analytics_for(targets):
+        platforms = sorted({p for p, _ in targets if p in PLATFORMS})
+        channel_keys = sorted({f"{p}:{aid}" for p, aid in targets if p in PLATFORMS and aid})
+        if platforms and "refresh_analytics" in app.extensions:
+            try:
+                app.extensions["refresh_analytics"](platforms)
+            except Exception:
+                pass
+        if "collect_automatic_analytics" in app.extensions:
+            try:
+                app.extensions["collect_automatic_analytics"](channel_keys or None)
+            except Exception:
+                pass
+
+    def trigger_post_upload_analytics(targets):
+        """Immediately refresh Analytics + Automatic Analytics after an upload, plus +5m and +15m follow-ups."""
+        if not targets:
+            return
+        _run_analytics_for(targets)
+        now_ts = time.time()
+        with post_upload_analytics_lock:
+            for delay in (300, 900):
+                post_upload_analytics_queue.append((now_ts + delay, list(targets)))
+
+    def flush_post_upload_analytics():
+        due_targets = []
+        now_ts = time.time()
+        with post_upload_analytics_lock:
+            remaining = []
+            for run_at, targets in post_upload_analytics_queue:
+                if run_at <= now_ts:
+                    due_targets.extend(targets)
+                else:
+                    remaining.append((run_at, targets))
+            post_upload_analytics_queue[:] = remaining
+        if due_targets:
+            _run_analytics_for(due_targets)
+
+    def refresh_processing():
+        flush_post_upload_analytics()
+        if not store.settings().get("armed"):
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for clip in store.clips():
+            if clip.get("backend") != "direct" or clip.get("state") != "processing":
+                continue
+            results = clip.get("results") or {}
+            if any(
+                isinstance(r, dict)
+                and r.get("state") == "processing"
+                and (not r.get("limit_check_after") or r["limit_check_after"] <= now_iso)
+                for r in results.values()
+            ):
+                pool.submit(refresh, clip["id"])
+
+    inbox_dir = data / "inbox"
+    inbox_dir.mkdir(exist_ok=True)
+    inbox_seen = {}
+    inbox_lock = threading.Lock()
+
+    def scan_inbox(immediate=False):
+        if not immediate and not store.settings().get("inbox_enabled", True):
+            return 0
+        imported_count = 0
+        with inbox_lock:
+            inbox_dir.mkdir(exist_ok=True)
+            now_ts = time.time()
+            for item in sorted(inbox_dir.iterdir(), key=lambda p: p.name.lower()):
+                if not item.is_file() or item.suffix.lower() != ".mp4":
+                    continue
+                try:
+                    st = item.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0 or st.st_size > 1024**3:
+                    continue
+                key = str(item)
+                prev = inbox_seen.get(key)
+                if not immediate:
+                    if not prev or prev[0] != st.st_size or prev[1] != st.st_mtime:
+                        inbox_seen[key] = (st.st_size, st.st_mtime, now_ts)
+                        continue
+                    if now_ts - prev[2] < 2.0:
+                        continue
+                inbox_seen.pop(key, None)
+                cid = uuid.uuid4().hex
+                folder = data / "clips" / cid
+                folder.mkdir(parents=True)
+                dest = folder / "video.mp4"
+                try:
+                    shutil.copy2(item, dest)
+                    with dest.open("rb") as src_f:
+                        digest = hashlib.file_digest(src_f, "sha256").hexdigest()
+                    label = re.sub(r"[_-]+", " ", item.stem).strip() or "Inbox video"
+                    m = metadata(label, "", "", label[:95])
+                    platforms = store.settings().get("platforms", list(PLATFORMS))
+                    clip = {
+                        "id": cid, "hash": digest, "filename": item.name, "state": "preparing",
+                        "metadata": m, "video": str(dest), "cover": str(folder / "cover.jpg"),
+                        "platforms": platforms, "backend": "direct", "request_id": "sp-" + cid,
+                        "created_at": datetime.now(timezone.utc).isoformat(), "results": {}, "error": "",
+                        "visibility": "unlisted" if store.settings().get("youtube_unlisted_for_studio") else "public", "auto_requested": False, "scheduled_at": None,
+                        "made_for_kids": False, "ai_generated": False, "paid_promotion": False,
+                        "own_brand": False, "origin": "inbox",
+                    }
+                    store.add(clip)
+                    pool.submit(prepare, cid)
+                    done_dir = inbox_dir / "imported"
+                    done_dir.mkdir(exist_ok=True)
+                    shutil.move(str(item), str(done_dir / f"{cid[:8]}-{item.name}"))
+                    imported_count += 1
+                except sqlite3.IntegrityError:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    dup_dir = inbox_dir / "duplicates"
+                    dup_dir.mkdir(exist_ok=True)
+                    try:
+                        shutil.move(str(item), str(dup_dir / f"{int(now_ts)}-{item.name}"))
+                    except OSError:
+                        pass
+                except Exception:
+                    shutil.rmtree(folder, ignore_errors=True)
+        return imported_count
+
+    @app.post("/api/inbox/open")
+    def open_inbox_folder():
+        inbox_dir.mkdir(exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(inbox_dir))
+        return jsonify(ok=True, path=str(inbox_dir))
+
+    @app.post("/api/inbox/scan")
+    def scan_inbox_route():
+        count = scan_inbox(immediate=True)
+        return jsonify(ok=True, imported=count)
+
+    app.extensions["run_schedules"] = run_schedules
+    app.extensions["refresh_processing"] = refresh_processing
+    app.extensions["scan_inbox"] = scan_inbox
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Local video publishing dashboard")
+    parser.add_argument("--port", type=int, default=8767)
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--data", default=None, help="Persistent data directory path")
+    parser.add_argument("--open", action="store_true")
+    args = parser.parse_args()
+    app = create_app(directory=args.data or os.environ.get("RELAY_DATA_DIR") or None)
+    def scheduler_loop():
+        while True:
+            for name in ("run_schedules", "refresh_processing", "run_analytics_schedule", "scan_inbox"):
+                try:
+                    app.extensions[name]()
+                except Exception:
+                    app.logger.exception("Background check %s failed", name)
+            threading.Event().wait(15)
+
+    threading.Thread(target=scheduler_loop, daemon=True, name="relay-scheduler").start()
+    if args.open:
+        threading.Timer(
+            1, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")
+        ).start()
+    print(f"Relay Studio: http://127.0.0.1:{args.port} (mobile pairing info: http://127.0.0.1:{args.port}/api/mobile/pair)")
+    from werkzeug.serving import WSGIRequestHandler
+
+    class PrivateRequestHandler(WSGIRequestHandler):
+        def log_request(self, code="-", size="-"):
+            self.log("info", "%s %s %s", self.command, urlsplit(self.path).path, code)
+
+    app.run(
+        host=args.host,
+        port=args.port,
+        debug=False,
+        use_reloader=False,
+        threaded=True,
+        request_handler=PrivateRequestHandler,
+    )

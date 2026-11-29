@@ -1,0 +1,222 @@
+"""Optional Gemini AI assistant (BYOK). Relay works fully offline without this."""
+
+import json
+import re
+import uuid
+import requests
+
+DEFAULT_MODEL = "gemini-2.5-flash"
+ALLOWED_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro")
+API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+
+def get_config(vault):
+    cfg = vault.get("gemini_config") or {}
+    model = cfg.get("model") or DEFAULT_MODEL
+    if model not in ALLOWED_MODELS:
+        model = DEFAULT_MODEL
+    return {"api_key": cfg.get("api_key", ""), "model": model}
+
+
+def public_status(vault):
+    cfg = get_config(vault)
+    return {
+        "gemini_configured": bool(cfg["api_key"]),
+        "gemini_model": cfg["model"],
+    }
+
+
+def _call_gemini(api_key, model, prompt, timeout=45):
+    if not api_key:
+        raise ValueError("Save a Gemini API key in Connections & defaults first.")
+    if model not in ALLOWED_MODELS:
+        model = DEFAULT_MODEL
+    url = f"{API_BASE}/{model}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.4,
+            "responseMimeType": "application/json",
+        },
+    }
+    try:
+        # Key goes in a header, never the URL, so it cannot leak through error text or logs.
+        resp = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json=payload,
+            timeout=timeout,
+        )
+    except requests.RequestException:
+        raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.") from None
+    if resp.status_code == 400 or resp.status_code == 403:
+        raise ValueError("Gemini API rejected the key or request. Check your API key in Connections & defaults.")
+    if resp.status_code == 429:
+        raise ValueError("Gemini API rate limit or quota reached. Try again later or use Relay's local mode.")
+    if not resp.ok:
+        raise ValueError(f"Gemini API error ({resp.status_code}).")
+    data = resp.json()
+    try:
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError):
+        raise ValueError("Gemini returned an empty response. Try again or use Relay's local mode.") from None
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise ValueError("Gemini returned unreadable JSON. Try again or use Relay's local mode.") from None
+
+
+def test_key(vault):
+    cfg = get_config(vault)
+    result = _call_gemini(
+        cfg["api_key"],
+        cfg["model"],
+        'Return JSON: {"ok": true, "note": "connected"}',
+        timeout=20,
+    )
+    return {"ok": True, "model": cfg["model"], "reply": result.get("note", "connected")}
+
+
+def _format_transcript(cues, max_chars=24000):
+    lines = []
+    total = 0
+    for c in cues:
+        line = f"[{c['start']:.2f}-{c['end']:.2f}] {c['text'].strip()}"
+        if total + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(lines)
+
+
+def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
+    """Ask Gemini to pick up to 5 high-retention moments grounded in the transcript."""
+    if not cues:
+        raise ValueError("Transcribe or import an SRT first before using Gemini AI suggestions.")
+    cfg = get_config(vault)
+    minimum = max(min(15, duration), (campaign or {}).get("min_seconds", 12))
+    maximum = min(duration, (campaign or {}).get("max_seconds", 60))
+    transcript = _format_transcript(cues)
+    campaign_text = ""
+    if campaign:
+        campaign_text = (
+            f"\nCampaign brief: {campaign.get('title', '')}\n"
+            f"Topics: {', '.join(campaign.get('topics', []))}\n"
+            f"Rules: {'; '.join(campaign.get('rules', [])[:8])}\n"
+        )
+    excluded_text = ""
+    if excluded:
+        ranges = ", ".join(f"{r['start']:.1f}s-{r['end']:.1f}s" for r in excluded[:20])
+        excluded_text = f"\nAvoid overlapping these already-reviewed ranges: {ranges}\n"
+
+    prompt = (
+        "You are an expert short-form video editor (YouTube Shorts, Instagram Reels, TikTok).\n"
+        f"Analyze the timestamped transcript below (total duration {duration:.1f}s) and pick up to 5 distinct, "
+        f"self-contained moments between {minimum:.0f}s and {maximum:.0f}s long.\n"
+        "Prioritize: strong opening hook in the first 3 seconds, emotional/funny/surprising payoff, clean sentence boundaries.\n"
+        "Never invent timestamps outside the transcript. Do not overlap chosen moments.\n"
+        f"{campaign_text}{excluded_text}\n"
+        "Return strict JSON matching:\n"
+        '{"moments": [{"start": 12.4, "end": 41.8, "hook": "Punchy opening line or clip title (max 120 chars)", "reason": "Why this hook + payoff works (max 200 chars)"}]}\n\n'
+        f"TRANSCRIPT:\n{transcript}"
+    )
+    data = _call_gemini(cfg["api_key"], cfg["model"], prompt, timeout=60)
+    raw_moments = data.get("moments") if isinstance(data, dict) else None
+    if not isinstance(raw_moments, list) or not raw_moments:
+        raise ValueError("Gemini did not return any moments. Try Relay's local suggestions.")
+
+    chosen = []
+    for item in raw_moments:
+        if not isinstance(item, dict):
+            continue
+        try:
+            start = max(0.0, min(duration, float(item["start"])))
+            end = max(0.0, min(duration, float(item["end"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end - start < 3 or end - start > max(maximum + 2, 180):
+            continue
+        # Avoid overlapping already-excluded or already-picked moments
+        if any(
+            max(0, min(end, r["end"]) - max(start, r["start"])) / max(1e-6, min(end - start, r["end"] - r["start"])) >= 0.25
+            for r in (excluded or []) + chosen
+        ):
+            continue
+        hook = str(item.get("hook", "")).strip()[:150] or "AI suggested moment"
+        reason = str(item.get("reason", "")).strip()[:400] or "Selected by Gemini AI"
+        chosen.append({
+            "id": uuid.uuid4().hex,
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "hook": hook,
+            "reason": f"Gemini AI ({cfg['model']}): {reason}",
+            "rank": 100 - len(chosen) * 5,
+            "hook_score": 8,
+            "ending_review_required": True,
+            "campaign_matches": [],
+            "feedback": "unreviewed",
+            "crop_x": 50,
+            "editing_approach": "gemini_ai",
+            "ai_generated_suggestion": True,
+        })
+        if len(chosen) == 5:
+            break
+    if not chosen:
+        raise ValueError("No valid non-overlapping moments were returned by Gemini AI.")
+    return chosen
+
+
+def suggest_titles_ai(vault, clip, cues):
+    """Ask Gemini for 5 sharp titles + platform-ready captions grounded in the clip."""
+    cfg = get_config(vault)
+    transcript = _format_transcript(cues or [], max_chars=8000)
+    meta = clip.get("metadata") or {}
+    campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
+    campaign_note = f"Campaign: {campaign.get('title', '')}. Rules: {'; '.join(campaign.get('rules', [])[:6])}" if campaign else ""
+
+    prompt = (
+        "You are a short-form social media strategist for YouTube Shorts, Instagram Reels, and TikTok.\n"
+        "Based ONLY on the clip transcript and description below (never invent events that didn't happen), generate:\n"
+        "1. Five distinct, scroll-stopping YouTube Shorts title options (25-65 chars each, no hashtags inside titles, no raw profanity, no campaign admin words like 'Clipping' or CTA phrases).\n"
+        "   IMPORTANT: Use natural SENTENCE CASE (only capitalize the first word and proper names/acronyms like KreekCraft or GTA 6 — NEVER capitalize every word).\n"
+        "   Every title MUST be either a CURIOSITY HOOK (creates an open loop that makes viewers watch to the end without spoiling the payoff) or the SINGLE BIGGEST HIGHLIGHT of the Short — NEVER a dry summary or a copy-pasted speech fragment.\n"
+        "   Example good style: 'Chat really told KreekCraft to leak his number?!', 'Did KreekCraft just get banned live in GTA 6?!', 'This GTA 6 confrontation went from 0 to 100 fast'.\n"
+        "2. A clean YouTube description (1-2 sentences + relevant hashtags).\n"
+        "3. An engaging Instagram Reels caption (hook line + short context + hashtags).\n"
+        "4. A punchy TikTok caption (short hook + hashtags).\n"
+        f"{campaign_note}\n"
+        f"Current title: {meta.get('youtube_title', '')}\n"
+        f"Description: {meta.get('description', '')}\n"
+        f"Transcript:\n{transcript or '(No transcript — rely on description only)'}\n\n"
+        "Return strict JSON:\n"
+        '{"titles": ["title 1", "title 2", "title 3", "title 4", "title 5"], '
+        '"youtube_description": "...", "instagram_title": "...", "tiktok_title": "..."}'
+    )
+    data = _call_gemini(cfg["api_key"], cfg["model"], prompt, timeout=45)
+    raw_titles = data.get("titles") if isinstance(data, dict) else None
+    if not isinstance(raw_titles, list) or not raw_titles:
+        raise ValueError("Gemini did not return title ideas.")
+    options = []
+    seen = set()
+    for t in raw_titles:
+        text = " ".join(str(t).split()).strip()[:95]
+        key = re.sub(r"\W+", "", text.casefold())
+        if len(text) >= 6 and key and key not in seen:
+            seen.add(key)
+            options.append({
+                "id": uuid.uuid4().hex,
+                "title": text,
+                "basis": f"Gemini AI ({cfg['model']})",
+                "source_time": None,
+            })
+    if not options:
+        raise ValueError("Gemini returned empty titles.")
+    return {
+        "options": options[:5],
+        "youtube_description": str(data.get("youtube_description", "")).strip()[:5000],
+        "instagram_title": str(data.get("instagram_title", "")).strip()[:2200],
+        "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
+    }
