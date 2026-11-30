@@ -9,7 +9,7 @@ from content import make_cover, frame_signature
 from PIL import Image
 
 
-def transcript_cues(clip, store, folder):
+def transcript_cues(clip, store, folder, vault=None):
     if clip.get("library_transcript"):
         return clip["library_transcript"], clip.get("library_transcript_origin", "Saved clip transcript")
     provenance = clip.get("studio_provenance") or {}
@@ -29,9 +29,19 @@ def transcript_cues(clip, store, folder):
                 ]
                 if cues:
                     return cues, "Saved Studio transcript"
+    target = folder / "transcript"
+    if vault is not None:
+        try:
+            from groq_ai import transcribe_via_groq
+            if transcribe_via_groq(vault, clip["video"], target):
+                from studio import normalized_cues
+                cues = normalized_cues(json.loads((target / "transcript.json").read_text(encoding="utf-8-sig")), clip["info"]["duration"])
+                if cues:
+                    return cues, "Groq Whisper Turbo clip transcription"
+        except Exception:
+            pass
     from local_transcription import transcription_command
 
-    target = folder / "transcript"
     cmd = transcription_command(clip["video"], target, data_dir=store.directory, voyager_path=shutil.which("voyager"))
     if not cmd:
         return [], "Local transcription unavailable; visual-quality fallback"
@@ -118,10 +128,10 @@ def fresh_times(cues, duration, seen, prefer_caption_gaps=False):
     return result
 
 
-def generate_thumbnail(clip, store, plain_override=None, reset_history=False):
+def generate_thumbnail(clip, store, plain_override=None, reset_history=False, vault=None):
     folder = Path(clip["video"]).parent / ("thumbnail-" + uuid.uuid4().hex)
     folder.mkdir()
-    cues, origin = transcript_cues(clip, store, folder)
+    cues, origin = transcript_cues(clip, store, folder, vault=vault)
     campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
     rules = "\n".join(campaign.get("rules", []))
     campaign_plain = campaign.get("layout") == "fit" or bool(

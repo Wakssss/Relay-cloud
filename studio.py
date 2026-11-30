@@ -16,7 +16,7 @@ import uuid
 
 from flask import abort, jsonify, request, send_file
 
-from content import metadata, probe, make_cover
+from content import metadata, probe, make_cover, _display_dimensions
 from engagement import Engagement, features, predict
 from studio_campaign import campaign_plan, topic_match, check_campaign
 from sound_effects import catalog as sound_catalog,validate_events,suggest_events,audio_graph
@@ -159,7 +159,8 @@ def inspect_source(path):
     duration = float(data.get("format", {}).get("duration", 0))
     if not stream or not math.isfinite(duration) or duration < 3:
         raise ValueError("Choose a readable video at least three seconds long.")
-    return {"duration": duration, "width": stream["width"], "height": stream["height"],
+    disp_w, disp_h = _display_dimensions(stream)
+    return {"duration": duration, "width": disp_w, "height": disp_h,
             "frame_rate": stream.get("avg_frame_rate") or stream.get("r_frame_rate", "30/1"),
             "audio": any(s["codec_type"] == "audio" for s in data["streams"])}
 
@@ -171,7 +172,11 @@ def export_quality(info):
     except (ValueError,ZeroDivisionError):rate=Fraction(30)
     # Shared Shorts/Reels delivery profile. Preserve common and fractional source rates.
     rate=max(Fraction(23),min(Fraction(60),rate))
-    is_4k=min(info.get('width',0),info.get('height',0))>=2160 and max(info.get('width',0),info.get('height',0))>=3840
+    is_4k=(
+        min(info.get('width',0),info.get('height',0))>=2160
+        and max(info.get('width',0),info.get('height',0))>=3840
+        and not os.environ.get('RENDER')
+    )
     return {'width':2160 if is_4k else 1080,'height':3840 if is_4k else 1920,'video_bitrate':'65M' if is_4k else '24M','audio_bitrate':'256k','frame_rate':str(rate)}
 
 
@@ -425,9 +430,9 @@ def render_pair(source, moment, folder, with_captions=True):
                 silence_note += " Timed " + ", ".join(dropped) + " were skipped because trimming changes the timeline."
     quality=export_quality(inspect_source(source['video']))
     from render_enhancements import settings as enhancement_settings,filters as enhancement_filters
-    finishing=enhancement_settings(moment.get('finishing',{}),source.get('campaign'))
-    req_fps = str(30 if int(moment.get('fps') or 60) < 60 else 60)
-    quality.update(frame_rate=req_fps,finishing=finishing)
+    req_fps = 30 if int(moment.get('fps') or 60) < 60 else 60
+    finishing=enhancement_settings({**(moment.get('finishing') or {}), 'fps': req_fps},source.get('campaign'))
+    quality.update(frame_rate=str(req_fps),finishing=finishing)
     width,height=quality['width'],quality['height']
     canvas_scale=width/1080
     (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
@@ -597,8 +602,15 @@ def render_pair(source, moment, folder, with_captions=True):
         encoder, encoder_extra = detect_video_encoder()
         threads = _render_threads()
         def build_command(codec, extra):
+            if codec == "libx264":
+                cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+                maxrate = "12M" if cloud else quality['video_bitrate']
+                bufsize = "18M" if cloud else quality['video_bitrate']
+                rate_args = ["-maxrate", maxrate, "-bufsize", bufsize]
+            else:
+                rate_args = ["-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate']]
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
-                   "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *extra, "-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate'], "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
+                   "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
             if source["info"]["audio"]:
                 cmd += ["-af", "alimiter=limit=0.89:level=false"]
             if events or music:
@@ -673,7 +685,7 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.post('/api/studio/engagement/train')
     def engagement_train():
-        platform,window=lab_selection(request.get_json())
+        platform,window=lab_selection(request.get_json(silent=True) or {})
         engagement.train(platform,window)
         return jsonify(engagement.status(platform,window))
     with store.connect() as db:
@@ -733,7 +745,7 @@ def install_studio(app, store, data, import_export, vault=None):
             from audio_energy import analyze_audio_energy
             energy=analyze_audio_energy(source["video"])
         with lock:
-            source=get(id);source.update(info=info,audio_energy=energy,state="ready",error="");save(source)
+            source=get(id);source.update(info=info,audio_energy=energy,state="ready",error="",progress_pct=100,progress_stage="Ready");save(source)
 
     @app.get("/api/studio")
     def studio_state():
@@ -750,16 +762,27 @@ def install_studio(app, store, data, import_export, vault=None):
     @app.get("/api/studio/jobs")
     def studio_jobs():
         jobs = []
+        stage_defaults = {
+            "downloading": (12, "Downloading video..."),
+            "inspecting": (15, "Inspecting video..."),
+            "transcribing": (35, "Transcribing audio..."),
+            "analysing_music": (45, "Detecting song beats..."),
+            "automatic": (30, "Generating automatic clips..."),
+        }
         for s in all_sources():
             st = (s.get("state") or "").lower()
-            if st in ("inspecting", "transcribing"):
+            if st in stage_defaults:
+                def_pct, def_stage = stage_defaults[st]
+                stage_text = s.get("progress_stage") or def_stage
+                if st == "automatic" and isinstance(s.get("automatic_job"), dict):
+                    stage_text = s["automatic_job"].get("phase") or stage_text
                 jobs.append({
                     "kind": st,
                     "source_id": s["id"],
                     "export_id": "",
                     "title": s.get("filename") or "Studio video",
-                    "progress_pct": int(s.get("progress_pct") or (35 if st == "transcribing" else 15)),
-                    "progress_stage": s.get("progress_stage") or ("Transcribing audio..." if st == "transcribing" else "Inspecting video..."),
+                    "progress_pct": int(s.get("progress_pct") or def_pct),
+                    "progress_stage": stage_text,
                 })
             for ex in (s.get("exports") or []):
                 if (ex.get("state") or "").lower() == "rendering":
@@ -798,7 +821,7 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.post('/api/studio/campaigns/<campaign_id>/fetch-source')
     def fetch_campaign_source(campaign_id):
-        body = request.get_json() or {}
+        body = request.get_json(silent=True) or {}
         source_id = str(body.get('source_id', '')).strip()
         if not source_id:
             raise ValueError('Choose a campaign video to import.')
@@ -809,7 +832,7 @@ def install_studio(app, store, data, import_export, vault=None):
         if not item.get('downloadable'):
             raise ValueError(item.get('note') or 'This source cannot be downloaded automatically.')
         if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
-            raise ValueError('Free at least 500 MB before downloading a campaign video.')
+            raise ValueError('Free at least 250 MB before downloading a campaign video.')
         cid = uuid.uuid4().hex
         folder = root / cid
         folder.mkdir()
@@ -822,6 +845,8 @@ def install_studio(app, store, data, import_export, vault=None):
                 'video': str(path),
                 'hash': 'pending-' + cid,
                 'state': 'downloading',
+                'progress_pct': 10,
+                'progress_stage': 'Downloading campaign video...',
                 'error': '',
                 'moments': [],
                 'exports': [],
@@ -844,13 +869,13 @@ def install_studio(app, store, data, import_export, vault=None):
                 if any(s.get('id') != cid and s.get('hash') == digest for s in all_sources()):
                     path.unlink(missing_ok=True)
                     raise ValueError('This campaign video is already in Clip Studio.')
-                latest.update(hash=digest, state='inspecting')
+                latest.update(hash=digest, state='inspecting', progress_pct=45, progress_stage='Inspecting downloaded video...')
                 save(latest)
             inspect(cid)
             if auto_find and get(cid).get('info', {}).get('audio'):
                 with lock:
                     latest = get(cid)
-                    latest.update(state='transcribing')
+                    latest.update(state='transcribing', progress_pct=55, progress_stage='Transcribing audio...')
                     save(latest)
                 transcribe_work(cid)
 
@@ -863,7 +888,7 @@ def install_studio(app, store, data, import_export, vault=None):
             source=get(id);require_idle(source)
             file=request.files.get('music')
             if not file:
-                body=request.get_json()
+                body=request.get_json(silent=True) or {}
                 if body.get('detach'):source.pop('music',None)
                 elif source.get('music'):source['music']=music_settings(source['music'],body)
                 else:raise ValueError('Upload a song first.')
@@ -986,6 +1011,69 @@ def install_studio(app, store, data, import_export, vault=None):
             shutil.rmtree(folder, ignore_errors=True)
             raise
 
+    @app.post("/api/studio/sources/import-url")
+    def import_source_from_url():
+        """Download a public YouTube, YouTube Shorts, TikTok, Google Drive, Dropbox, or HTTPS MP4 URL into Clip Studio."""
+        from campaign_sources import resolve_source_url, download_campaign_source
+        body = request.get_json(silent=True) or {}
+        url = str(body.get("url") or "").strip()
+        item = resolve_source_url(url)
+        if not item.get("downloadable"):
+            raise ValueError(item.get("note") or "This video link cannot be downloaded automatically on this server.")
+        if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+            raise ValueError("Free at least 250 MB before downloading a source video.")
+        campaign_id = str(body.get("campaign_id") or "").strip()
+        plan = campaign_plan(app.config["CAMPAIGNS"], campaign_id) if campaign_id else None
+        auto_find = bool(body.get("auto_find"))
+        cid = uuid.uuid4().hex
+        folder = root / cid
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "source.mp4"
+        with lock:
+            source = {
+                "id": cid,
+                "filename": str(body.get("filename") or item.get("filename") or "imported-source.mp4").strip(),
+                "video": str(path),
+                "hash": "pending-" + cid,
+                "state": "downloading",
+                "progress_pct": 10,
+                "progress_stage": "Downloading video from link...",
+                "error": "",
+                "moments": [],
+                "exports": [],
+                "cues": [],
+                "transcript_count": 0,
+                "source_url": item.get("url"),
+                "auto_find": auto_find,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if plan:
+                source["campaign"] = plan
+                if plan.get("rules_complete"):
+                    source["editing_approach"] = "campaign"
+            save(source)
+
+        def download_and_prepare():
+            download_campaign_source(item, path, max_bytes=SOURCE_UPLOAD_BYTES)
+            digest = _fast_file_hash(path)
+            with lock:
+                latest = get(cid)
+                if any(s.get("id") != cid and s.get("hash") == digest for s in all_sources()):
+                    path.unlink(missing_ok=True)
+                    raise ValueError("This video is already in Clip Studio.")
+                latest.update(hash=digest, state="inspecting", progress_pct=45, progress_stage="Inspecting downloaded video...")
+                save(latest)
+            inspect(cid)
+            if auto_find and get(cid).get("info", {}).get("audio"):
+                with lock:
+                    latest = get(cid)
+                    latest.update(state="transcribing", progress_pct=55, progress_stage="Transcribing audio...")
+                    save(latest)
+                transcribe_work(cid)
+
+        executor.submit(task, cid, download_and_prepare)
+        return jsonify(ok=True, id=cid), 202
+
     def _fast_file_hash(file_path):
         """Fast SHA-256 fingerprint using file size + first/last 4 MB (instant even on 10 GB MP4s)."""
         h = hashlib.sha256()
@@ -1024,13 +1112,13 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.post("/api/studio/sources/local")
     def import_local_source():
-        body = request.get_json() or {}
+        body = request.get_json(silent=True) or {}
         raw_path = str(body.get("path", "")).strip().strip('"')
         if not raw_path:
             raise ValueError("Choose a local MP4 file path.")
         local_path = Path(raw_path).resolve()
-        if not local_path.is_file() or local_path.suffix.lower() != ".mp4":
-            raise ValueError("Choose an existing MP4 source video (500 MB to 10 GB).")
+        if not local_path.is_file() or local_path.suffix.lower() not in (".mp4", ".mov", ".m4v"):
+            raise ValueError("Choose an existing MP4 or MOV source video (64 KB to 10 GB).")
         size = local_path.stat().st_size
         check_source_size(size)
         if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
@@ -1147,7 +1235,9 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.get("/api/studio/<id>/video")
     def source_video(id):
-        return send_file(get(id)["video"],mimetype="video/mp4",conditional=True)
+        path = Path(get(id)["video"])
+        mime = {".mov": "video/quicktime", ".m4v": "video/x-m4v"}.get(path.suffix.lower(), "video/mp4")
+        return send_file(path, mimetype=mime, conditional=True)
 
     def ensure_energy(source):
         energy=source.get('audio_energy')
@@ -1164,7 +1254,7 @@ def install_studio(app, store, data, import_export, vault=None):
         if source["moments"]:
             source.setdefault("moment_history",[]).append(source["moments"])
         energy=ensure_energy(source)
-        source.update(cues=cues, transcript_count=len(cues), transcript_origin=origin, moments=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),source_context=source.get('filename',''),audio_energy=energy),state="ready",error="")
+        source.update(cues=cues, transcript_count=len(cues), transcript_origin=origin, moments=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),source_context=source.get('filename',''),audio_energy=energy),state="ready",error="",progress_pct=100,progress_stage="Ready")
         bank=sound_catalog()
         for m in source['moments']:m['sfx']=suggest_events(cues,m,bank,source.get('campaign'))
         save(source)
@@ -1184,14 +1274,14 @@ def install_studio(app, store, data, import_export, vault=None):
             source=get(id);require_idle(source)
             moment=next((m for m in source['moments'] if m['id']==moment_id),None)
             if not moment:abort(404)
-            body=request.get_json();bank=sound_catalog()
+            body=request.get_json(silent=True) or {};bank=sound_catalog()
             events=suggest_events(source.get('cues',[]),moment,bank,source.get('campaign')) if body.get('suggest') is True else body.get('events',[])
             moment['sfx']=validate_events(events,moment['end']-moment['start'],bank,source.get('campaign'));save(source)
         return jsonify(ok=True,events=moment['sfx'])
 
     @app.post('/api/studio/<id>/campaign')
     def attach_campaign(id):
-        body=request.get_json();campaign_id=body.get('campaign_id','')
+        body=request.get_json(silent=True) or {};campaign_id=body.get('campaign_id','')
         plan=campaign_plan(app.config['CAMPAIGNS'],campaign_id) if campaign_id else None
         with lock:
             source=get(id);require_idle(source)
@@ -1215,6 +1305,8 @@ def install_studio(app, store, data, import_export, vault=None):
             cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'))
             if not cmd:raise ValueError('Local transcription is unavailable. Save a Groq key or import an SRT.')
             run(cmd,timeout=1800)
+        with lock:
+            latest=get(id);latest.update(progress_pct=75,progress_stage='Analysing speech & finding hooks...');save(latest)
         transcript=json.loads((folder/'transcript.json').read_text(encoding='utf-8-sig'))
         cues=normalized_cues(transcript,source['info']['duration'],keep_word_times=True)
         origin_label = 'Groq Whisper Turbo (fast cloud transcription)' if used_groq else 'Local transcription (distil-large-v3 · review the words)'
@@ -1225,7 +1317,7 @@ def install_studio(app, store, data, import_export, vault=None):
         with lock:
             source=get(id);require_idle(source)
             if not source.get("info"): raise ValueError("Inspect the video first.")
-            cues=parse_srt(str(request.get_json().get("srt","")),source["info"]["duration"])
+            cues=parse_srt(str((request.get_json(silent=True) or {}).get("srt","")),source["info"]["duration"])
             apply_cues(id,cues,"Imported SRT")
         return jsonify(ok=True)
 
@@ -1244,7 +1336,8 @@ def install_studio(app, store, data, import_export, vault=None):
     def refresh_suggestions(id):
         with lock:
             source=get(id);require_idle(source)
-            approach=request.get_json().get('approach',source.get('editing_approach','tight'))
+            body=request.get_json(silent=True) or {}
+            approach=body.get('approach',source.get('editing_approach','tight'))
             if approach not in ('tight','balanced','loop','campaign'):raise ValueError('Choose a valid clipping approach.')
             source['editing_approach']=approach
             if not source.get('cues'):raise ValueError('Transcribe or import an SRT first.')
@@ -1263,7 +1356,7 @@ def install_studio(app, store, data, import_export, vault=None):
     @app.post('/api/studio/<id>/suggest-ai')
     def refresh_suggestions_ai(id):
         if vault is None:
-            raise ValueError('Gemini AI is not enabled in this server configuration.')
+            raise ValueError('AI is not enabled in this server configuration.')
         with lock:
             source = get(id); require_idle(source)
             if not source.get('cues'):
@@ -1314,7 +1407,7 @@ def install_studio(app, store, data, import_export, vault=None):
         with lock:
             source=get(id);require_idle(source)
             if not source.get("info"): raise ValueError("Inspect the source first.")
-            body=request.get_json();moment=validate_moment(body,source["info"]["duration"])
+            body=request.get_json(silent=True) or {};moment=validate_moment(body,source["info"]["duration"])
             existing=next((m for m in source["moments"] if m["id"]==body.get("id")),None)
             if body.get("id") and not existing: abort(404)
             if existing:
@@ -1334,7 +1427,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 raise ValueError("Inspect the source first.")
             video_path = source["video"]
             duration = source["info"]["duration"]
-        body = request.get_json() or {}
+        body = request.get_json(silent=True) or {}
         try:
             start = max(0.0, min(duration, float(body.get("start", 0))))
             end = max(start + 0.5, min(duration, float(body.get("end", duration))))
@@ -1347,7 +1440,7 @@ def install_studio(app, store, data, import_export, vault=None):
     @app.post("/api/studio/<id>/render")
     def render(id):
         with lock:
-            source=get(id);require_idle(source);body=request.get_json()
+            source=get(id);require_idle(source);body=request.get_json(silent=True) or {}
             if source.get('campaign'):source['campaign']=campaign_plan(app.config['CAMPAIGNS'],source['campaign']['id'])
             moment=next((m for m in source["moments"] if m["id"]==body.get("moment_id")),None)
             if not moment or moment.get("feedback") != "keep": raise ValueError("Save this moment with Keep before rendering.")
@@ -1362,14 +1455,16 @@ def install_studio(app, store, data, import_export, vault=None):
                 speech=' '.join(c['text'] for c in source.get('cues',[]) if c['start']<moment['end'] and c['end']>moment['start'])
                 if not topic_match(speech,plan) and not topic_match(source.get('filename',''),plan):raise ValueError('The selected speech has no campaign topic matches. Review the campaign brief and choose relevant footage before rendering.')
             if with_captions and not source.get("cues"): raise ValueError("Transcribe or import an SRT first, or turn captions off.")
-            if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES: raise ValueError("Free at least 500 MB before rendering.")
+            if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES: raise ValueError("Free at least 250 MB before rendering.")
             export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"captions":with_captions,"editorial_review":editorial_review,"warnings":[],"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
             export['moment']['auto_reframe']=bool(body.get('auto_reframe'))
             export['moment']['trim_silence']=bool(body.get('trim_silence'))
             export['moment']['caption_style']=reserve_caption_style(store) if with_captions else caption_style
             policy=zoom_policy(source)
             from render_enhancements import settings as enhancement_settings
-            export['moment']['finishing']=enhancement_settings(body,source.get('campaign'))
+            export['fps'] = 60 if int(body.get('fps') or 60) >= 60 else 30
+            export['moment']['fps'] = export['fps']
+            export['moment']['finishing']=enhancement_settings({**body, 'fps': export['fps']},source.get('campaign'))
             requested_zooms=body.get('zoom_cuts',policy['default_on']) is True
             if not requested_zooms and not policy['default_on']:export['moment']['zoom_note']=policy['reason']
             music=source.get('music')
@@ -1394,8 +1489,6 @@ def install_studio(app, store, data, import_export, vault=None):
             auto_send = bool(body.get('auto_send_to_library'))
             if body.get('caption_style') in ALL_STYLES and body.get('explicit_caption_style'):
                 export['moment']['caption_style'] = body['caption_style']
-            export['fps'] = 60 if int(body.get('fps') or 60) >= 60 else 30
-            export['moment']['fps'] = export['fps']
             send_platforms = body.get('platforms') if isinstance(body.get('platforms'), list) else store.settings().get('platforms', ['youtube', 'instagram'])
             export['progress_pct'] = 12
             export['progress_stage'] = 'Preparing vertical Short...'
@@ -1452,6 +1545,8 @@ def install_studio(app, store, data, import_export, vault=None):
             source = get(id); require_idle(source)
             if not source.get('info') or not source['info'].get('duration'):
                 raise ValueError('Inspect the video first before creating a Beat-Sync montage.')
+            if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+                raise ValueError('Free at least 250 MB before rendering.')
             body = request.get_json(silent=True) or {}
             fps = 60 if int(body.get('fps') or 30) >= 60 else 30
             target_dur = float(body.get('duration') or 22.0)
@@ -1465,7 +1560,8 @@ def install_studio(app, store, data, import_export, vault=None):
                 if not track_info or not track_info.get('path'):
                     raise ValueError('Selected music track was not found in your Offloaded Music Library.')
                 music_path = track_info['path']
-                music_label = track_info.get('name') or Path(music_path).stem
+                music_label = track_info.get('title') or track_info.get('name') or Path(music_path).stem
+            keep_src_audio = bool(body.get('keep_source_audio', not bool(music_path))) and bool(source['info'].get('audio'))
             export_id = uuid.uuid4().hex
             export = {
                 'id': export_id,
@@ -1473,6 +1569,9 @@ def install_studio(app, store, data, import_export, vault=None):
                 'beat_sync': True,
                 'mode': 'edits_only',
                 'fps': fps,
+                'track_id': track_id,
+                'target_duration': target_dur,
+                'keep_source_audio': keep_src_audio,
                 'progress_pct': 8,
                 'progress_stage': 'Starting Beat-Sync Edits-Only...',
                 'variants': ['crop'],
@@ -1496,8 +1595,12 @@ def install_studio(app, store, data, import_export, vault=None):
             src_dur = float(source['info']['duration'])
             src_name = source.get('filename', 'video.mp4')
             src_camp = source.get('campaign')
+            key = (id, export_id)
+            control = {'cancel': threading.Event(), 'future': None}
+            active_renders[key] = control
 
         def work():
+            render_context.cancel = control['cancel']
             def on_prog(pct, stage):
                 with lock:
                     latest = get(id)
@@ -1506,36 +1609,58 @@ def install_studio(app, store, data, import_export, vault=None):
                         entry.update(progress_pct=int(pct), progress_stage=str(stage))
                         save(latest)
 
-            folder = root / id / export_id
-            folder.mkdir(parents=True, exist_ok=True)
-            out_mp4 = folder / 'crop.mp4'
-            stats = build_edits_only_montage(
-                src_video,
-                src_dur,
-                out_mp4,
-                music_path=music_path,
-                fps=fps,
-                target_duration=target_dur,
-                progress_cb=on_prog,
-            )
-            clip_id = None
-            if auto_send and out_mp4.is_file():
-                on_prog(94, 'Dropping into Video Library...')
-                prov = {'source_id': id, 'moment_id': export['moment']['id'], 'export_id': export_id, 'variant': 'crop', 'beat_sync': True}
-                if src_camp:
-                    prov['campaign'] = src_camp
-                clip_id = import_export(out_mp4, export['moment']['hook'], src_name, send_platforms, prov)
-            with lock:
-                latest = get(id)
-                entry = next(e for e in latest['exports'] if e['id'] == export_id)
-                entry.update(state='ready', progress_pct=100, progress_stage='Done', beat_stats=stats)
-                if clip_id:
-                    entry['sent_clip_id'] = clip_id
-                    entry['review_archived_at'] = datetime.now(timezone.utc).isoformat()
-                latest.update(state='ready', error='')
-                save(latest)
+            try:
+                check_render_cancelled()
+                folder = root / id / export_id
+                folder.mkdir(parents=True, exist_ok=True)
+                out_mp4 = folder / 'crop.mp4'
+                stats = build_edits_only_montage(
+                    src_video,
+                    src_dur,
+                    out_mp4,
+                    music_path=music_path,
+                    fps=fps,
+                    target_duration=target_dur,
+                    keep_source_audio=keep_src_audio,
+                    progress_cb=on_prog,
+                    cancel_check=check_render_cancelled,
+                )
+                clip_id = None
+                if auto_send and out_mp4.is_file():
+                    check_render_cancelled()
+                    on_prog(94, 'Dropping into Video Library...')
+                    prov = {'source_id': id, 'moment_id': export['moment']['id'], 'export_id': export_id, 'variant': 'crop', 'beat_sync': True}
+                    if src_camp:
+                        prov['campaign'] = src_camp
+                    clip_id = import_export(out_mp4, export['moment']['hook'], src_name, send_platforms, prov)
+                with lock:
+                    check_render_cancelled()
+                    latest = get(id)
+                    entry = next(e for e in latest['exports'] if e['id'] == export_id)
+                    entry.update(state='ready', progress_pct=100, progress_stage='Done', beat_stats=stats)
+                    if clip_id:
+                        entry['sent_clip_id'] = clip_id
+                        entry['review_archived_at'] = datetime.now(timezone.utc).isoformat()
+                        entry.setdefault('library_receipts', []).append({'clip_id': clip_id, 'variant': 'crop', 'added_at': entry['review_archived_at']})
+                    latest.update(state='ready', error='')
+                    save(latest)
+            except RenderCancelled:
+                with lock:
+                    latest = get(id)
+                    entry = next((e for e in latest['exports'] if e['id'] == export_id), None)
+                    if entry:
+                        entry.update(state='cancelled', error='', progress_pct=0, progress_stage='Cancelled')
+                    latest.update(state='ready', error='')
+                    save(latest)
+            finally:
+                render_context.cancel = None
+                with lock:
+                    active_renders.pop(key, None)
 
-        executor.submit(task, id, work)
+        future = executor.submit(task, id, work)
+        with lock:
+            if key in active_renders:
+                control['future'] = future
         return jsonify(ok=True, export_id=export_id), 202
 
     @app.post('/api/studio/<id>/exports/<export_id>/cancel')
@@ -1564,16 +1689,21 @@ def install_studio(app, store, data, import_export, vault=None):
             if entry['state'] not in ('error', 'interrupted', 'cancelled'):
                 raise ValueError('Only failed, interrupted or cancelled exports can be retried.')
             if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
-                raise ValueError('Free at least 500 MB before rendering.')
+                raise ValueError('Free at least 250 MB before rendering.')
             folder = (root / id / export_id).resolve()
             if folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)
-            entry.update(state='rendering', error='', warnings=[])
+            entry.update(state='rendering', error='', warnings=[], progress_pct=10, progress_stage='Retrying render...')
             source.update(state='rendering', error='')
             save(source)
             snapshot = dict(source)
             moment_snap = dict(entry['moment'])
             with_captions = entry.get('captions', True)
+            is_beat_sync = bool(entry.get('beat_sync'))
+            bs_fps = 60 if int(entry.get('fps') or 30) >= 60 else 30
+            bs_dur = float(entry.get('target_duration') or moment_snap.get('end') or 22.0)
+            bs_track_id = str(entry.get('track_id') or '').strip()
+            bs_keep_audio = bool(entry.get('keep_source_audio', not bool(bs_track_id))) and bool(snapshot.get('info', {}).get('audio'))
             key = (id, export_id)
             control = {'cancel': threading.Event(), 'future': None}
             active_renders[key] = control
@@ -1581,18 +1711,53 @@ def install_studio(app, store, data, import_export, vault=None):
         def work():
             render_context.cancel = control['cancel']
             try:
-                warnings = render_pair(snapshot, moment_snap, root / id / export_id, with_captions)
-                with lock:
-                    latest = get(id)
-                    saved = next(e for e in latest['exports'] if e['id'] == export_id)
-                    saved.update(state='ready', error='', warnings=warnings)
-                    latest.update(state='ready', error='')
-                    save(latest)
+                if is_beat_sync:
+                    from beat_sync import build_edits_only_montage
+                    from background_music import get_track
+                    music_path = None
+                    if bs_track_id:
+                        tinfo = get_track(data, bs_track_id)
+                        if tinfo and tinfo.get('path'):
+                            music_path = tinfo['path']
+                    def on_prog(pct, stage):
+                        with lock:
+                            latest = get(id)
+                            saved = next((e for e in latest['exports'] if e['id'] == export_id), None)
+                            if saved:
+                                saved.update(progress_pct=int(pct), progress_stage=str(stage))
+                                save(latest)
+                    out_dir = root / id / export_id
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    stats = build_edits_only_montage(
+                        snapshot['video'],
+                        float(snapshot['info']['duration']),
+                        out_dir / 'crop.mp4',
+                        music_path=music_path,
+                        fps=bs_fps,
+                        target_duration=bs_dur,
+                        keep_source_audio=bs_keep_audio,
+                        progress_cb=on_prog,
+                        cancel_check=check_render_cancelled,
+                    )
+                    with lock:
+                        latest = get(id)
+                        saved = next(e for e in latest['exports'] if e['id'] == export_id)
+                        saved.update(state='ready', error='', warnings=[], progress_pct=100, progress_stage='Done', beat_stats=stats)
+                        latest.update(state='ready', error='')
+                        save(latest)
+                else:
+                    warnings = render_pair(snapshot, moment_snap, root / id / export_id, with_captions)
+                    with lock:
+                        latest = get(id)
+                        saved = next(e for e in latest['exports'] if e['id'] == export_id)
+                        saved.update(state='ready', error='', warnings=warnings, progress_pct=100, progress_stage='Done')
+                        latest.update(state='ready', error='')
+                        save(latest)
             except RenderCancelled:
                 with lock:
                     latest = get(id)
                     saved = next(e for e in latest['exports'] if e['id'] == export_id)
-                    saved.update(state='cancelled', error='')
+                    saved.update(state='cancelled', error='', progress_pct=0, progress_stage='Cancelled')
                     latest.update(state='ready', error='')
                     save(latest)
             finally:
@@ -1614,7 +1779,7 @@ def install_studio(app, store, data, import_export, vault=None):
             if entry.get('automatic') and entry.get('automatic_decision')=='pending' and entry['state']=='ready':raise ValueError('Accept or Decline this automatic draft first. Decline preserves the decision history.')
             if entry['state'] in ('rendering','cancelling') or (id,export_id) in active_renders:raise ValueError('Cancel this render and wait for it to stop before deleting.')
             folder=(root/id/export_id).resolve();parent=(root/id).resolve()
-            if not re.fullmatch(r'[a-f0-9]{32}',id) or not re.fullmatch(r'[a-f0-9]{32}',export_id) or folder.parent!=parent or not folder.is_relative_to(root.resolve()) or not folder.is_relative_to(Path(__file__).resolve().parent.parent):
+            if not re.fullmatch(r'[a-f0-9]{32}',id) or not re.fullmatch(r'[a-f0-9]{32}',export_id) or folder.parent!=parent or not folder.is_relative_to(root.resolve()):
                 raise ValueError('Unsafe export path; nothing was deleted.')
             if folder.exists():
                 try:shutil.rmtree(folder)
@@ -1662,7 +1827,9 @@ def install_studio(app, store, data, import_export, vault=None):
         check_campaign(export.get('campaign'),export['moment'],export.get('captions',True),variant)
         provenance={'source_id':source['id'],'moment_id':export['moment']['id'],'export_id':export['id'],'variant':variant,'features':export.get('engagement_features') if export.get('engagement_feature_kind')=='transcript' else None}
         if export.get('campaign'):provenance['campaign']=export['campaign']
-        clip_id=import_export(path,export["moment"]["hook"],source["filename"],request.get_json().get("platforms",[]),provenance)
+        body=request.get_json(silent=True) or {}
+        platforms=body['platforms'] if isinstance(body.get('platforms'),list) else store.settings().get('platforms',[])
+        clip_id=import_export(path,export["moment"]["hook"],source["filename"],platforms,provenance)
         # Hide only after the library import succeeds. Preserve files and provenance.
         with lock:
             latest=get(id)
@@ -1676,13 +1843,13 @@ def install_studio(app, store, data, import_export, vault=None):
     def record_engagement(id,export_id,variant):
         if variant not in ('crop','fit'):abort(404)
         source,export,_=export_file(id,export_id,variant)
-        body=request.get_json()
+        body=request.get_json(silent=True) or {}
         engagement.record(source,export,variant,body)
         with lock:
             for saved in all_sources():
                 changed=False
                 for moment in saved['moments']:
-                    if moment.get('model_platform')==body['platform'] and moment.get('model_window')==body.get('window_hours',24):
+                    if moment.get('model_platform')==body.get('platform') and moment.get('model_window')==body.get('window_hours',24):
                         for key in ('predicted_watch_ratio','model_platform','model_window'):
                             moment.pop(key,None)
                         changed=True
@@ -1691,7 +1858,7 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.post('/api/studio/<id>/rank')
     def rank_engagement(id):
-        body=request.get_json()
+        body=request.get_json(silent=True) or {}
         if body.get('channel'):
             platform=body['channel'];window='day_7_to_9'
             model=app.config['POST_LAB'].model(platform)

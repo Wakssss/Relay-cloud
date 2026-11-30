@@ -5,3 +5,4 @@ cryptography>=44,<48
 numpy>=2,<3
 tzdata>=2025.2
 pypdf>=6,<7
+yt-dlp>=2025.1.1

@@ -40,7 +40,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
 
     @routes.post("/api/connections/config")
     def config():
-        body = request.get_json()
+        body = request.get_json(silent=True) or {}
         text = str(body.get("google_client_json", "")).strip()
         if text:
             try:
@@ -384,7 +384,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
 
     @routes.post("/api/connections/instagram/select")
     def select_instagram():
-        id = str(request.get_json().get("id", ""))
+        id = str((request.get_json(silent=True) or {}).get("id", ""))
         choices = vault.get("meta_pages", [])
         account = next((p for p in choices if p["id"] == id), None)
         if not account:

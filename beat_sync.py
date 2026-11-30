@@ -78,35 +78,42 @@ def build_edits_only_montage(
     target_duration=22.0,
     keep_source_audio=False,
     progress_cb=None,
+    cancel_check=None,
 ):
     """Render an Edits-Only chronological beat-synced 1080x1920 vertical montage (no forced story text)."""
     ffmpeg = _ffmpeg()
     fps = 60 if int(fps or 30) >= 60 else 30
-    target_duration = max(8.0, min(float(target_duration or 22.0), max(8.0, float(source_duration or 22.0))))
+    src_dur_f = max(3.0, float(source_duration or 22.0))
+    target_duration = max(3.0, min(float(target_duration or 22.0), src_dur_f))
     beat_audio = music_path if (music_path and Path(music_path).is_file()) else source_video
 
+    if cancel_check:
+        cancel_check()
     if progress_cb:
         progress_cb(10, "Detecting music beats")
     beats = detect_beats(beat_audio, target_duration=target_duration)
     n_cuts = max(2, len(beats) - 1)
 
     # Pick chronological shots spread across the full source duration
-    usable_span = max(target_duration, float(source_duration or target_duration) - 1.0)
+    usable_span = max(target_duration, src_dur_f - 1.0)
     shots = []
     for i in range(n_cuts):
         seg_dur = max(0.75, beats[i + 1] - beats[i])
         # Spread chronologically from 5% to 92% of the source video
         frac = 0.05 + (0.87 * i / max(1, n_cuts))
-        start = min(max(0.0, usable_span * frac), max(0.0, float(source_duration) - seg_dur - 0.1))
+        start = min(max(0.0, usable_span * frac), max(0.0, src_dur_f - seg_dur - 0.1))
         shots.append((round(start, 3), round(seg_dur, 3)))
 
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
+    threads = "2" if (os.name != "nt" and (os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))) else "4"
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         part_files = []
         for idx, (start, dur) in enumerate(shots):
+            if cancel_check:
+                cancel_check()
             if progress_cb:
                 pct = 15 + int(65 * (idx / max(1, len(shots))))
                 progress_cb(pct, f"Cutting beat shot {idx + 1}/{len(shots)}")
@@ -119,6 +126,7 @@ def build_edits_only_montage(
                 "-ss", f"{start:.3f}", "-i", str(source_video), "-t", f"{dur:.3f}",
                 "-vf", vf,
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-threads", threads,
                 "-r", str(fps),
             ]
             if keep_source_audio and not music_path:
@@ -136,6 +144,8 @@ def build_edits_only_montage(
                 raise ValueError(f"Beat-Sync cut {idx + 1} failed during FFmpeg render.")
             part_files.append(part)
 
+        if cancel_check:
+            cancel_check()
         concat_txt = tmp_dir / "concat.txt"
         concat_txt.write_text(
             "\n".join(f"file '{str(p).replace(chr(92), '/')}'" for p in part_files),
