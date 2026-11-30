@@ -273,34 +273,122 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None)
     baseline = VIRAL_BASELINE_PROMPT if st["viral_baseline"] else ""
     camp = f"\nCampaign: {campaign.get('title', '')}\n" if campaign else ""
 
+    excluded_text = ""
+    if excluded:
+        ranges = ", ".join(f"{float(m['start']):.0f}s-{float(m['end']):.0f}s" for m in excluded[:15] if "start" in m and "end" in m)
+        if ranges:
+            excluded_text = f"\nAvoid overlapping these already-reviewed ranges: {ranges}\n"
+
     prompt = (
         f"{baseline}"
         f"Analyze this timestamped transcript (total {duration:.1f}s) and choose up to 5 distinct high-retention Shorts moments "
-        f"({minimum:.0f}s to {maximum:.0f}s each).{camp}\n"
-        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "title": "Punchy hook title", "reason": "Why it hooks in 1 sentence", "score": 92}]}\n\n'
+        f"({minimum:.0f}s to {maximum:.0f}s each).{camp}{excluded_text}\n"
+        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "hook": "Punchy hook title", "reason": "Why it hooks in 1 sentence", "score": 92}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     cfg = get_groq_config(vault)
     result = _call_groq_json(cfg["api_key"], cfg["model"], prompt, timeout=50)
     raw = result.get("moments") or []
     cleaned = []
-    for m in raw[:5]:
+    for m in raw:
+        if not isinstance(m, dict):
+            continue
         try:
-            s = max(0.0, float(m["start"]))
-            e = min(float(duration), float(m["end"]))
-            if e - s < 6:
+            s = max(0.0, min(float(duration), float(m["start"])))
+            e = max(0.0, min(float(duration), float(m["end"])))
+            if e - s < 3 or e - s > max(maximum + 2, 180):
                 continue
+            if any(
+                max(0, min(e, float(r["end"])) - max(s, float(r["start"])))
+                / max(1e-6, min(e - s, float(r["end"]) - float(r["start"]))) >= 0.25
+                for r in (excluded or []) + cleaned
+                if "start" in r and "end" in r
+            ):
+                continue
+            hook = str(m.get("hook") or m.get("title") or "Viral moment").strip()[:150] or "Viral moment"
+            reason = str(m.get("reason") or f"Groq ({cfg['model']}) pick").strip()[:400]
+            score = min(100, max(1, int(float(m.get("score") or 85))))
             cleaned.append({
                 "id": uuid.uuid4().hex,
-                "start": round(s, 2),
-                "end": round(e, 2),
-                "title": str(m.get("title") or "Viral moment")[:90],
-                "reason": str(m.get("reason") or "Groq GPT-OSS 120B pick")[:180],
-                "score": min(100, max(1, int(float(m.get("score") or 85)))),
-                "rank": None,
+                "start": round(s, 3),
+                "end": round(e, 3),
+                "hook": hook,
+                "title": hook[:90],
+                "reason": f"Groq ({cfg['model']}): {reason}",
+                "score": score,
+                "rank": 100 - len(cleaned) * 5,
+                "hook_score": max(1, min(10, round(score / 10))),
+                "ending_review_required": True,
+                "campaign_matches": [],
+                "feedback": "unreviewed",
+                "crop_x": 50,
+                "editing_approach": "groq_ai",
+                "ai_generated_suggestion": True,
             })
+            if len(cleaned) == 5:
+                break
         except Exception:
             continue
     if not cleaned:
         raise ValueError("AI could not find valid moments in this transcript.")
     return cleaned
+
+
+def suggest_titles_unified(vault, clip, cues):
+    """Generate 5 sharp titles + platform captions using active BYOK provider (Groq or Gemini)."""
+    st = get_ai_settings(vault)
+    if st["provider"] == "gemini" and st["gemini_configured"]:
+        return gemini_ai.suggest_titles_ai(vault, clip, cues)
+    if not st["groq_configured"]:
+        if st["gemini_configured"]:
+            return gemini_ai.suggest_titles_ai(vault, clip, cues)
+        raise ValueError("Configure a Groq or Gemini API key in AI Settings first.")
+
+    cfg = get_groq_config(vault)
+    transcript = gemini_ai._format_transcript(cues or [], max_chars=8000)
+    meta = clip.get("metadata") or {}
+    campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
+    campaign_note = f"Campaign: {campaign.get('title', '')}. Rules: {'; '.join(campaign.get('rules', [])[:6])}" if campaign else ""
+    baseline = VIRAL_BASELINE_PROMPT if st["viral_baseline"] else ""
+
+    prompt = (
+        f"{baseline}"
+        "You are a short-form social media strategist for YouTube Shorts, Instagram Reels, and TikTok.\n"
+        "Based ONLY on the clip transcript and description below (never invent events that didn't happen), generate:\n"
+        "1. Five distinct, scroll-stopping YouTube Shorts title options (25-65 chars each, no hashtags inside titles, natural sentence case, no raw profanity).\n"
+        "2. A clean YouTube description (1-2 sentences + relevant lowercase hashtags).\n"
+        "3. An engaging Instagram Reels caption (hook line + short context + lowercase hashtags).\n"
+        "4. A punchy TikTok caption (short hook + lowercase hashtags).\n"
+        f"{campaign_note}\n"
+        f"Current title: {meta.get('youtube_title', '')}\n"
+        f"Description: {meta.get('description', '')}\n"
+        f"Transcript:\n{transcript or '(No transcript — rely on description only)'}\n\n"
+        "Return strict JSON:\n"
+        '{"titles": ["title 1", "title 2", "title 3", "title 4", "title 5"], '
+        '"youtube_description": "...", "instagram_title": "...", "tiktok_title": "..."}'
+    )
+    data = _call_groq_json(cfg["api_key"], cfg["model"], prompt, timeout=45)
+    raw_titles = data.get("titles") if isinstance(data, dict) else None
+    if not isinstance(raw_titles, list) or not raw_titles:
+        raise ValueError("Groq did not return title ideas.")
+    options = []
+    seen = set()
+    for t in raw_titles:
+        text = " ".join(str(t).split()).strip()[:95]
+        key = re.sub(r"\W+", "", text.casefold())
+        if len(text) >= 6 and key and key not in seen:
+            seen.add(key)
+            options.append({
+                "id": uuid.uuid4().hex,
+                "title": text,
+                "basis": f"Groq ({cfg['model']})",
+                "source_time": None,
+            })
+    if not options:
+        raise ValueError("Groq returned empty titles.")
+    return {
+        "options": options[:5],
+        "youtube_description": str(data.get("youtube_description", "")).strip()[:5000],
+        "instagram_title": str(data.get("instagram_title", "")).strip()[:2200],
+        "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
+    }

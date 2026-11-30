@@ -103,6 +103,13 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             raise ValueError(
                 "Save your Meta App ID and App Secret first. Open the setup guide below."
             )
+        body = request.get_json(silent=True) or {}
+        is_mobile = bool(
+            request.headers.get("X-Relay-Mobile-Token")
+            or request.headers.get("Authorization")
+        )
+        raw_ret = str(body.get("return_url") or "").strip()
+        return_url = raw_ret if re.match(r"^(?:exp|exps|relay)://", raw_ret, re.I) else ""
         state = secrets.token_urlsafe(32)
         binding = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
@@ -117,6 +124,8 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 "expires": time.time() + 600,
                 "verifier": verifier,
                 "callback": callback,
+                "mobile": is_mobile,
+                "return_url": return_url,
             }
         if platform == "youtube":
             challenge = (
@@ -153,7 +162,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 + "/dialog/oauth?"
                 + urlencode(params)
             )
-        response = jsonify(url=url)
+        response = jsonify(url=url, callback=callback)
         response.set_cookie(
             "relay_oauth_" + state[:12],
             binding,
@@ -171,11 +180,14 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         with lock:
             item = pending.pop(state, None)
         binding = request.cookies.get("relay_oauth_" + state[:12], "")
+        cookie_ok = item and (
+            item.get("mobile") or secrets.compare_digest(binding, item["binding"])
+        )
         if (
             not item
             or item["platform"] != platform
             or item["expires"] < time.time()
-            or not secrets.compare_digest(binding, item["binding"])
+            or not cookie_ok
         ):
             return (
                 "Connection expired or browser did not match. Return to Relay and Connect again.",
@@ -349,7 +361,24 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 "Connection could not be completed. Check the developer setup, requested permissions, and eligible channel or Page. Return to Relay and reconnect. No post was made.",
                 400,
             )
-        response = redirect("/?connected=" + platform)
+        if item.get("mobile"):
+            if item.get("return_url"):
+                sep = "&" if "?" in item["return_url"] else "?"
+                response = redirect(item["return_url"] + sep + "connected=" + platform)
+            else:
+                label = escape(platform.title())
+                html = (
+                    "<!doctype html><html><head><meta charset='utf-8'>"
+                    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    f"<title>{label} Connected — Relay</title></head>"
+                    "<body style='font-family:-apple-system,system-ui,sans-serif;background:#0b1018;color:#fff;"
+                    "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center'>"
+                    f"<div><h1>{label} Connected</h1>"
+                    "<p>Your account is linked to Relay. You can close this window and return to the app.</p></div></body></html>"
+                )
+                response = app.make_response((html, 200, {"Content-Type": "text/html; charset=utf-8"}))
+        else:
+            response = redirect("/?connected=" + platform)
         response.delete_cookie("relay_oauth_" + state[:12], path="/auth/")
         return response
 

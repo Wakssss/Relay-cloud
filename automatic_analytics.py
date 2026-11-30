@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
@@ -339,12 +340,16 @@ def install_automatic_analytics(app,store,vault,provider_factory):
         config=vault.get(platform+'_config') or {}
         if not config.get('client_id' if platform=='youtube' else 'app_id'):
             raise ValueError('Save the platform developer app configuration in Connections first.')
+        body=request.get_json(silent=True) or {}
+        is_mobile=bool(request.headers.get('X-Relay-Mobile-Token') or request.headers.get('Authorization'))
+        raw_ret=str(body.get('return_url') or '').strip()
+        return_url=raw_ret if re.match(r'^(?:exp|exps|relay)://',raw_ret,re.I) else ''
         state=secrets.token_urlsafe(32);binding=secrets.token_urlsafe(32);verifier=secrets.token_urlsafe(48)
         callback=request.host_url.rstrip('/')+'/auth/automatic-analytics/'+platform+'/callback'
         with guard:
             for key,value in list(pending.items()):
                 if value['expires']<time.time():pending.pop(key)
-            pending[state]={'platform':platform,'binding':binding,'verifier':verifier,'callback':callback,'config':config,'expires':time.time()+600}
+            pending[state]={'platform':platform,'binding':binding,'verifier':verifier,'callback':callback,'config':config,'expires':time.time()+600,'mobile':is_mobile,'return_url':return_url}
         if platform=='youtube':
             import base64
             challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
@@ -353,16 +358,16 @@ def install_automatic_analytics(app,store,vault,provider_factory):
         else:
             params={'client_id':config['app_id'],'redirect_uri':callback,'response_type':'code','scope':','.join(IG_SCOPES),'state':state}
             url='https://www.facebook.com/'+config.get('version',META_VERSION)+'/dialog/oauth?'+urlencode(params)
-        response=jsonify(url=url);response.set_cookie('relay_aa_'+state[:12],binding,httponly=True,samesite='Lax',max_age=600,path='/auth/automatic-analytics/')
+        response=jsonify(url=url,callback=callback);response.set_cookie('relay_aa_'+state[:12],binding,httponly=True,samesite='Lax',secure=request.is_secure,max_age=600,path='/auth/automatic-analytics/')
         return response
 
     @app.get('/auth/automatic-analytics/<platform>/callback')
     def analytics_callback(platform):
         state=request.args.get('state','')
-        with guard:item=pending.get(state)
-        if not item or item['platform']!=platform or item['expires']<time.time() or not secrets.compare_digest(item['binding'],request.cookies.get('relay_aa_'+state[:12],'')):
+        with guard:item=pending.pop(state,None)
+        cookie_ok=item and (item.get('mobile') or secrets.compare_digest(item['binding'],request.cookies.get('relay_aa_'+state[:12],'')))
+        if not item or item['platform']!=platform or item['expires']<time.time() or not cookie_ok:
             return 'Analytics sign-in expired or was opened in another browser. Return to Automatic Analytics and try again.',400
-        with guard:pending.pop(state,None)
         if not request.args.get('code'):return 'Analytics permission was not granted. Your publishing connections are unchanged.',400
         config=item['config'];session=provider_factory(vault).session
         try:
@@ -398,6 +403,18 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                 if not added:raise ProviderError('No authorized professional Instagram accounts were returned.')
         except (ProviderError,KeyError):
             return 'Analytics authorization could not finish. Check the required permissions and developer-app callback configuration, then return to Automatic Analytics. Publishing connections are unchanged.',400
-        response=redirect('/automatic-analytics?connected='+platform)
+        if item.get('mobile'):
+            if item.get('return_url'):
+                sep='&' if '?' in item['return_url'] else '?'
+                response=redirect(item['return_url']+sep+'connected='+platform)
+            else:
+                html=("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                      "<title>Analytics Connected — Relay</title></head>"
+                      "<body style='font-family:-apple-system,system-ui,sans-serif;background:#0b1018;color:#fff;display:flex;align-items:center;"
+                      "justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center'>"
+                      "<div><h1>Analytics Connected</h1><p>You can close this window and return to Relay.</p></div></body></html>")
+                response=app.make_response((html,200,{'Content-Type':'text/html; charset=utf-8'}))
+        else:
+            response=redirect('/automatic-analytics?connected='+platform)
         response.delete_cookie('relay_aa_'+state[:12],path='/auth/automatic-analytics/')
         return response

@@ -27,9 +27,9 @@ import numpy as np
 
 from zoom_cuts import zoom_allowed,zoom_block_reason,zoom_policy,plan_zoom_cuts,crop_graph
 
-MIN_SOURCE_UPLOAD_BYTES = 500 * 1024**2
+MIN_SOURCE_UPLOAD_BYTES = 64 * 1024
 SOURCE_UPLOAD_BYTES = 10 * 1024**3
-EXPORT_RESERVE_BYTES = 500 * 1024**2
+EXPORT_RESERVE_BYTES = 250 * 1024**2
 UPLOAD_OVERHEAD_BYTES = 1024**2
 render_context=threading.local()
 _encoder_cache = None
@@ -37,17 +37,20 @@ _encoder_lock = threading.Lock()
 
 
 def _render_threads():
+    if os.name != "nt" and (os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN")):
+        return "2"
     return str(min(6, max(2, (os.cpu_count() or 4) // 2)))
 
 
 def detect_video_encoder():
-    """Return best working H.264 encoder (GPU if available, else h264_mf / libx264)."""
+    """Return best working H.264 encoder (GPU if available, else h264_mf on Windows / libx264 on Linux)."""
     global _encoder_cache
     if _encoder_cache is not None:
         return _encoder_cache
     with _encoder_lock:
         if _encoder_cache is not None:
             return _encoder_cache
+        linux_x264 = ("libx264", ["-preset", "veryfast", "-crf", "20", "-profile:v", "high"])
         try:
             out = subprocess.check_output(
                 ["ffmpeg", "-hide_banner", "-encoders"],
@@ -57,7 +60,7 @@ def detect_video_encoder():
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
         except Exception:
-            _encoder_cache = ("h264_mf", [])
+            _encoder_cache = ("h264_mf", []) if os.name == "nt" else linux_x264
             return _encoder_cache
         available = {
             name for name in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264")
@@ -86,12 +89,16 @@ def detect_video_encoder():
                     return _encoder_cache
             except Exception:
                 continue
-        if "h264_mf" in available:
+        if os.name == "nt" and "h264_mf" in available:
             _encoder_cache = ("h264_mf", ["-profile:v", "high"])
         elif "libx264" in available:
-            _encoder_cache = ("libx264", ["-preset", "slow", "-crf", "17", "-profile:v", "high"])
+            _encoder_cache = (
+                ("libx264", ["-preset", "slow", "-crf", "17", "-profile:v", "high"])
+                if os.name == "nt"
+                else linux_x264
+            )
         else:
-            _encoder_cache = ("h264_mf", [])
+            _encoder_cache = ("h264_mf", []) if os.name == "nt" else linux_x264
         return _encoder_cache
 
 
@@ -111,7 +118,7 @@ def squidswift_executable():
 
 def check_source_size(size):
     if size < MIN_SOURCE_UPLOAD_BYTES or size > SOURCE_UPLOAD_BYTES:
-        raise ValueError("Choose a source video between 500 MB and 10 GB.")
+        raise ValueError("Choose a source video between 64 KB and 10 GB.")
 
 
 def run(command, cwd=None, timeout=600):
@@ -419,7 +426,8 @@ def render_pair(source, moment, folder, with_captions=True):
     quality=export_quality(inspect_source(source['video']))
     from render_enhancements import settings as enhancement_settings,filters as enhancement_filters
     finishing=enhancement_settings(moment.get('finishing',{}),source.get('campaign'))
-    quality.update(frame_rate='60',finishing=finishing)
+    req_fps = str(30 if int(moment.get('fps') or 60) < 60 else 60)
+    quality.update(frame_rate=req_fps,finishing=finishing)
     width,height=quality['width'],quality['height']
     canvas_scale=width/1080
     (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
@@ -462,10 +470,17 @@ def render_pair(source, moment, folder, with_captions=True):
 
     caption_filter = []
     if cues:
-        font_candidates = [Path("C:/Windows/Fonts/seguibl.ttf"), Path("C:/Windows/Fonts/ariblk.ttf"), Path("C:/Windows/Fonts/arialbd.ttf")]
-        font = next((p for p in font_candidates if p.exists()), Path("C:/Windows/Fonts/arialbd.ttf"))
-        if not font.exists():
-            raise ValueError("Arial Bold is missing. Render without captions or install the font.")
+        font_candidates = [
+            Path("C:/Windows/Fonts/seguibl.ttf"),
+            Path("C:/Windows/Fonts/ariblk.ttf"),
+            Path("C:/Windows/Fonts/arialbd.ttf"),
+            Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+            Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+        ]
+        font = next((p for p in font_candidates if p.exists()), None)
+        if not font:
+            raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
         shutil.copyfile(font, folder / "caption-font.ttf")
         for i, cue in enumerate(visual_cues):
             (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
@@ -502,12 +517,13 @@ def render_pair(source, moment, folder, with_captions=True):
     warnings = []
     if silence_note:
         warnings.append(silence_note)
-    crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{moment['crop_x']/100}:(ih-oh)/2,setsar=1"
+    crop_x = float(moment.get('crop_x', 50))
+    crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
     if moment.get('auto_reframe') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
         from auto_reframe import analyze_crop, dynamic_crop_filter
         reframe = analyze_crop(source['video'], moment['start'], moment['end'])
         keyframes = reframe.get('keyframes') or []
-        crop = dynamic_crop_filter(width, height, keyframes, moment['crop_x'])
+        crop = dynamic_crop_filter(width, height, keyframes, crop_x)
         (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
         warnings.append(f"Auto-reframe tracking applied to crop version ({len(keyframes)} keyframe(s), median X={reframe['crop_x']}%). Review subject framing.")
     fitted = "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25:steps=2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
@@ -582,12 +598,12 @@ def render_pair(source, moment, folder, with_captions=True):
         threads = _render_threads()
         def build_command(codec, extra):
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
-                   "-/filter_complex", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *extra, "-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate'], "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
+                   "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *extra, "-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate'], "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
             if source["info"]["audio"]:
                 cmd += ["-af", "alimiter=limit=0.89:level=false"]
             if events or music:
                 # Insert additional inputs before filter options; exact file paths come only from the catalog.
-                insert=cmd.index('-/filter_complex');inputs=[]
+                insert=cmd.index('-filter_complex_script');inputs=[]
                 for e in events:inputs+=['-i',bank[e['sound_id']]['path']]
                 if music:inputs+=['-i',str(track_path(source,music))]
                 cmd[insert:insert]=inputs
@@ -600,8 +616,9 @@ def render_pair(source, moment, folder, with_captions=True):
         try:
             run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=600)
         except ValueError:
-            if encoder != "h264_mf" or encoder_extra:
-                run(build_command("h264_mf", [])+[f"{variant}.mp4"], cwd=folder, timeout=600)
+            fb_codec, fb_extra = ("h264_mf", []) if os.name == "nt" else ("libx264", ["-preset", "veryfast", "-crf", "21"])
+            if encoder != fb_codec or encoder_extra != fb_extra:
+                run(build_command(fb_codec, fb_extra)+[f"{variant}.mp4"], cwd=folder, timeout=600)
             else:
                 raise
         info = probe(folder / f"{variant}.mp4")
@@ -886,16 +903,17 @@ def install_studio(app, store, data, import_export, vault=None):
         campaign_id=request.form.get('campaign_id','')
         plan=campaign_plan(app.config['CAMPAIGNS'],campaign_id) if campaign_id else None
         file=request.files.get("video")
-        if not file or not file.filename or Path(file.filename).suffix.lower() != ".mp4":
-            raise ValueError("Choose an MP4 source video (500 MB to 10 GB). Landscape and long videos are supported.")
+        ext = Path(file.filename or "").suffix.lower() if file else ""
+        if not file or not file.filename or ext not in (".mp4", ".mov", ".m4v"):
+            raise ValueError("Choose an MP4 or MOV source video (up to 10 GB). Landscape and long videos are supported.")
         file.stream.seek(0,2)
         size=file.stream.tell()
         file.stream.seek(0)
         check_source_size(size)
         if shutil.disk_usage(data).free < size + EXPORT_RESERVE_BYTES:
-            raise ValueError("Not enough disk space: leave room for the saved source plus at least 500 MB for exports.")
+            raise ValueError("Not enough disk space: leave room for the saved source plus at least 250 MB for exports.")
         id=uuid.uuid4().hex; folder=root/id;folder.mkdir()
-        path=folder/"source.mp4";file.save(path)
+        path=folder/f"source{ext}";file.save(path)
         with path.open("rb") as handle:
             digest=hashlib.file_digest(handle,"sha256").hexdigest()
         with lock:
@@ -1280,11 +1298,15 @@ def install_studio(app, store, data, import_export, vault=None):
     @app.post("/api/studio/<id>/transcribe")
     def transcribe(id):
         from local_transcription import transcription_available
+        from groq_ai import get_ai_settings
+        ai_st = get_ai_settings(vault) if vault else {}
+        has_groq_whisper = bool(ai_st.get("groq_configured") and ai_st.get("groq_whisper_enabled"))
         with lock:
             source=get(id);require_idle(source)
             if not source.get("info",{}).get("audio"): raise ValueError("This source has no audio. Add moments manually.")
-            if not transcription_available(shutil.which("voyager")): raise ValueError("Local transcription is unavailable, or import an SRT.")
-            source.update(state="transcribing",error="");save(source)
+            if not transcription_available(shutil.which("voyager")) and not has_groq_whisper:
+                raise ValueError("Transcription is unavailable. Save a Groq API key in AI Settings or import an SRT.")
+            source.update(state="transcribing",error="",progress_pct=20,progress_stage="Transcribing audio...");save(source)
         executor.submit(task,id,lambda:transcribe_work(id));return jsonify(ok=True),202
 
     @app.post("/api/studio/<id>/moments")
@@ -1373,6 +1395,8 @@ def install_studio(app, store, data, import_export, vault=None):
             if body.get('caption_style') in ALL_STYLES and body.get('explicit_caption_style'):
                 export['moment']['caption_style'] = body['caption_style']
             export['fps'] = 60 if int(body.get('fps') or 60) >= 60 else 30
+            export['moment']['fps'] = export['fps']
+            send_platforms = body.get('platforms') if isinstance(body.get('platforms'), list) else store.settings().get('platforms', ['youtube', 'instagram'])
             export['progress_pct'] = 12
             export['progress_stage'] = 'Preparing vertical Short...'
             source["exports"].append(export);source.update(state="rendering",error="");save(source)
@@ -1397,7 +1421,7 @@ def install_studio(app, store, data, import_export, vault=None):
                         prov = {'source_id': source['id'], 'moment_id': export['moment']['id'], 'export_id': export['id'], 'variant': pref_variant}
                         if export.get('campaign'):
                             prov['campaign'] = export['campaign']
-                        auto_clip_id = import_export(out_mp4, export['moment'].get('hook') or export['moment'].get('title') or source['filename'], source['filename'], [], prov)
+                        auto_clip_id = import_export(out_mp4, export['moment'].get('hook') or export['moment'].get('title') or source['filename'], source['filename'], send_platforms, prov)
                 with lock:
                     check_render_cancelled()
                     latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
@@ -1433,6 +1457,7 @@ def install_studio(app, store, data, import_export, vault=None):
             target_dur = float(body.get('duration') or 22.0)
             track_id = str(body.get('track_id') or '').strip()
             auto_send = body.get('auto_send_to_library', True) is not False
+            send_platforms = body.get('platforms') if isinstance(body.get('platforms'), list) else store.settings().get('platforms', ['youtube', 'instagram'])
             music_path = None
             music_label = 'Source rhythm'
             if track_id:
@@ -1499,7 +1524,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 prov = {'source_id': id, 'moment_id': export['moment']['id'], 'export_id': export_id, 'variant': 'crop', 'beat_sync': True}
                 if src_camp:
                     prov['campaign'] = src_camp
-                clip_id = import_export(out_mp4, export['moment']['hook'], src_name, [], prov)
+                clip_id = import_export(out_mp4, export['moment']['hook'], src_name, send_platforms, prov)
             with lock:
                 latest = get(id)
                 entry = next(e for e in latest['exports'] if e['id'] == export_id)
