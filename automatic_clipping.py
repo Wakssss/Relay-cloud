@@ -56,16 +56,27 @@ def install(app,store,data,ctx):
                         latest=get(id);latest['automatic_job']['phase']=text;save(latest)
                 check();source=get(id)
                 if not source.get('cues'):
-                    phase('Transcribing locally (distil-large-v3)')
-                    from local_transcription import transcription_command
                     folder=ctx['root']/id/('transcript-'+uuid.uuid4().hex)
-                    cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'))
-                    if not cmd:raise ValueError('Local transcription is unavailable. Import an SRT.')
-                    ctx['run'](cmd,timeout=1800)
+                    used_groq=False
+                    vault_obj=app.config.get('VAULT')
+                    if vault_obj is not None:
+                        try:
+                            from groq_ai import transcribe_via_groq
+                            phase('Transcribing via Groq Whisper Turbo')
+                            used_groq=transcribe_via_groq(vault_obj,source['video'],folder)
+                        except Exception:
+                            used_groq=False
+                    if not used_groq:
+                        phase('Transcribing locally (distil-large-v3)')
+                        from local_transcription import transcription_command
+                        cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'))
+                        if not cmd:raise ValueError('Transcription is unavailable. Save a Groq API key in AI Settings or import an SRT.')
+                        ctx['run'](cmd,timeout=1800)
                     cues=ctx['normalized_cues'](json.loads((folder/'transcript.json').read_text(encoding='utf-8-sig')),source['info']['duration'],keep_word_times=True)
                     if not cues:raise ValueError('No usable speech transcript was produced. Import a corrected transcript.')
+                    origin_lbl='Groq Whisper Turbo (Automatic)' if used_groq else 'Local Automatic transcription (distil-large-v3)'
                     with lock:
-                        source=get(id);source.update(cues=cues,transcript_count=len(cues),transcript_origin='Local Automatic transcription (distil-large-v3)');save(source)
+                        source=get(id);source.update(cues=cues,transcript_count=len(cues),transcript_origin=origin_lbl);save(source)
                 phase('Analysing audio energy & selecting moments');check();source=get(id)
                 energy=source.get('audio_energy')
                 if not energy and source.get('info',{}).get('audio'):

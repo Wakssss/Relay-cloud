@@ -164,19 +164,41 @@ class Vault:
 
     def __init__(self, directory):
         self.path = Path(directory) / "direct-credentials.enc"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+
+    def _fernet(self):
+        import base64
+        import hashlib
+        from cryptography.fernet import Fernet
+
+        secret = (
+            os.environ.get("RELAY_SECRET_KEY", "").strip()
+            or os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
+        )
+        if not secret:
+            key_file = self.path.parent / ".vault.key"
+            if key_file.is_file():
+                secret = key_file.read_text(encoding="utf-8").strip()
+            else:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                secret = Fernet.generate_key().decode("ascii")
+                tmp = key_file.with_suffix(".tmp")
+                tmp.write_text(secret, encoding="utf-8")
+                tmp.chmod(0o600)
+                os.replace(tmp, key_file)
+        try:
+            return Fernet(secret.encode("utf-8"))
+        except Exception:
+            # Render generateValue / user passphrases aren't raw 32-byte urlsafe-base64 keys;
+            # deterministically derive a valid Fernet key via SHA-256.
+            derived = base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest())
+            return Fernet(derived)
 
     def crypt(self, value, decrypt=False):
         if os.name == "nt":
             return protect(value, decrypt)
-        from cryptography.fernet import Fernet
-
-        secret = os.environ.get("RELAY_SECRET_KEY", "")
-        if not secret:
-            raise ValueError(
-                "Set RELAY_SECRET_KEY before saving credentials on this OS. See the setup guide."
-            )
-        f = Fernet(secret.encode())
+        f = self._fernet()
         return f.decrypt(value) if decrypt else f.encrypt(value)
 
     def _read(self):

@@ -10,3 +10,5 @@ services:
         value: /tmp/relay-data
       - key: RELAY_CLOUD_TOKEN
         generateValue: true
+      - key: RELAY_SECRET_KEY
+        generateValue: true

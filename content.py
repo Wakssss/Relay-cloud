@@ -1,6 +1,7 @@
 """Free, deterministic metadata and footage-based covers. No AI service calls."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -205,6 +206,30 @@ def metadata(description, topic="", supplied_tags="", supplied_title=""):
     }
 
 
+def _display_dimensions(stream):
+    """Return display (width, height), accounting for iPhone/mobile 90/270-degree rotation metadata."""
+    w = int(stream.get("width") or 0)
+    h = int(stream.get("height") or 0)
+    rot = 0
+    tags = stream.get("tags") or {}
+    if "rotate" in tags:
+        try:
+            rot = int(round(float(tags["rotate"])))
+        except (TypeError, ValueError):
+            rot = 0
+    if not rot:
+        for sd in stream.get("side_data_list") or []:
+            if isinstance(sd, dict) and "rotation" in sd:
+                try:
+                    rot = int(round(float(sd["rotation"])))
+                    break
+                except (TypeError, ValueError):
+                    pass
+    if abs(rot) % 180 == 90:
+        return h, w
+    return w, h
+
+
 def probe(path):
     if not shutil.which("ffprobe"):
         raise ValueError("FFprobe is missing. Install FFmpeg and add it to PATH.")
@@ -233,7 +258,8 @@ def probe(path):
         raise ValueError(
             "For posting to all three, use a video between 3 seconds and 3 minutes."
         )
-    if stream["width"] > stream["height"]:
+    disp_w, disp_h = _display_dimensions(stream)
+    if disp_w > disp_h:
         raise ValueError(
             "Use a portrait or square video for Shorts and Reels. Export a vertical version first."
         )
@@ -248,14 +274,14 @@ def probe(path):
         )
     return {
         "duration": round(duration, 2),
-        "width": stream["width"],
-        "height": stream["height"],
+        "width": disp_w,
+        "height": disp_h,
         "codec": stream["codec_name"],
     }
 
 
-def ensure_compatible(path):
-    """Auto-transcode non-H.264 video or non-AAC audio into a compatible H.264+AAC MP4 in place."""
+def ensure_compatible(path, output_path=None):
+    """Auto-transcode non-H.264 video, non-AAC audio, or .mov/.m4v container into a compatible H.264+AAC MP4."""
     if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
         return False
     p = subprocess.run(
@@ -270,22 +296,29 @@ def ensure_compatible(path):
     if stream is None:
         return False
     duration = float(info.get("format", {}).get("duration", 0))
-    if not (3 <= duration <= 180) or stream.get("width", 0) > stream.get("height", 0):
+    disp_w, disp_h = _display_dimensions(stream)
+    if not (3 <= duration <= 180) or disp_w > disp_h:
         return False
     audio = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
     video_ok = stream.get("codec_name") == "h264"
     audio_ok = not audio or all(s.get("codec_name") == "aac" for s in audio)
-    if video_ok and audio_ok:
-        return False
     src = Path(path)
-    tmp = src.with_suffix(".compat.mp4")
+    dest = Path(output_path) if output_path else src
+    container_ok = src.suffix.lower() == ".mp4" and dest == src
+    if video_ok and audio_ok and container_ok:
+        return False
+    tmp = dest.with_suffix(".compat.mp4")
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src)]
     if video_ok:
         cmd += ["-c:v", "copy"]
     else:
-        cmd += ["-c:v", "h264_mf", "-b:v", "24M", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+        if os.name == "nt":
+            v_enc = ["-c:v", "h264_mf", "-b:v", "24M"]
+        else:
+            v_enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"]
+        cmd += [*v_enc, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     if audio:
-        cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+        cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
     else:
         cmd += ["-an"]
     cmd += ["-movflags", "+faststart", str(tmp)]
@@ -293,7 +326,7 @@ def ensure_compatible(path):
     if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         return False
-    tmp.replace(src)
+    tmp.replace(dest)
     return True
 
 
@@ -302,6 +335,7 @@ def font(size):
         Path("C:/Windows/Fonts/seguibl.ttf"),
         Path("C:/Windows/Fonts/ariblk.ttf"),
         Path("C:/Windows/Fonts/arialbd.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]
     for p in candidates:

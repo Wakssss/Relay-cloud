@@ -59,6 +59,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     guard = threading.Lock()
     csrf = secrets.token_urlsafe(32)
     app = Flask(__name__, static_folder=str(ROOT / "static"))
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     class LocalUploadRequest(Request):
         def _get_file_stream(
@@ -252,8 +254,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 from thumbnail_selection import generate_thumbnail
                 clip.update(generate_thumbnail(clip,store))
                 try:
-                    from gemini_ai import is_configured as _ai_configured, suggest_titles_ai as _ai_titles
-                    if _ai_configured(vault) and clip.get("library_transcript"):
+                    from groq_ai import get_ai_settings as _ai_settings, suggest_titles_unified as _ai_titles
+                    _ast = _ai_settings(vault)
+                    if (_ast.get("groq_configured") or _ast.get("gemini_configured")) and clip.get("library_transcript"):
                         ai_res = _ai_titles(vault, clip, clip.get("library_transcript") or [])
                         if ai_res.get("options"):
                             clip["title_options"] = ai_res["options"]
@@ -353,44 +356,73 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         except Exception:
             return False
 
+    def _is_media_path(path):
+        if any(
+            path.endswith(sfx)
+            for sfx in (
+                "/cover",
+                "/video",
+                "/audio",
+                "/tiktok-video",
+                "/tiktok-pack",
+                "/tiktok-caption",
+                "/bundle",
+                "/post-pack",
+            )
+        ):
+            return True
+        if "/thumbnail-options/" in path:
+            return True
+        if path.startswith("/api/studio/") and "/exports/" in path:
+            return True
+        return False
+
     def _is_mobile_authed():
-        expected = _mobile_token()
         cloud_token = os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
-        hdr = request.headers.get("X-Relay-Mobile-Token", "")
+        hdr = request.headers.get("X-Relay-Mobile-Token", "").strip()
         auth_hdr = request.headers.get("Authorization", "")
         bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
-        # Allow Private Cloud / HF Space deployments when RELAY_CLOUD_TOKEN is configured
+        q = request.args.get("token", "").strip() if request.method in ("GET", "HEAD") else ""
+        media_ok = _is_media_path(request.path) if request.method in ("GET", "HEAD") else False
+
+        # 1. Public cloud / Render.com auth via RELAY_CLOUD_TOKEN (headers OR media query ?token=...)
         if cloud_token and (
             (hdr and secrets.compare_digest(hdr, cloud_token))
             or (bearer and secrets.compare_digest(bearer, cloud_token))
+            or (media_ok and q and secrets.compare_digest(q, cloud_token))
         ):
             return True
+
+        # 2. Private LAN / Tailscale auth via Vault-stored mobile_pairing_token
         if not _is_private_lan(request.remote_addr):
             return False
+        expected = _mobile_token()
         if hdr and secrets.compare_digest(hdr, expected):
             return True
         if bearer and secrets.compare_digest(bearer, expected):
             return True
-        if request.method in ("GET", "HEAD"):
-            q = request.args.get("token", "")
-            media_ok = any(
-                request.path.endswith(sfx) or "/thumbnail-options/" in request.path
-                for sfx in ("/cover", "/video", "/audio")
-            )
-            if media_ok and q and secrets.compare_digest(q, expected):
-                return True
+        if media_ok and q and secrets.compare_digest(q, expected):
+            return True
         return False
+
+    def _is_oauth_callback():
+        return request.method == "GET" and (
+            request.path.startswith("/auth/") and request.path.endswith("/callback")
+        )
 
     @app.before_request
     def local_boundary():
         if request.path == "/api/health" and request.method in ("GET", "HEAD"):
+            return None
+        if _is_oauth_callback():
             return None
         authority = urlsplit("http://" + request.host)
         is_local = (
             authority.hostname in ("127.0.0.1", "localhost")
             and request.remote_addr in ("127.0.0.1", "::1")
         )
-        if request.method == "OPTIONS" and _is_private_lan(request.remote_addr):
+        cloud_token = os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
+        if request.method == "OPTIONS" and (cloud_token or _is_private_lan(request.remote_addr)):
             return ("", 204)
         mobile_ok = (not is_local) and _is_mobile_authed()
         if not is_local and not mobile_ok:
@@ -412,9 +444,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 length = request.content_length
                 if length and length > request.max_content_length:
                     abort(413, description="Choose a source video no larger than 10 GB.")
-                # Parsing spools to disk before saving the source, so reserve for both copies.
-                if length and shutil.disk_usage(data).free < 2 * length + 500 * 1024**2:
-                    raise ValueError("Not enough disk space for the temporary upload, saved source and 500 MB of export space.")
+                # Multipart spools to disk before saving; direct streams write once.
+                is_stream = request.path.endswith("/stream")
+                needed = (length + 250 * 1024**2) if is_stream else (2 * length + 500 * 1024**2)
+                if length and shutil.disk_usage(data).free < needed:
+                    raise ValueError("Not enough disk space for this upload and export working space.")
 
     @app.after_request
     def headers(response):
@@ -422,8 +456,12 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.method == "OPTIONS" or _is_mobile_authed():
             response.headers["Access-Control-Allow-Origin"] = "*"
-            response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-CSRF-Token, X-Relay-Mobile-Token, X-Filename, X-Description, X-Campaign-Id"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = (
+                "Content-Type, Authorization, Range, X-CSRF-Token, X-Relay-Mobile-Token, "
+                "X-Filename, X-Description, X-Campaign-Id, X-Platforms, X-Visibility"
+            )
+            response.headers["Access-Control-Expose-Headers"] = "Content-Range, Accept-Ranges, Content-Length"
         image_sources = "'self' blob:"
         if request.path == '/automatic-analytics':
             image_sources += ' https://i.ytimg.com https://i9.ytimg.com https://*.cdninstagram.com https://*.fbcdn.net'
@@ -493,10 +531,14 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def mobile_pair():
         ip = _lan_ip()
         port = urlsplit(request.host_url).port or 8767
+        cloud_token = os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
+        public_url = request.host_url.rstrip("/")
         return jsonify(
             lan_url=f"http://{ip}:{port}",
             local_url=f"http://127.0.0.1:{port}",
-            token=_mobile_token(),
+            cloud_url=public_url,
+            cloud_mode=bool(cloud_token),
+            token=cloud_token or _mobile_token(),
             version="1.0",
         )
 
@@ -646,15 +688,18 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.get("/api/clips/<id>/post-pack")
     def clip_post_pack(id):
-        clip = store.clip(id)
+        clip = store.get(id)
         if not clip:
             abort(404)
-        title = (clip.get("title") or "").strip()
-        tags = [t.lower() if t.startswith("#") else f"#{t.lower()}" for t in (clip.get("hashtags") or [])]
-        desc = (clip.get("description") or "").strip()
+        meta = clip.get("metadata") or {}
+        title = (meta.get("youtube_title") or meta.get("title") or clip.get("title") or "").strip()
+        raw_tags = meta.get("hashtags") or meta.get("youtube_hashtags") or clip.get("hashtags") or []
+        tags = [t.lower() if str(t).startswith("#") else f"#{str(t).lower()}" for t in raw_tags if str(t).strip()]
+        desc = (meta.get("description") or clip.get("description") or "").strip()
         tags_line = " ".join(tags)
-        ig_caption = f"{title} {tags_line}".strip()
-        yt_desc = tags_line if not desc else f"{desc}\n\n{tags_line}".strip()
+        ig_caption = (meta.get("instagram_title") or f"{title} {tags_line}").strip()
+        tt_caption = (meta.get("tiktok_title") or ig_caption).strip()
+        yt_desc = (meta.get("youtube_description") or (tags_line if not desc else f"{desc}\n\n{tags_line}")).strip()
         return jsonify(
             id=clip["id"],
             title=title,
@@ -662,18 +707,27 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             tags_line=tags_line,
             youtube_description=yt_desc,
             instagram_caption=ig_caption,
-            tiktok_caption=ig_caption,
-            category_label=clip.get("category_label", ""),
+            tiktok_caption=tt_caption,
+            category_label=meta.get("youtube_category_name") or clip.get("category_label", ""),
             copy_all=f"{title}\n\n{tags_line}".strip(),
         )
 
     @app.post("/api/clips/stream")
     def upload_clip_stream():
         raw_name = request.headers.get("X-Filename") or request.args.get("filename") or f"clip-{uuid.uuid4().hex[:8]}.mp4"
-        note = request.headers.get("X-Description") or request.args.get("description") or ""
+        note = (request.headers.get("X-Description") or request.args.get("description") or "").strip()
         ext = Path(raw_name).suffix.lower()
         if ext not in (".mp4", ".mov", ".m4v"):
             ext = ".mp4"
+        raw_platforms = request.headers.get("X-Platforms") or request.args.get("platforms")
+        if raw_platforms is not None:
+            platforms = [p.strip().lower() for p in raw_platforms.split(",") if p.strip().lower() in PLATFORMS]
+            platforms = list(dict.fromkeys(platforms))
+        else:
+            platforms = list(store.settings().get("platforms", list(PLATFORMS)))
+        vis = (request.headers.get("X-Visibility") or request.args.get("visibility") or "").strip().lower()
+        if vis not in ("public", "unlisted", "private"):
+            vis = "unlisted" if store.settings().get("youtube_unlisted_for_studio") else "public"
         clip_id = uuid.uuid4().hex
         folder = data / "clips" / clip_id
         folder.mkdir(parents=True, exist_ok=True)
@@ -692,40 +746,53 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if total < 1024:
                 raise ValueError("Uploaded video is empty.")
             digest = h.hexdigest()
+            if any(c.get("hash") == digest for c in store.clips()):
+                raise ValueError("This video is already in your library.")
             final_mp4 = folder / "video.mp4"
             if ext != ".mp4":
-                ensure_compatible(raw_path, final_mp4)
+                converted = ensure_compatible(raw_path, final_mp4)
                 raw_path.unlink(missing_ok=True)
+                if not converted or not final_mp4.is_file():
+                    raise ValueError("Could not convert uploaded video to a compatible vertical H.264/AAC MP4 (3s–3min).")
             else:
                 raw_path.rename(final_mp4)
+                ensure_compatible(final_mp4)
             info = probe(final_mp4)
-            meta = metadata(final_mp4, note, Path(raw_name).stem)
+            label = re.sub(r"[_-]+", " ", Path(raw_name).stem).strip() or "Uploaded clip"
+            meta = metadata(note or label, "", "", (note or label)[:95])
+            cover_time = make_cover(final_mp4, folder, info, meta["cover_text"])
             cover = folder / "cover.jpg"
-            make_cover(final_mp4, cover, info.get("duration", 10))
             now = datetime.now(timezone.utc).isoformat()
             clip = {
                 "id": clip_id,
                 "hash": digest,
-                "state": "ready",
-                "status": "ready",
+                "backend": "direct",
+                "state": "ready" if platforms else "manual_ready",
+                "filename": Path(raw_name).name,
+                "metadata": meta,
+                "info": info,
                 "video": str(final_mp4),
                 "cover": str(cover),
-                "filename": Path(raw_name).name,
-                "duration": info.get("duration", 0),
-                "width": info.get("width", 1080),
-                "height": info.get("height", 1920),
-                "title": meta.get("title", Path(raw_name).stem),
-                "description": meta.get("description", ""),
-                "hashtags": [t.lower() for t in meta.get("hashtags", [])],
-                "category_id": meta.get("category_id", "22"),
-                "category_label": meta.get("category_label", ""),
-                "visibility": "public",
+                "cover_time": cover_time,
+                "platforms": platforms,
+                "request_id": "sp-" + clip_id,
+                "visibility": vis,
+                "auto_requested": False,
+                "scheduled_at": None,
                 "made_for_kids": False,
+                "ai_generated": False,
+                "paid_promotion": False,
+                "own_brand": False,
                 "results": {},
+                "error": "",
                 "created_at": now,
                 "origin": "ios-stream",
             }
-            store.save_clip(clip)
+            try:
+                store.add(clip)
+            except sqlite3.IntegrityError:
+                raise ValueError("This video is already in your library.") from None
+            persist(clip)
             return jsonify(ok=True, id=clip_id, clip=public(clip)), 201
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
@@ -1113,8 +1180,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 raise ValueError('Wait until this unsubmitted clip is ready.')
             cues = clip.get('library_transcript') or []
             clip_copy = dict(clip)
-        from gemini_ai import suggest_titles_ai
-        result = suggest_titles_ai(vault, clip_copy, cues)
+        from groq_ai import suggest_titles_unified
+        result = suggest_titles_unified(vault, clip_copy, cues)
         with lock_for(id):
             clip = store.get(id)
             if clip:

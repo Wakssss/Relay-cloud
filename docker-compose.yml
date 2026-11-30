@@ -8,7 +8,8 @@ services:
     volumes:
       - ./relay-data:/data
     environment:
-      - RELAY_PORT=8767
+      - PORT=8767
       - RELAY_DATA_DIR=/data
-      # Optional: set a strong secret if exposing over public HTTPS without Tailscale
+      # Optional: set strong secrets if exposing over public HTTPS without Tailscale
       # - RELAY_CLOUD_TOKEN=your-long-secret-token
+      # - RELAY_SECRET_KEY=your-long-vault-encryption-secret

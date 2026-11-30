@@ -91,7 +91,11 @@ def trim_video_to_segments(source_video, clip_start, segments, output_path, has_
     ]
     if has_audio:
         cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
-    cmd += ["-c:v", "h264_mf", "-b:v", "20M", "-pix_fmt", "yuv420p", str(output_path)]
+    if os.name == "nt":
+        cmd += ["-c:v", "h264_mf", "-b:v", "20M"]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"]
+    cmd += ["-pix_fmt", "yuv420p", str(output_path)]
     proc = subprocess.run(
         cmd,
         capture_output=True,
