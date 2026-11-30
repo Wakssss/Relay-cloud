@@ -167,8 +167,8 @@ class CampaignDirectory:
 
     def detail(self,id):
         if not ID.fullmatch(id):abort(404)
-        listing=self.cached('listing')
-        if not listing or id not in {c['id'] for c in listing['data']}:abort(404)
+        listing=self.cached('listing') or self.listing()
+        if not listing or id not in {c['id'] for c in (listing.get('data') or [])}:abort(404)
         result=self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
         # Derive for existing snapshots too, preserving their original checked_at.
         if result.get('data'):
@@ -181,8 +181,8 @@ class CampaignDirectory:
         return json.loads(r['body']) if r else {'text':'','saved_at':None}
 
     def save_instructions(self,id,text,complete=False,source_urls=None):
-        listing=self.cached('listing')
-        if not ID.fullmatch(id) or not listing or id not in {c['id'] for c in listing['data']}:abort(404)
+        listing=self.cached('listing') or self.listing()
+        if not ID.fullmatch(id) or not listing or id not in {c['id'] for c in (listing.get('data') or [])}:abort(404)
         if not isinstance(text,str) or len(text)>200000:abort(400,description='Instructions must be text of at most 200,000 characters; nothing is truncated.')
         if type(complete) is not bool:abort(400)
         source_urls=source_urls or []
@@ -238,18 +238,50 @@ def install_campaigns(app,store):
         detail = directory.detail(id)
         return jsonify(files=crawl_campaign_files(detail), campaign_id=id)
 
+    def _run_scout(query, from_campaign_title=False):
+        from campaign_scout import scout_campaign_content
+        exclude_streamers = request.args.get('no_streamers', '1') != '0'
+        platform = request.args.get('platform', 'all').strip() or 'all'
+        sort = request.args.get('sort', 'relevant').strip() or 'relevant'
+        try:
+            limit = max(6, min(50, int(request.args.get('limit', '24'))))
+        except (TypeError, ValueError):
+            limit = 24
+        items = scout_campaign_content(
+            query,
+            exclude_streamers=exclude_streamers,
+            limit=limit,
+            platform=platform,
+            sort=sort,
+            from_campaign_title=from_campaign_title,
+        )
+        breakdown = {}
+        for it in items:
+            key = 'youtube_shorts' if (it.get('source') == 'youtube' and it.get('format') == 'short') else it.get('source', 'other')
+            breakdown[key] = breakdown.get(key, 0) + 1
+        return jsonify(
+            query=query,
+            platform=platform,
+            sort=sort,
+            exclude_streamers=exclude_streamers,
+            total=len(items),
+            sources_breakdown=breakdown,
+            items=items,
+        )
+
+    @app.get('/api/scout')
+    def standalone_scout():
+        q = request.args.get('q', '').strip()
+        if not q:
+            raise ValueError('Enter a topic or search query to scout YouTube Shorts, TikTok, and YouTube.')
+        return _run_scout(q, from_campaign_title=False)
+
     @app.get('/api/campaigns/<id>/scout')
     def campaigns_scout(id):
-        from campaign_scout import scout_campaign_content
         detail = directory.detail(id)
         title = (detail.get('data') or {}).get('title') or ''
-        q = request.args.get('q', '').strip() or title
-        exclude_streamers = request.args.get('no_streamers', '1') != '0'
-        return jsonify(
-            query=q,
-            exclude_streamers=exclude_streamers,
-            items=scout_campaign_content(q, exclude_streamers=exclude_streamers),
-        )
+        raw_q = request.args.get('q', '').strip()
+        return _run_scout(raw_q or title, from_campaign_title=not bool(raw_q))
 
     @app.post('/api/campaigns/<id>/instructions')
     def campaigns_instructions(id):

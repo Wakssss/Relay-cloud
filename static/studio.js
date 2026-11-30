@@ -51,7 +51,7 @@ function render(){
   $('local-transcribe').disabled=busy(source)||!source.info||!source.info.audio||!state.local_transcription;
   $('import-srt').disabled=busy(source)||!source.info;$('add-moment').disabled=busy(source)||!source.info;
   refreshHooks.disabled=busy(source)||!source.transcript_count;
-  refreshAiHooks.hidden=!connection.setup?.gemini_configured;
+  refreshAiHooks.hidden=!(connection.setup?.gemini_configured||connection.setup?.groq_configured);
   refreshAiHooks.disabled=busy(source)||!source.transcript_count;
   const rejectedCount=source.moments.filter(m=>m.feedback==='reject').length;
   $('remove-rejected').disabled=busy(source)||!rejectedCount;
@@ -148,7 +148,7 @@ $('pick-local-source').addEventListener('click',async()=>{
     selected=result.id;$('source-dialog').close();form.reset();toast('Local source linked instantly (no copy). It will not publish.');await load();
   }catch(err){$('source-form-error').textContent=err.message;}finally{b.disabled=false;}
 });
-$('source-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;$('source-form-error').textContent='';const prog=$('source-upload-progress'),stat=$('source-upload-status');try{const file=e.target.elements.video.files[0];if(file&&(file.size<500*1024**2||file.size>10*1024**3))throw new Error('Choose a source video between 500 MB and 10 GB.');prog.hidden=false;stat.hidden=false;prog.value=0;stat.textContent='Starting upload…';const result=await uploadWithProgress('/api/studio/sources',new FormData(e.target),(loaded,total)=>{const pct=Math.min(100,Math.round(loaded*100/Math.max(1,total)));prog.value=pct;const mb=v=>(v/1048576).toFixed(0)+' MB';stat.textContent=`Uploading… ${pct}% (${mb(loaded)} / ${mb(total)})`;});selected=result.id;$('source-dialog').close();e.target.reset();toast('Source imported. It will not publish.');await load();}catch(err){$('source-form-error').textContent=err.message;}finally{prog.hidden=true;stat.hidden=true;e.submitter.disabled=false;}});
+$('source-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;$('source-form-error').textContent='';const prog=$('source-upload-progress'),stat=$('source-upload-status');try{const file=e.target.elements.video.files[0];if(file&&(file.size<64*1024||file.size>10*1024**3))throw new Error('Choose a source video between 64 KB and 10 GB.');prog.hidden=false;stat.hidden=false;prog.value=0;stat.textContent='Starting upload…';const result=await uploadWithProgress('/api/studio/sources',new FormData(e.target),(loaded,total)=>{const pct=Math.min(100,Math.round(loaded*100/Math.max(1,total)));prog.value=pct;const mb=v=>(v/1048576).toFixed(0)+' MB';stat.textContent=`Uploading… ${pct}% (${mb(loaded)} / ${mb(total)})`;});selected=result.id;$('source-dialog').close();e.target.reset();toast('Source imported. It will not publish.');await load();}catch(err){$('source-form-error').textContent=err.message;}finally{prog.hidden=true;stat.hidden=true;e.submitter.disabled=false;}});
 $('retry-inspect').addEventListener('click',async()=>{try{await post(`/api/studio/${selected}/inspect`);await load();}catch(e){toast(e.message);}});
 $('local-transcribe').addEventListener('click',async()=>{try{await post(`/api/studio/${selected}/transcribe`);await load();}catch(e){toast(e.message);}});
 $('srt-file').addEventListener('change',async()=>{const f=$('srt-file').files[0];if(f){if(f.size>2_000_000){toast('Choose an SRT smaller than 2 MB.');return;}$('srt-text').value=await f.text();}});

@@ -137,16 +137,21 @@ def discover_campaign_sources(plan):
             })
             continue
 
-        # 5. YouTube video link (not channel handles)
+        # 5. YouTube video or Shorts link (not channel handles)
         yt_id = None
         if host == "youtu.be":
             m_yt = re.fullmatch(r"/([A-Za-z0-9_-]{11})", path)
             if m_yt:
                 yt_id = m_yt.group(1)
-        elif host in ("www.youtube.com", "youtube.com", "m.youtube.com") and path == "/watch":
-            v = (parse_qs(p.query).get("v") or [None])[0]
-            if v and re.fullmatch(r"[A-Za-z0-9_-]{11}", v):
-                yt_id = v
+        elif host in ("www.youtube.com", "youtube.com", "m.youtube.com"):
+            if path == "/watch":
+                v = (parse_qs(p.query).get("v") or [None])[0]
+                if v and re.fullmatch(r"[A-Za-z0-9_-]{11}", v):
+                    yt_id = v
+            else:
+                m_sh = re.match(r"^/shorts/([A-Za-z0-9_-]{11})(?:/|$)", path)
+                if m_sh:
+                    yt_id = m_sh.group(1)
         if yt_id:
             add({
                 "id": f"youtube:{yt_id}",
@@ -157,8 +162,36 @@ def discover_campaign_sources(plan):
                 "downloadable": yt_dlp_ok,
                 "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH to download directly, or open link",
             })
+            continue
+
+        # 6. TikTok video link
+        if host.endswith("tiktok.com"):
+            m_tt = re.search(r"/@([A-Za-z0-9_.-]+)/video/(\d+)", path)
+            if m_tt or host in ("vm.tiktok.com", "vt.tiktok.com"):
+                tt_id = m_tt.group(2) if m_tt else re.sub(r"[^A-Za-z0-9_-]", "", path)[:16] or "clip"
+                handle = f"@{m_tt.group(1)}" if m_tt else "TikTok"
+                add({
+                    "id": f"tiktok:{tt_id}",
+                    "title": f"TikTok video ({handle})",
+                    "filename": f"tiktok-{tt_id}.mp4",
+                    "kind": "tiktok_video",
+                    "url": u,
+                    "downloadable": yt_dlp_ok,
+                    "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH to download directly, or open link",
+                })
 
     return items
+
+
+def resolve_source_url(url):
+    """Turn a single public HTTPS URL (YouTube, TikTok, Drive, Dropbox, direct MP4) into a downloadable source item."""
+    raw = str(url or "").strip()
+    if not raw.lower().startswith("https://"):
+        raise ValueError("Enter a public HTTPS video URL (YouTube, TikTok, Google Drive, Dropbox, or direct MP4).")
+    items = discover_campaign_sources({"description": raw, "rules": [], "rule_sources": []})
+    if not items:
+        raise ValueError("Unsupported video link. Paste a YouTube, YouTube Shorts, TikTok, Google Drive, Dropbox, or direct MP4 URL.")
+    return items[0]
 
 
 def _stream_download(url, dest_path, max_bytes):
@@ -206,14 +239,14 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
                 raise ValueError("Only HTTPS video URLs can be downloaded.")
             return _stream_download(item["url"], dest, max_bytes)
 
-        if kind == "youtube_video":
+        if kind in ("youtube_video", "tiktok_video"):
             yt_dlp = shutil.which("yt-dlp")
             if not yt_dlp:
-                raise ValueError("Install yt-dlp on PATH to download YouTube campaign videos automatically.")
+                raise ValueError("Install yt-dlp on PATH to download YouTube/TikTok videos automatically.")
             proc = subprocess.run(
                 [
                     yt_dlp, "--no-playlist",
-                    "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                    "-f", "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best",
                     "--merge-output-format", "mp4",
                     "-o", str(dest),
                     item["url"],

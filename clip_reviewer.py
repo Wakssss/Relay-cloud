@@ -147,13 +147,40 @@ def _extract_preview_frames(video_path, duration, count=5):
     return frames
 
 
+def _format_ai_review(parsed, mode_label, energy_summary, fallback_overlay=""):
+    verdict = parsed.get("verdict", "Trim / polish first")
+    if verdict not in ("Ready to post", "Trim / polish first", "Skip / rework"):
+        verdict = "Trim / polish first"
+    try:
+        score = max(1, min(10, int(round(float(parsed.get("score", 6))))))
+    except (TypeError, ValueError):
+        score = 6
+    return {
+        "mode": mode_label,
+        "verdict": verdict,
+        "score": score,
+        "hook_verdict": str(parsed.get("hook_verdict", "")).strip()[:280],
+        "overlay_and_captions": str(parsed.get("overlay_and_captions") or fallback_overlay).strip()[:280],
+        "energy_summary": energy_summary,
+        "strengths": [str(x).strip()[:200] for x in (parsed.get("strengths") or [])][:4],
+        "issues": [str(x).strip()[:200] for x in (parsed.get("issues") or [])][:4],
+        "tips": [str(x).strip()[:200] for x in (parsed.get("tips") or [])][:3],
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def review_clip_ai(vault, clip):
-    """Multimodal Gemini AI audience review: inspects actual rendered frames + transcript + rules."""
-    cfg = get_config(vault)
-    api_key = cfg["api_key"]
-    model = cfg["model"] if cfg["model"] in ALLOWED_MODELS else DEFAULT_MODEL
-    if not api_key:
-        raise ValueError("Save a Gemini API key in Connections & defaults to use AI Audience Review (or use Local Check).")
+    """AI audience review using Gemini multimodal (with sampled frames) or Groq LLM fallback."""
+    from groq_ai import get_ai_settings, get_groq_config, _call_groq_json
+
+    ai_st = get_ai_settings(vault) if vault else {}
+    use_gemini = bool(
+        ai_st.get("gemini_configured")
+        and (ai_st.get("provider") == "gemini" or not ai_st.get("groq_configured"))
+    )
+    use_groq = bool(ai_st.get("groq_configured") and not use_gemini)
+    if not use_gemini and not use_groq:
+        raise ValueError("Save a Groq or Gemini API key in AI Settings to use AI Audience Review (or use Local Check).")
 
     local = review_clip_local(clip)
     info = clip.get("info") or {}
@@ -161,11 +188,45 @@ def review_clip_ai(vault, clip):
     campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
     cues = clip.get("library_transcript") or []
     transcript = "\n".join(f"[{c['start']:.1f}s] {c['text']}" for c in cues[:80])
-    frames = _extract_preview_frames(clip.get("video", ""), info.get("duration", 15))
 
     rules_block = ""
     if campaign:
         rules_block = f"\nCampaign: {campaign.get('title', '')}\nRules:\n" + "\n".join(campaign.get("rules", [])[:12])
+
+    if use_groq:
+        g_cfg = get_groq_config(vault)
+        prompt = (
+            "You are a blunt, honest short-form audience reviewer for TikTok, Instagram Reels, and YouTube Shorts.\n"
+            "Review this clip based on its duration, title, caption, audio energy stats, local check notes, and transcript.\n"
+            "Judge honestly whether a real viewer would keep watching or swipe away. Never flatter or invent events.\n"
+            f"Duration: {info.get('duration', 0)}s\n"
+            f"Title: {meta.get('youtube_title', '')}\n"
+            f"Caption: {meta.get('youtube_description', '')}\n"
+            f"Audio energy: {local.get('energy_summary', '')}\n"
+            f"Local check issues: {'; '.join(local.get('issues') or ['None'])}\n"
+            f"Transcript:\n{transcript or '(No saved transcript — judge from title, caption, duration and audio stats)'}\n"
+            f"{rules_block}\n\n"
+            "Return strict JSON:\n"
+            '{"verdict": "Ready to post" | "Trim / polish first" | "Skip / rework", '
+            '"score": 1-10, '
+            '"hook_verdict": "Blunt 1-sentence verdict on the first 2 seconds", '
+            '"overlay_and_captions": "Text-only review (Groq cannot inspect video pixels); watch visually to confirm overlays and captions.", '
+            '"strengths": ["short bullet", ...], '
+            '"issues": ["short blunt scroll-past risk or rule issue", ...], '
+            '"tips": ["concrete fix if needed", ...]}'
+        )
+        parsed = _call_groq_json(g_cfg["api_key"], g_cfg["model"], prompt, timeout=45)
+        return _format_ai_review(
+            parsed,
+            f"ai (Groq · {g_cfg['model']})",
+            local.get("energy_summary", ""),
+            fallback_overlay="Text-only review (Groq cannot inspect video pixels); watch visually to confirm overlays & captions.",
+        )
+
+    cfg = get_config(vault)
+    api_key = cfg["api_key"]
+    model = cfg["model"] if cfg["model"] in ALLOWED_MODELS else DEFAULT_MODEL
+    frames = _extract_preview_frames(clip.get("video", ""), info.get("duration", 15))
 
     prompt = (
         "You are a blunt, honest short-form audience reviewer for TikTok, Instagram Reels, and YouTube Shorts.\n"
@@ -220,23 +281,4 @@ def review_clip_ai(vault, clip):
     if raw_text.startswith("```"):
         raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.S).strip()
     parsed = json.loads(raw_text)
-    verdict = parsed.get("verdict", "Trim / polish first")
-    if verdict not in ("Ready to post", "Trim / polish first", "Skip / rework"):
-        verdict = "Trim / polish first"
-    try:
-        score = max(1, min(10, int(round(float(parsed.get("score", 6))))))
-    except (TypeError, ValueError):
-        score = 6
-
-    return {
-        "mode": f"ai ({model})",
-        "verdict": verdict,
-        "score": score,
-        "hook_verdict": str(parsed.get("hook_verdict", "")).strip()[:280],
-        "overlay_and_captions": str(parsed.get("overlay_and_captions", "")).strip()[:280],
-        "energy_summary": local.get("energy_summary", ""),
-        "strengths": [str(x).strip()[:200] for x in (parsed.get("strengths") or [])][:4],
-        "issues": [str(x).strip()[:200] for x in (parsed.get("issues") or [])][:4],
-        "tips": [str(x).strip()[:200] for x in (parsed.get("tips") or [])][:3],
-        "checked_at": datetime.now(timezone.utc).isoformat(),
-    }
+    return _format_ai_review(parsed, f"ai ({model})", local.get("energy_summary", ""))

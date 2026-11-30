@@ -40,7 +40,7 @@ def install(app,store,data,ctx):
             if not plan.get('rules_complete'):raise ValueError('Save the complete campaign rules before Automatic generation.')
             if not source.get('info'):raise ValueError('Inspect the source first.')
             if not source.get('cues') and not source['info'].get('audio'):raise ValueError('This source has no audio to transcribe. Import a transcript first.')
-            if shutil.disk_usage(data).free<500*1024**2:raise ValueError('Free at least 500 MB before Automatic generation.')
+            if shutil.disk_usage(data).free<250*1024**2:raise ValueError('Free at least 250 MB before Automatic generation.')
             if plan['layout']=='fit':variant='fit'
             source['campaign']=plan
             job={'id':uuid.uuid4().hex,'state':'running','phase':'Queued','started_at':now(),'count':count,'completed':0,'variant':variant,'caption_style':style}

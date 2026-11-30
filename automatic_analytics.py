@@ -330,7 +330,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
     @app.post('/api/automatic-analytics/channels/<key>')
     def channel_settings(key):
         with guard:
-            c=selected(key);c['enabled']=bool(request.get_json().get('enabled'));db.save_channel(c)
+            c=selected(key);c['enabled']=bool((request.get_json(silent=True) or {}).get('enabled'));db.save_channel(c)
         return jsonify(ok=True)
 
     # Separate, browser-bound read-only OAuth: does not replace/disarm publishing.

@@ -249,10 +249,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         with lock_for(id):
             clip = store.get(id)
             try:
-                ensure_compatible(clip["video"])
+                src_video = Path(clip["video"])
+                if src_video.suffix.lower() != ".mp4":
+                    final_mp4 = src_video.parent / "video.mp4"
+                    converted = ensure_compatible(src_video, final_mp4)
+                    src_video.unlink(missing_ok=True)
+                    if not converted or not final_mp4.is_file():
+                        raise ValueError("Could not convert uploaded video to a compatible vertical H.264/AAC MP4 (3s–3min).")
+                    clip["video"] = str(final_mp4)
+                else:
+                    ensure_compatible(clip["video"])
                 clip["info"] = probe(clip["video"])
                 from thumbnail_selection import generate_thumbnail
-                clip.update(generate_thumbnail(clip,store))
+                clip.update(generate_thumbnail(clip,store,vault=vault))
                 try:
                     from groq_ai import get_ai_settings as _ai_settings, suggest_titles_unified as _ai_titles
                     _ast = _ai_settings(vault)
@@ -592,7 +601,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.post("/api/ai/config")
     def ai_config():
         from groq_ai import verify_and_save_atomic, get_ai_settings
-        body = request.get_json() or {}
+        body = request.get_json(silent=True) or {}
         # Support both new atomic Groq/Gemini provider payloads and legacy Gemini-only payloads
         provider = str(body.get("provider") or ("gemini" if "api_key" in body and "groq_api_key" not in body and not body.get("provider") else "groq")).strip().lower()
         api_key = str(body.get("groq_api_key") if provider == "groq" and "groq_api_key" in body else body.get("api_key", "")).strip()
@@ -640,7 +649,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.post("/api/connections/instagram/quick-token")
     def instagram_quick_token():
         import requests as _req
-        body = request.get_json() or {}
+        body = request.get_json(silent=True) or {}
         token = str(body.get("access_token") or body.get("token") or "").strip()
         ig_id = str(body.get("account_id") or body.get("ig_id") or "").strip()
         version = str((vault.get("instagram_config") or {}).get("version") or "v27.0")
@@ -800,8 +809,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.post("/api/settings")
     def settings():
-        body = request.get_json()
-        platforms = body.get("platforms", list(PLATFORMS))
+        body = request.get_json(silent=True) or {}
+        prev = store.settings()
+        platforms = body["platforms"] if "platforms" in body else prev.get("platforms", list(PLATFORMS))
         if (
             not isinstance(platforms, list)
             or len(platforms) != len(set(platforms))
@@ -810,13 +820,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             raise ValueError(
                 "Only YouTube and Instagram can be automatic destinations. TikTok is manual only."
             )
-        armed = bool(body.get("armed"))
+        armed = bool(body["armed"]) if "armed" in body else bool(prev.get("armed", False))
+        auto = bool(body["auto"]) if "auto" in body else bool(prev.get("auto", False))
         accounts = provider_factory(vault).accounts()
         if armed and any(not accounts[p]["connected"] for p in platforms):
             raise ValueError(
                 "Connect every selected destination first, or deselect it until you are ready."
             )
-        prev = store.settings()
         req_preset = str(body.get("schedule_preset", prev.get("schedule_preset", DEFAULT_SCHEDULE_PRESET)) or "").strip()
         if req_preset in SCHEDULE_PRESETS and "schedule_slots" not in body:
             raw_slots = list(SCHEDULE_PRESETS[req_preset]["slots"])
@@ -847,7 +857,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             {
                 "backend": "direct",
                 "armed": armed,
-                "auto": bool(body.get("auto")),
+                "auto": auto,
                 "platforms": platforms,
                 "schedule_preset": saved_preset,
                 "schedule_slots": clean_slots,
@@ -872,12 +882,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.post("/api/clips")
     def upload():
         file = request.files.get("video")
+        ext = Path(file.filename or "").suffix.lower() if file else ""
         if (
             not file
             or not file.filename
-            or Path(file.filename).suffix.lower() != ".mp4"
+            or ext not in (".mp4", ".mov", ".m4v")
         ):
-            raise ValueError("Choose an MP4 video.")
+            raise ValueError("Choose an MP4 or MOV video.")
         settings = store.settings()
         try:
             platforms = json.loads(request.form["platforms"]) if "platforms" in request.form else settings.get("platforms", list(PLATFORMS))
@@ -901,7 +912,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         id = uuid.uuid4().hex
         directory = data / "clips" / id
         directory.mkdir(parents=True)
-        video = directory / "video.mp4"
+        video = directory / ("video.mp4" if ext == ".mp4" else f"incoming{ext}")
         file.save(video)
         with video.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -971,7 +982,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 raise ValueError("Only unsubmitted videos can be scheduled.")
             if not clip["platforms"]:
                 raise ValueError("This video has no automatic destinations.")
-            when = parse_schedule(request.get_json().get("scheduled_at"))
+            when = parse_schedule((request.get_json(silent=True) or {}).get("scheduled_at"))
             clip.update(scheduled_at=when, state="scheduled" if when else "ready", error="", auto_requested=False)
             persist(clip)
         return jsonify(ok=True)
@@ -1157,7 +1168,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     from thumbnail_selection import transcript_cues
                     from title_suggestions import best_title
                     folder=Path(clip['video']).parent/('titles-'+uuid.uuid4().hex);folder.mkdir()
-                    cues,origin=transcript_cues(clip,store,folder)
+                    cues,origin=transcript_cues(clip,store,folder,vault=vault)
                     rec_title,rec_cover,options=best_title(clip,cues)
                     clip.setdefault('title_options_history',[]).append(clip.get('title_options',[]))
                     clip.update(title_options=options,library_transcript=cues,library_transcript_origin=origin)
@@ -1204,7 +1215,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 clip=store.get(id)
                 try:
                     from thumbnail_selection import generate_thumbnail
-                    res = generate_thumbnail(clip,store,plain_override=plain_override,reset_history=reset_history)
+                    res = generate_thumbnail(clip,store,plain_override=plain_override,reset_history=reset_history,vault=vault)
                     clip.update(res)
                     if res.get('thumbnail_selection',{}).get('text'):
                         clip['metadata']['cover_text'] = res['thumbnail_selection']['text']
@@ -1223,7 +1234,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clip = require_clip(id)
             if clip["state"] not in ("ready", "blocked", "manual_ready"):
                 raise ValueError("Only prepared, unsubmitted videos can be edited.")
-            body = request.get_json()
+            body = request.get_json(silent=True) or {}
             clip.update(disclosure_settings(body,clip))
             m = clip["metadata"]
             from content import lowercase_hashtags, detect_category_info, hashtags as extract_tags
@@ -1234,7 +1245,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 ("tiktok_title", 2200),
                 ("cover_text", 65),
             ]:
-                value = str(body.get(field, m[field])).strip()
+                value = str(body.get(field, m.get(field, ""))).strip()
                 if not value or len(value) > limit:
                     raise ValueError(
                         f"{field.replace('_', ' ')} must be between 1 and {limit} characters."
@@ -1249,7 +1260,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             cat_info = detect_category_info(clip=clip)
             m["youtube_category_id"] = cat_info["id"]
             m["youtube_category_name"] = cat_info["name"]
-            t = float(body.get("cover_time", clip["cover_time"]))
+            t = float(body.get("cover_time", clip.get("cover_time", 0.0)))
             if not 0 <= t < clip["info"]["duration"]:
                 raise ValueError("Choose a cover time inside the video.")
             url = str(
