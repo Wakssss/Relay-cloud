@@ -1,6 +1,7 @@
 """Optional Gemini AI assistant (BYOK). Relay works fully offline without this."""
 
 import json
+import os
 import re
 import uuid
 import requests
@@ -11,11 +12,12 @@ API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
 def get_config(vault):
-    cfg = vault.get("gemini_config") or {}
-    model = cfg.get("model") or DEFAULT_MODEL
+    cfg = (vault.get("gemini_config") or {}) if vault else {}
+    model = cfg.get("model") or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL
     if model not in ALLOWED_MODELS:
         model = DEFAULT_MODEL
-    return {"api_key": cfg.get("api_key", ""), "model": model}
+    api_key = (cfg.get("api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
+    return {"api_key": api_key, "model": model}
 
 
 def public_status(vault):
