@@ -32,11 +32,12 @@ VIRAL_BASELINE_PROMPT = (
 
 def get_groq_config(vault):
     cfg = (vault.get("groq_config") or {}) if vault else {}
-    model = cfg.get("model") or DEFAULT_GROQ_MODEL
+    model = cfg.get("model") or os.environ.get("GROQ_MODEL") or DEFAULT_GROQ_MODEL
     if model not in ALLOWED_GROQ_MODELS:
         model = DEFAULT_GROQ_MODEL
+    api_key = (cfg.get("api_key") or os.environ.get("GROQ_API_KEY") or "").strip()
     return {
-        "api_key": (cfg.get("api_key") or "").strip(),
+        "api_key": api_key,
         "model": model,
     }
 
@@ -44,7 +45,7 @@ def get_groq_config(vault):
 def get_ai_settings(vault):
     prefs = (vault.get("ai_prefs") or {}) if vault else {}
     g_cfg = get_groq_config(vault)
-    gem_cfg = gemini_ai.get_config(vault) if vault else {"api_key": "", "model": gemini_ai.DEFAULT_MODEL}
+    gem_cfg = gemini_ai.get_config(vault)
     provider = prefs.get("provider") or ("groq" if g_cfg["api_key"] else ("gemini" if gem_cfg["api_key"] else "groq"))
     if provider not in ("groq", "gemini"):
         provider = "groq"
