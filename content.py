@@ -378,8 +378,25 @@ def _score_frame(im, index=0, has_candidates=False):
     clipped_penalty = max(0.0, clipped - 0.42) * 90.0
     exposure_penalty = abs(mean_luma - 122.0) * 0.18
 
+    # Letterbox / black-bar penalty (top and bottom bands being near-black).
+    band = max(2, int(ch * 0.08))
+    bar_luma = (ImageStat.Stat(gray.crop((0, 0, cw, band))).mean[0] + ImageStat.Stat(gray.crop((0, ch - band, cw, ch))).mean[0]) / 2
+    letterbox_penalty = max(0.0, 14.0 - bar_luma) * 5.5 if mean_luma > 40 else 0.0
+
+    # Cheap face/subject proxy: share of skin-toned pixels in the centre of the frame.
+    hsv = small.crop(center_box).convert("HSV")
+    hh = hsv.getchannel("H").histogram()
+    ss = hsv.getchannel("S").histogram()
+    vv = hsv.getchannel("V").histogram()
+    skin_hue = sum(hh[0:26]) / max(1, sum(hh))
+    skin_mid_sat = sum(ss[40:180]) / max(1, sum(ss))
+    skin_bright = sum(vv[70:245]) / max(1, sum(vv))
+    skin_score = min(1.0, skin_hue * skin_mid_sat * skin_bright * 2.2)
+
     return (
-        std_luma * 0.75
+        skin_score * 14.0
+        - letterbox_penalty
+        + std_luma * 0.75
         + center_std * 0.65
         + edge_mean * 0.25
         + center_edges * 0.45

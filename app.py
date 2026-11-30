@@ -87,6 +87,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         result={k:v for k,v in clip.items() if k not in ('video','cover','thumbnail_options','thumbnail_history','library_transcript','title_options_history')}
         result['thumbnail_options']=[{k:v for k,v in option.items() if k!='path'} for option in clip.get('thumbnail_options',[])]
         try:
+            result['cover_version']=int(Path(clip['cover']).stat().st_mtime)
+        except Exception:
+            result['cover_version']=0
+        try:
             from music_beats import music_block_reason
             plan=(clip.get('studio_provenance') or {}).get('campaign')
             reason=music_block_reason(plan) if plan else ''

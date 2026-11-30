@@ -202,7 +202,11 @@ def _extract_yt_items(data, exclude_streamers=True, shorts_only=False, max_items
             "published": published,
             "url": url,
             "media_url": url,
-            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hq720.jpg",
+            "thumbnail_fallbacks": [
+                f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            ],
         })
 
     def walk(node):
@@ -307,7 +311,7 @@ def _parse_bing_tiktok_cards(page_text, tokens, exclude_streamers=True, seen=Non
         seen.add(murl)
         dur = str(d.get("du") or "").strip()
         thid = str(d.get("thid") or "").strip()
-        thumb = f"https://tse1.mm.bing.net/th?id={urllib.parse.quote(thid)}&pid=Api" if thid else ""
+        thumb = f"https://tse1.mm.bing.net/th?id={urllib.parse.quote(thid)}&pid=Api&w=405&h=720&c=7&rs=1" if thid else ""
         parts = [handle]
         if dur:
             parts.append(dur)
@@ -363,6 +367,44 @@ def _search_tiktok(query, exclude_streamers=True, max_items=16):
     return collected
 
 
+def _reddit_thumb(d):
+    """Pick the best Reddit preview image (full preview > thumbnail), skipping placeholders."""
+    try:
+        images = ((d.get("preview") or {}).get("images") or [])
+        if images:
+            resolutions = images[0].get("resolutions") or []
+            pick = next((r for r in resolutions if r.get("width", 0) >= 320), None) or images[0].get("source") or {}
+            url = html.unescape(str(pick.get("url") or ""))
+            if url.startswith("http"):
+                return url
+    except Exception:
+        pass
+    thumb = str(d.get("thumbnail") or "")
+    return thumb if thumb.startswith("http") else ""
+
+
+def _tiktok_oembed_thumb(url):
+    try:
+        r = requests.get("https://www.tiktok.com/oembed", params={"url": url}, headers=BROWSER_HEADERS, timeout=3)
+        if r.ok:
+            thumb = str(r.json().get("thumbnail_url") or "")
+            return thumb if thumb.startswith("http") else ""
+    except Exception:
+        pass
+    return ""
+
+
+def _fill_missing_tiktok_thumbs(items):
+    """Backfill blank TikTok thumbnails from TikTok's public oEmbed endpoint (concurrent, short timeout)."""
+    missing = [it for it in items if it.get("source") == "tiktok" and not it.get("thumbnail")]
+    if not missing:
+        return
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for it, thumb in zip(missing, pool.map(lambda x: _tiktok_oembed_thumb(x["url"]), missing)):
+            if thumb:
+                it["thumbnail"] = thumb
+
+
 def _search_reddit(query, sort="relevant", exclude_streamers=True, max_items=10):
     try:
         r_sort = "new" if sort in ("recent", "new", "latest") else "top"
@@ -395,7 +437,7 @@ def _search_reddit(query, sort="relevant", exclude_streamers=True, max_items=10)
                 "published": "",
                 "url": f"https://www.reddit.com{d.get('permalink', '')}" if d.get("permalink") else url,
                 "media_url": url,
-                "thumbnail": d.get("thumbnail") if str(d.get("thumbnail", "")).startswith("http") else "",
+                "thumbnail": _reddit_thumb(d),
             })
             if len(results) >= max_items:
                 break
@@ -480,5 +522,10 @@ def scout_campaign_content(
             break
         idx += 1
 
-    return results[:limit]
+    results = results[:limit]
+    try:
+        _fill_missing_tiktok_thumbs(results)
+    except Exception:
+        pass
+    return results
 
