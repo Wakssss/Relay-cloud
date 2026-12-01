@@ -253,7 +253,12 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
                         c_headers["Authorization"] = f"Api-Key {cobalt_key}"
                     resp = requests.post(
                         cobalt_url,
-                        json={"url": item["url"], "videoQuality": "1080", "filenameStyle": "basic"},
+                        json={
+                            "url": item["url"],
+                            "videoQuality": "1080",
+                            "youtubeVideoCodec": "h264",
+                            "filenameStyle": "basic",
+                        },
                         headers=c_headers,
                         timeout=(10, 30),
                     )
@@ -271,7 +276,7 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
             proc = subprocess.run(
                 [
                     yt_dlp, "--no-playlist",
-                    "-f", "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best",
+                    "-f", "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best",
                     "--merge-output-format", "mp4",
                     "-o", str(dest),
                     item["url"],

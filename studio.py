@@ -1548,7 +1548,7 @@ def install_studio(app, store, data, import_export, vault=None):
             if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
                 raise ValueError('Free at least 250 MB before rendering.')
             body = request.get_json(silent=True) or {}
-            fps = 60 if int(body.get('fps') or 30) >= 60 else 30
+            fps = 60 if int(body.get('fps') or 60) >= 60 else 30
             target_dur = float(body.get('duration') or 22.0)
             track_id = str(body.get('track_id') or '').strip()
             auto_send = body.get('auto_send_to_library', True) is not False
@@ -1700,7 +1700,7 @@ def install_studio(app, store, data, import_export, vault=None):
             moment_snap = dict(entry['moment'])
             with_captions = entry.get('captions', True)
             is_beat_sync = bool(entry.get('beat_sync'))
-            bs_fps = 60 if int(entry.get('fps') or 30) >= 60 else 30
+            bs_fps = 60 if int(entry.get('fps') or 60) >= 60 else 30
             bs_dur = float(entry.get('target_duration') or moment_snap.get('end') or 22.0)
             bs_track_id = str(entry.get('track_id') or '').strip()
             bs_keep_audio = bool(entry.get('keep_source_audio', not bool(bs_track_id))) and bool(snapshot.get('info', {}).get('audio'))
