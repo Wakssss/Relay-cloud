@@ -86,9 +86,40 @@ def campaign_hashtags(plan):
     return result
 
 
+
+def campaign_platform_handles(plan):
+    """Extract required per-platform @handles (YT/IG/TT) from campaign rules."""
+    if not plan:
+        return {}
+    rules = "\n".join([plan.get("description", ""), *(plan.get("rules") or [])])
+    found = {}
+    patterns = (
+        ("youtube", r"(?:youtube|yt)\s*[:\-–]\s*(@[A-Za-z0-9_.-]+)"),
+        ("instagram", r"(?:instagram|insta|ig)\s*[:\-–]\s*(@[A-Za-z0-9_.-]+)"),
+        ("tiktok", r"(?:tiktok|tt)\s*[:\-–]\s*(@[A-Za-z0-9_.-]+)"),
+    )
+    for plat, pat in patterns:
+        m = re.search(pat, rules, re.I)
+        if m:
+            found[plat] = m.group(1).rstrip(".,;:")
+    return found
+
+
+def _prepend_handle(text, handle, limit):
+    text = str(text or "").strip()
+    if not handle or handle.casefold() in text.casefold():
+        return text
+    if not text:
+        return handle[:limit]
+    candidate = f"{handle} {text}"
+    if len(candidate) <= limit:
+        return candidate
+    return f"{handle} {text[: max(0, limit - len(handle) - 1)].rstrip()}"
+
 def apply_campaign_hashtags(meta,plan):
     tags=campaign_hashtags(plan)
-    if not tags:return meta
+    plat_handles=campaign_platform_handles(plan)
+    if not tags and not plat_handles:return meta
     result=dict(meta)
     rules='\n'.join((plan or {}).get('rules',[]))
     handles=[h for h in ('@lulagranji','@ThePackedLunchAnimatedSeries') if h.casefold() in rules.casefold()]
@@ -162,6 +193,18 @@ def apply_campaign_hashtags(meta,plan):
         for t in short_tags:
             if len(yt_title)+1+len(t)<=100:
                 yt_title=yt_title+' '+t
+    if plat_handles:
+        yt_h = plat_handles.get('youtube')
+        ig_h = plat_handles.get('instagram')
+        tt_h = plat_handles.get('tiktok')
+        if yt_h:
+            yt_title = _prepend_handle(yt_title, yt_h, 100)
+            result['youtube_description'] = _prepend_handle(result.get('youtube_description', ''), yt_h, 5000)
+        if ig_h:
+            result['instagram_title'] = _prepend_handle(result.get('instagram_title', ''), ig_h, 2200)
+        if tt_h:
+            result['tiktok_title'] = _prepend_handle(result.get('tiktok_title', ''), tt_h, 2200)
+        result['campaign_handles'] = plat_handles
     result['youtube_title']=yt_title
     result['campaign_hashtags']=tags
     return result
