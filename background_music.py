@@ -495,9 +495,9 @@ def apply_music_to_clip(clip, data_dir, track_id, clip_volume=100, music_volume=
     duration = float(info["duration"])
     has_audio = _has_audio_stream(backup_path)
 
-    # 100% clip = 1.0 linear; 20% music = 0.20 * 0.85 (~-15.4 dB below -16 LUFS speech) -> crisp, low background vibe!
+    # 100% clip = 1.0 linear; when ducking under speech scale music by 0.85, otherwise true 100% (1.0) loudness.
     clip_gain = round(clip_vol / 100.0, 4)
-    music_gain = round((music_vol / 100.0) * 0.85, 4)
+    music_gain = round((music_vol / 100.0) * (0.85 if duck_under_speech else 1.0), 4)
     fade_out_start = max(0.0, round(duration - 0.45, 3))
 
     filters = []
