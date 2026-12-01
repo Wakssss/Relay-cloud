@@ -240,6 +240,31 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
             return _stream_download(item["url"], dest, max_bytes)
 
         if kind in ("youtube_video", "tiktok_video"):
+            cobalt_url = (os.environ.get("COBALT_API_URL") or "").strip().rstrip("/")
+            if cobalt_url:
+                try:
+                    c_headers = {
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                        "User-Agent": UA,
+                    }
+                    cobalt_key = (os.environ.get("COBALT_API_KEY") or "").strip()
+                    if cobalt_key:
+                        c_headers["Authorization"] = f"Api-Key {cobalt_key}"
+                    resp = requests.post(
+                        cobalt_url,
+                        json={"url": item["url"], "videoQuality": "1080", "filenameStyle": "basic"},
+                        headers=c_headers,
+                        timeout=(10, 30),
+                    )
+                    if resp.ok:
+                        payload = resp.json()
+                        dl = payload.get("url") if payload.get("status") in ("tunnel", "redirect") else None
+                        if dl and str(dl).startswith("https://"):
+                            return _stream_download(dl, dest, max_bytes)
+                except Exception:
+                    pass
+
             yt_dlp = shutil.which("yt-dlp")
             if not yt_dlp:
                 raise ValueError("Install yt-dlp on PATH to download YouTube/TikTok videos automatically.")
@@ -257,7 +282,10 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             if proc.returncode != 0 or not dest.is_file():
-                raise ValueError("yt-dlp download failed: " + (proc.stderr.strip()[:200] or "unknown error"))
+                err = proc.stderr.strip()[:220] or "unknown error"
+                if "429" in err or "not a bot" in err.lower() or "403" in err:
+                    raise ValueError("YouTube blocked the cloud server IP. Tap 'Cobalt / URL' → '1. Open Cobalt' on your iPhone to grab 1080p, then tap '2. Pick MP4'.")
+                raise ValueError("yt-dlp download failed: " + err)
             size = dest.stat().st_size
             if size > max_bytes:
                 raise ValueError(f"Downloaded video exceeds the {max_bytes // (1024**3)} GB limit.")
