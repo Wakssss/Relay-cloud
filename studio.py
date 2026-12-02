@@ -635,6 +635,11 @@ def render_pair(source, moment, folder, with_captions=True):
             return cmd
         render_timeout = 900 if (os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))) else 600
         try:
+            from streamer_cover import release_memory
+            release_memory()
+        except Exception:
+            pass
+        try:
             run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
         except ValueError:
             fb_codec, fb_extra = ("h264_mf", []) if os.name == "nt" else ("libx264", ["-preset", "veryfast", "-crf", "21"])

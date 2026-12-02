@@ -264,6 +264,18 @@ def crazy_moment_times(src_ctx, clip_duration):
     return peaks
 
 
+def release_memory():
+    """Return freed Pillow/NumPy heap arenas to the OS on memory-constrained Linux hosts."""
+    import gc
+    gc.collect()
+    if os.name != "nt":
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
 def _extract_frame(video_path, at_seconds, out_path):
     cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
     in_threads = ["-threads", "1"] if cloud else []
@@ -319,16 +331,28 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
         dur = max(1.0, end - start)
         sample_times = [start + dur * p for p in (0.15, 0.50, 0.85)]
     frames = []
+    orig_w, orig_h = 0, 0
     for idx, t in enumerate(sample_times):
         im = _extract_frame(source_video, t, Path(tmp_dir) / f"fc-probe-{idx}.jpg")
         if im is not None:
+            if not orig_w:
+                orig_w, orig_h = im.size
+            if im.width > 640:
+                scale = 640.0 / im.width
+                small = im.resize((640, max(2, int(round(im.height * scale)))), Image.Resampling.BILINEAR)
+                im.close()
+                im = small
             frames.append(im)
     if len(frames) < 2:
+        release_memory()
         return None
 
     w, h = frames[0].size
     if w <= h:
+        release_memory()
         return None
+    scale_x = orig_w / float(w)
+    scale_y = orig_h / float(h)
 
     # Measure center gameplay motion first so warm/sunny game scenery in a moving corner cannot outscore a stationary facecam.
     center_box = (int(w * 0.33), int(h * 0.14), int(w * 0.67), int(h * 0.76))
@@ -338,9 +362,11 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     center_pixel_std = float(np.std(np.stack(center_crops, axis=0), axis=0).mean())
     # 1. Centered talking head / full-screen livestream host (stationary person in middle of frame, not corner webcam over gameplay).
     if center_persistent_skin >= 0.045 and center_pixel_std < 38.0:
+        release_memory()
         return None
     # 2. Static non-gameplay studio / full-screen livestream room across distant scenes in a long video.
     if total_dur >= 60.0 and len(frames) >= 3 and center_pixel_std < 22.0:
+        release_memory()
         return None
 
     cw, ch = int(w * 0.25), int(h * 0.48)
@@ -416,13 +442,19 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     union_mask = np.mean([m.astype(np.float32) for m in best_masks[1]], axis=0) >= 0.5
     ys, xs = np.where(union_mask)
     if len(xs) < 40:
-        return {"corner": best_corner, "box": (bx1, by1, bx2, by2)}
+        for im in frames:
+            im.close()
+        release_memory()
+        return {
+            "corner": best_corner,
+            "box": (int(round(bx1 * scale_x)), int(round(by1 * scale_y)), int(round(bx2 * scale_x)), int(round(by2 * scale_y))),
+        }
 
     # Use 5th–95th percentiles so stray skin-colored game pixels don't pull the box off the face.
     fx1, fx2 = int(np.percentile(xs, 8)), int(np.percentile(xs, 92))
     fy1, fy2 = int(np.percentile(ys, 8)), int(np.percentile(ys, 92))
-    fw = max(40, fx2 - fx1)
-    fh = max(40, fy2 - fy1)
+    fw = max(14, fx2 - fx1)
+    fh = max(14, fy2 - fy1)
     cx = bx1 + (fx1 + fx2) // 2
     cy = by1 + (fy1 + fy2) // 2
 
@@ -457,8 +489,8 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
             span_x, span_y = rx2 - rx1, ry2 - ry1
             if int(w * 0.13) <= span_x <= int(w * 0.32) and int(h * 0.20) <= span_y <= int(h * 0.50):
                 if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
-                    inset_x = max(8, int(span_x * 0.038))
-                    inset_y = max(8, int(span_y * 0.042))
+                    inset_x = max(3, int(span_x * 0.038))
+                    inset_y = max(3, int(span_y * 0.042))
                     x1 = max(0, rx1 + inset_x)
                     x2 = min(w, rx2 - inset_x)
                     y1 = max(0, ry1 + inset_y)
@@ -473,10 +505,19 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     red_bar = ((r_ch > 180) & (g_ch < 65) & (b_ch < 65)).mean(axis=1)
     for row_idx in range(int(cam_h * 0.72), cam_h):
         if red_bar[row_idx] > 0.35:
-            y2 = y1 + max(int(cam_h * 0.70), row_idx - 4)
+            y2 = y1 + max(int(cam_h * 0.70), row_idx - 2)
             break
 
-    return {"corner": best_corner, "box": (x1, y1, x2, y2)}
+    full_box = (
+        max(0, min(orig_w - 2, int(round(x1 * scale_x)))),
+        max(0, min(orig_h - 2, int(round(y1 * scale_y)))),
+        max(2, min(orig_w, int(round(x2 * scale_x)))),
+        max(2, min(orig_h, int(round(y2 * scale_y)))),
+    )
+    for im in frames:
+        im.close()
+    release_memory()
+    return {"corner": best_corner, "box": full_box}
 
 
 def clip_has_corner_facecam(source_video, start, end, facecam, tmp_dir):
@@ -486,18 +527,34 @@ def clip_has_corner_facecam(source_video, start, end, facecam, tmp_dir):
     dur = max(0.5, float(end) - float(start))
     sample_times = [float(start) + dur * p for p in (0.18, 0.50, 0.82)]
     frames = []
+    orig_w, orig_h = 0, 0
     for idx, t in enumerate(sample_times):
         im = _extract_frame(source_video, t, Path(tmp_dir) / f"fc-clip-check-{idx}.jpg")
         if im is not None:
+            if not orig_w:
+                orig_w, orig_h = im.size
+            if im.width > 640:
+                scale = 640.0 / im.width
+                small = im.resize((640, max(2, int(round(im.height * scale)))), Image.Resampling.BILINEAR)
+                im.close()
+                im = small
             frames.append(im)
     if not frames:
+        release_memory()
         return False
     w, h = frames[0].size
     if w <= h:
+        for im in frames:
+            im.close()
+        release_memory()
         return False
-    x1, y1, x2, y2 = [int(v) for v in facecam["box"]]
-    x1, y1 = max(0, min(w - 2, x1)), max(0, min(h - 2, y1))
-    x2, y2 = max(x1 + 2, min(w, x2)), max(y1 + 2, min(h, y2))
+    inv_x = w / float(orig_w)
+    inv_y = h / float(orig_h)
+    ox1, oy1, ox2, oy2 = [int(v) for v in facecam["box"]]
+    x1 = max(0, min(w - 2, int(round(ox1 * inv_x))))
+    y1 = max(0, min(h - 2, int(round(oy1 * inv_y))))
+    x2 = max(x1 + 2, min(w, int(round(ox2 * inv_x))))
+    y2 = max(y1 + 2, min(h, int(round(oy2 * inv_y))))
 
     cam_skins = []
     center_box = (int(w * 0.28), int(h * 0.10), int(w * 0.72), int(h * 0.78))
@@ -512,13 +569,16 @@ def clip_has_corner_facecam(source_video, start, end, facecam, tmp_dir):
 
     avg_cam_skin = sum(cam_skins) / len(cam_skins)
     min_cam_skin = min(cam_skins)
+    center_persistent = float((np.mean([m.astype(np.float32) for m in center_masks], axis=0) >= 0.6).mean())
+    center_std = float(np.std(np.stack(center_crops, axis=0), axis=0).mean()) if len(center_crops) >= 2 else 99.0
+    for im in frames:
+        im.close()
+    release_memory()
     # If the streamer switched to full-screen camera (corner is now room/wall) or hid their facecam for a cutscene, skip split-screen.
     if avg_cam_skin < 0.020 or min_cam_skin < 0.008:
         return False
 
     # Reject a static full-screen camera shot where the person sits centered and the corner only catches faint edge skin.
-    center_persistent = float((np.mean([m.astype(np.float32) for m in center_masks], axis=0) >= 0.6).mean())
-    center_std = float(np.std(np.stack(center_crops, axis=0), axis=0).mean()) if len(center_crops) >= 2 else 99.0
     if center_persistent >= 0.08 and center_std < 18.0 and avg_cam_skin < 0.045:
         return False
 
@@ -752,7 +812,10 @@ def compose_streamer_cover(src_frame, facecam, text="", layout="red_pill", plain
 def make_streamer_cover_from_source(src_ctx, facecam, directory, text, candidates, selected=None, layout="red_pill", plain=False, excluded_signatures=None, hook_variants=None):
     """Pick the best crazy-moment frame from the 16:9 source and compose a streamer+action cover."""
     directory = Path(directory)
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
     moments = [selected] if selected is not None else list(candidates or [])
+    if cloud and selected is None and len(moments) > 4:
+        moments = moments[:4]
     if not moments:
         raise ValueError("No candidate timestamps available.")
     clip_dur = max(0.5, src_ctx["end"] - src_ctx["start"])
@@ -766,11 +829,19 @@ def make_streamer_cover_from_source(src_ctx, facecam, directory, text, candidate
         gameplay = _gameplay_crop(im, facecam["corner"])
         sig = frame_signature(gameplay)
         if any((int(sig, 16) ^ int(old, 16)).bit_count() <= 8 for old in (excluded_signatures or [])):
+            gameplay.close()
+            im.close()
             continue
         score = _score_frame(gameplay, index=idx, has_candidates=bool(candidates))
+        gameplay.close()
         if best is None or score > best[0]:
+            if best is not None:
+                best[1].close()
             best = (score, im, t_rel, sig)
+        else:
+            im.close()
     if best is None:
+        release_memory()
         raise ValueError("No fresh distinct streamer cover frame was found.")
     (directory / "frame-signature.txt").write_text(best[3], encoding="utf-8")
     cover_img = compose_streamer_cover(
@@ -782,7 +853,10 @@ def make_streamer_cover_from_source(src_ctx, facecam, directory, text, candidate
         overlay_path=src_ctx.get("overlay_path"),
         hook_variants=hook_variants,
     )
+    best[1].close()
     cover_img.save(directory / "cover.jpg", quality=92, optimize=True)
+    cover_img.close()
+    release_memory()
     return round(best[2], 3)
 
 
