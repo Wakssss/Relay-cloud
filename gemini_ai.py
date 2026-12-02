@@ -125,11 +125,14 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, file
         "You are an expert short-form video editor (YouTube Shorts, Instagram Reels, TikTok).\n"
         f"Analyze the timestamped transcript below (total duration {duration:.1f}s) and pick up to 5 distinct, "
         f"self-contained moments between {minimum:.0f}s and {maximum:.0f}s long.\n"
-        "Prioritize: strong opening hook in the first 3 seconds, emotional/funny/surprising payoff, clean sentence boundaries.\n"
+        "Prioritize: strong opening hook in the first 1.5 seconds, zero filler intros, emotional/funny/surprising payoff, clean sentence boundaries.\n"
+        "HOOK REQUIREMENT: Each hook is burned onto the video seam banner (3-7 words, ALL CAPS). Write it like a top viral Shorts/TikTok clipper talking naturally in 3rd-person (HE / BRO / creator name — NEVER 'WE' / 'OUR' / 'I') "
+        "(e.g. 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'TRAPPED IN A STOLEN FERRARI', 'BRO RAN OUT OF GAS MID CHASE', 'IS THIS ACTUALLY A SUPERCAR?!'). "
+        "NEVER write 1st-person ('WE SPOTTED...'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), colons, broken grammar, or generic filler ('INSANE MOMENT').\n"
         "Never invent timestamps outside the transcript. Do not overlap chosen moments.\n"
         f"{campaign_text}{scout_block}{excluded_text}\n"
         "Return strict JSON matching:\n"
-        '{"moments": [{"start": 12.4, "end": 41.8, "hook": "Punchy opening line or clip title (max 120 chars)", "reason": "Why this hook + payoff works (max 200 chars)"}]}\n\n'
+        '{"moments": [{"start": 12.4, "end": 41.8, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why this hook + payoff works (max 200 chars)"}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     data = _call_gemini(cfg["api_key"], cfg["model"], prompt, timeout=60)

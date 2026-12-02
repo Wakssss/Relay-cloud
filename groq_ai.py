@@ -26,7 +26,10 @@ VIRAL_BASELINE_PROMPT = (
     "- Hook in the first 1.5 seconds: immediate tension, surprise, bold claim, or visual action.\n"
     "- Zero filler intros ('hey guys', 'so basically', 'welcome back').\n"
     "- Crisp spoken rhythm, escalating curiosity, clean punchy ending/loop.\n"
-    "- Titles under 58 chars, punchy curiosity gap, zero cringe clickbait or all-caps spam.\n"
+    "- On-video seam hooks (3-7 words, ALL CAPS) MUST read like a top viral Shorts/TikTok clipper talking naturally in 3rd-person (HE / BRO / creator name — NEVER 1st-person 'WE' / 'OUR' / 'I').\n"
+    "  GOOD hooks: 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'TRAPPED IN A STOLEN FERRARI', 'HE STOLE THE WRONG STASH BAG', 'BRO RAN OUT OF GAS MID CHASE', 'IS THIS ACTUALLY A SUPERCAR?!'.\n"
+    "  BAD hooks (FORBIDDEN): 1st-person ('WE SPOTTED...', 'ON OUR TAIL'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), broken grammar, colons, or generic filler ('INSANE MOMENT').\n"
+    "- Titles under 58 chars, punchy curiosity gap, natural conversational sentence case, zero cringe clickbait or all-caps spam.\n"
 )
 
 
@@ -302,7 +305,8 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
         f"{baseline}"
         f"Analyze this timestamped transcript (total {duration:.1f}s) and choose up to 5 distinct high-retention Shorts moments "
         f"({minimum:.0f}s to {maximum:.0f}s each).{camp}{scout_block}{excluded_text}\n"
-        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "hook": "Punchy hook title (ALL CAPS 3-7 words for seam banner)", "reason": "Why it hooks + differs from scouted clips in 1 sentence", "score": 92}]}\n\n'
+        "HOOK REQUIREMENT: Write each hook as a single natural conversational 3-7 word ALL CAPS reaction/curiosity line (no commas, no colons, clean English grammar, no generic words like 'INSANE CLIP').\n"
+        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why it hooks + differs from scouted clips in 1 sentence", "score": 92}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     cfg = get_groq_config(vault)
