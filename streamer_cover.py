@@ -405,7 +405,10 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     opp_stats = [st for cname, st in corner_stats.items() if opp_side in cname]
     if opp_stats:
         top_opp = max(opp_stats, key=lambda st: st["score"])
-        if top_opp["persistent_skin"] >= 0.025 and top_opp["pixel_std"] < 45.0 and top_opp["score"] >= best_score * 0.68:
+        opp_stationary = top_opp["pixel_std"] < 34.0 and (
+            total_dur < 60.0 or len(frames) < 3 or center_pixel_std > top_opp["pixel_std"] * 1.22
+        )
+        if opp_stationary and 0.025 <= top_opp["persistent_skin"] <= 0.48 and top_opp["score"] >= best_score * 0.68:
             return None
 
     # Compute a clean, tight crop box around the streamer's head/face/shoulders (trimming bottom banners like sub counts).
