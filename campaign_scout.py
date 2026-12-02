@@ -529,3 +529,108 @@ def scout_campaign_content(
         pass
     return results
 
+
+_SCOUT_REF_CACHE = {}
+_SCOUT_REF_TTL = 1800.0
+
+
+def _derive_scout_query(query="", campaign=None, filename=""):
+    raw = str(query or "").strip()
+    if raw:
+        q = _clean_query(raw, from_campaign_title=False)
+        return re.sub(r"\s+[x×]\s+", " ", q, flags=re.I).strip()
+    if isinstance(campaign, dict) and campaign.get("title"):
+        q = _clean_query(campaign.get("title", ""), from_campaign_title=True)
+        q = re.sub(r"\s+[x×]\s+", " ", q, flags=re.I).strip()
+        if q:
+            return q
+    if filename:
+        stem = re.sub(r"\.[a-z0-9]{2,5}$", "", str(filename), flags=re.I)
+        stem = re.sub(r"\b(?:raw|fast|h264|1080p|60fps|clip\d*|v\d+[a-z]?)\b", " ", stem, flags=re.I)
+        stem = re.sub(r"[_\-]+", " ", stem)
+        q = _clean_query(stem, from_campaign_title=False)
+        q = re.sub(r"\s+[x×]\s+", " ", q, flags=re.I).strip()
+        if q:
+            return q
+    return ""
+
+
+def scout_viral_references(query="", campaign=None, filename="", limit=10):
+    """Automatically scout live high-performing Shorts & TikToks as viral references and anti-duplicate guards."""
+    import time
+
+    q = _derive_scout_query(query=query, campaign=campaign, filename=filename)
+    if not q:
+        return {"query": "", "items": [], "prompt_block": ""}
+
+    cache_key = q.casefold()
+    now = time.time()
+    cached = _SCOUT_REF_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _SCOUT_REF_TTL:
+        return cached[1]
+
+    try:
+        raw = scout_campaign_content(
+            q,
+            exclude_streamers=False,
+            limit=max(18, limit + 8),
+            platform="shorts,tiktok",
+            sort="relevant",
+            from_campaign_title=False,
+        )
+    except Exception:
+        raw = []
+
+    q_terms = [t.casefold() for t in re.findall(r"[a-z0-9]{3,}", q)]
+    scored = []
+    seen_titles = set()
+    for it in raw or []:
+        title = " ".join(str(it.get("title") or "").split()).strip()
+        if not title or len(title) < 6:
+            continue
+        key = re.sub(r"\W+", "", title.casefold())
+        if not key or key in seen_titles:
+            continue
+        seen_titles.add(key)
+        blob = (title + " " + str(it.get("channel") or "")).casefold()
+        term_hits = sum(1 for t in q_terms if t in blob)
+        views_txt = str(it.get("views") or "").strip()
+        has_views = 1 if views_txt else 0
+        scored.append((
+            term_hits * 3 + has_views * 2,
+            {
+                "title": title[:110],
+                "platform": str(it.get("source") or it.get("platform") or "shorts"),
+                "views": views_txt,
+                "channel": str(it.get("channel") or "").strip()[:60],
+                "url": str(it.get("url") or "").strip(),
+            },
+        ))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    refs = [item for _, item in scored[:limit]]
+
+    if refs:
+        lines = []
+        for r in refs[:8]:
+            meta = f"{r['platform']} | {r['views']}" if r["views"] else r["platform"]
+            lines.append(f"- [{meta}] {r['title']}")
+        prompt_block = (
+            f"\nLIVE VIRAL SCOUT REFERENCES (top-performing Shorts & TikToks for \"{q}\"):\n"
+            + "\n".join(lines)
+            + "\nSCOUT REFERENCE ENFORCEMENT:\n"
+            "1. Model the pacing, curiosity gap, and 2-second hook punch working in these top clips.\n"
+            "2. NEVER pick a moment/topic that duplicates any reference clip already posted above — choose FRESH, UNIQUE moments.\n"
+            "3. NEVER copy or lightly reword any reference title/caption above — write 100% original hooks & captions.\n"
+        )
+    else:
+        prompt_block = ""
+
+    payload = {"query": q, "items": refs, "prompt_block": prompt_block}
+    _SCOUT_REF_CACHE[cache_key] = (now, payload)
+    if len(_SCOUT_REF_CACHE) > 40:
+        oldest = min(_SCOUT_REF_CACHE, key=lambda k: _SCOUT_REF_CACHE[k][0])
+        _SCOUT_REF_CACHE.pop(oldest, None)
+    return payload
+
+

@@ -94,10 +94,16 @@ def _format_transcript(cues, max_chars=24000):
     return "\n".join(lines)
 
 
-def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
-    """Ask Gemini to pick up to 5 high-retention moments grounded in the transcript."""
+def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, filename="", scout_refs=None):
+    """Ask Gemini to pick up to 5 high-retention moments grounded in the transcript and live Scout references."""
     if not cues:
         raise ValueError("Transcribe or import an SRT first before using Gemini AI suggestions.")
+    if scout_refs is None:
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=campaign, filename=filename)
+        except Exception:
+            scout_refs = {"query": "", "items": [], "prompt_block": ""}
     cfg = get_config(vault)
     minimum = max(min(15, duration), (campaign or {}).get("min_seconds", 12))
     maximum = min(duration, (campaign or {}).get("max_seconds", 60))
@@ -107,8 +113,9 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
         campaign_text = (
             f"\nCampaign brief: {campaign.get('title', '')}\n"
             f"Topics: {', '.join(campaign.get('topics', []))}\n"
-            f"Rules: {'; '.join(campaign.get('rules', [])[:8])}\n"
+            f"Rules: {'; '.join(campaign.get('rules', [])[:10])}\n"
         )
+    scout_block = (scout_refs or {}).get("prompt_block", "")
     excluded_text = ""
     if excluded:
         ranges = ", ".join(f"{r['start']:.1f}s-{r['end']:.1f}s" for r in excluded[:20])
@@ -120,7 +127,7 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
         f"self-contained moments between {minimum:.0f}s and {maximum:.0f}s long.\n"
         "Prioritize: strong opening hook in the first 3 seconds, emotional/funny/surprising payoff, clean sentence boundaries.\n"
         "Never invent timestamps outside the transcript. Do not overlap chosen moments.\n"
-        f"{campaign_text}{excluded_text}\n"
+        f"{campaign_text}{scout_block}{excluded_text}\n"
         "Return strict JSON matching:\n"
         '{"moments": [{"start": 12.4, "end": 41.8, "hook": "Punchy opening line or clip title (max 120 chars)", "reason": "Why this hook + payoff works (max 200 chars)"}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
@@ -130,6 +137,7 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
     if not isinstance(raw_moments, list) or not raw_moments:
         raise ValueError("Gemini did not return any moments. Try Relay's local suggestions.")
 
+    scout_count = len((scout_refs or {}).get("items") or [])
     chosen = []
     for item in raw_moments:
         if not isinstance(item, dict):
@@ -163,6 +171,7 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
             "crop_x": 50,
             "editing_approach": "gemini_ai",
             "ai_generated_suggestion": True,
+            "scout_referenced": scout_count,
         })
         if len(chosen) == 5:
             break
@@ -171,13 +180,20 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None):
     return chosen
 
 
-def suggest_titles_ai(vault, clip, cues):
-    """Ask Gemini for 5 sharp titles + platform-ready captions grounded in the clip."""
+def suggest_titles_ai(vault, clip, cues, scout_refs=None):
+    """Ask Gemini for 5 sharp titles + platform-ready captions grounded in the clip and live Scout references."""
     cfg = get_config(vault)
-    transcript = _format_transcript(cues or [], max_chars=8000)
+    transcript = _format_transcript(cues or [], max_chars=7500)
     meta = clip.get("metadata") or {}
     campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
-    campaign_note = f"Campaign: {campaign.get('title', '')}. Rules: {'; '.join(campaign.get('rules', [])[:6])}" if campaign else ""
+    if scout_refs is None:
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=campaign, filename=clip.get("filename", ""))
+        except Exception:
+            scout_refs = {"query": "", "items": [], "prompt_block": ""}
+    campaign_note = f"Campaign: {campaign.get('title', '')}. Rules: {'; '.join(campaign.get('rules', [])[:10])[:800]}" if campaign else ""
+    scout_block = (scout_refs or {}).get("prompt_block", "")
 
     prompt = (
         "You are a short-form social media strategist for YouTube Shorts, Instagram Reels, and TikTok.\n"
@@ -186,10 +202,11 @@ def suggest_titles_ai(vault, clip, cues):
         "   IMPORTANT: Use natural SENTENCE CASE (only capitalize the first word and proper names/acronyms like KreekCraft or GTA 6 — NEVER capitalize every word).\n"
         "   Every title MUST be either a CURIOSITY HOOK (creates an open loop that makes viewers watch to the end without spoiling the payoff) or the SINGLE BIGGEST HIGHLIGHT of the Short — NEVER a dry summary or a copy-pasted speech fragment.\n"
         "   Example good style: 'Chat really told KreekCraft to leak his number?!', 'Did KreekCraft just get banned live in GTA 6?!', 'This GTA 6 confrontation went from 0 to 100 fast'.\n"
-        "2. A clean YouTube description (1-2 sentences + relevant hashtags).\n"
-        "3. An engaging Instagram Reels caption (hook line + short context + hashtags).\n"
-        "4. A punchy TikTok caption (short hook + hashtags).\n"
+        "2. A clean YouTube description (1-2 sentences with an engagement question + relevant hashtags).\n"
+        "3. An engaging Instagram Reels caption (hook line + engagement question + hashtags).\n"
+        "4. A punchy TikTok caption (short hook + engagement question + hashtags).\n"
         f"{campaign_note}\n"
+        f"{scout_block}\n"
         f"Current title: {meta.get('youtube_title', '')}\n"
         f"Description: {meta.get('description', '')}\n"
         f"Transcript:\n{transcript or '(No transcript — rely on description only)'}\n\n"
@@ -221,4 +238,5 @@ def suggest_titles_ai(vault, clip, cues):
         "youtube_description": str(data.get("youtube_description", "")).strip()[:5000],
         "instagram_title": str(data.get("instagram_title", "")).strip()[:2200],
         "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
+        "scout_referenced": len((scout_refs or {}).get("items") or []),
     }
