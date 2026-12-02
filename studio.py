@@ -38,7 +38,7 @@ _encoder_lock = threading.Lock()
 
 def _render_threads():
     if os.name != "nt" and (os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN")):
-        return "2"
+        return "1"
     return str(min(6, max(2, (os.cpu_count() or 4) // 2)))
 
 
@@ -602,15 +602,19 @@ def render_pair(source, moment, folder, with_captions=True):
         encoder, encoder_extra = detect_video_encoder()
         threads = _render_threads()
         def build_command(codec, extra):
+            cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+            eff_extra = list(extra)
             if codec == "libx264":
-                cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
-                maxrate = "12M" if cloud else quality['video_bitrate']
-                bufsize = "18M" if cloud else quality['video_bitrate']
+                if cloud:
+                    eff_extra = ["-preset", "superfast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1"]
+                maxrate = "10M" if cloud else quality['video_bitrate']
+                bufsize = "14M" if cloud else quality['video_bitrate']
                 rate_args = ["-maxrate", maxrate, "-bufsize", bufsize]
             else:
                 rate_args = ["-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate']]
-            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
-                   "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
+            in_threads = ["-threads", "1"] if cloud else []
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *in_threads, "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
+                   "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
             if source["info"]["audio"]:
                 cmd += ["-af", "alimiter=limit=0.89:level=false"]
             if events or music:
@@ -1487,6 +1491,9 @@ def install_studio(app, store, data, import_export, vault=None):
                 export['campaign']=source['campaign']
                 export['variants']=['fit'] if source['campaign']['layout']=='fit' else ['crop','fit']
             auto_send = bool(body.get('auto_send_to_library'))
+            if os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+                export['moment'].setdefault('render_variant', 'crop')
+                export['variants'] = ['crop']
             if body.get('caption_style') in ALL_STYLES and body.get('explicit_caption_style'):
                 export['moment']['caption_style'] = body['caption_style']
             send_platforms = body.get('platforms') if isinstance(body.get('platforms'), list) else store.settings().get('platforms', ['youtube', 'instagram'])
