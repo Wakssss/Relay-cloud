@@ -629,12 +629,13 @@ def render_pair(source, moment, folder, with_captions=True):
                 n=cmd.index('-t');del cmd[n:n+2]
                 cmd+=['-t',str(moment['end']-moment['start'])]
             return cmd
+        render_timeout = 900 if (os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))) else 600
         try:
-            run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=600)
+            run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
         except ValueError:
             fb_codec, fb_extra = ("h264_mf", []) if os.name == "nt" else ("libx264", ["-preset", "veryfast", "-crf", "21"])
             if encoder != fb_codec or encoder_extra != fb_extra:
-                run(build_command(fb_codec, fb_extra)+[f"{variant}.mp4"], cwd=folder, timeout=600)
+                run(build_command(fb_codec, fb_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
             else:
                 raise
         info = probe(folder / f"{variant}.mp4")
