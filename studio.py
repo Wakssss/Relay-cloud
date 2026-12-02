@@ -578,13 +578,17 @@ def render_pair(source, moment, folder, with_captions=True):
         if moment.get('hook_banner', True) is not False and not no_extra_text:
             try:
                 from title_suggestions import best_title, short_video_hook
-                pseudo_clip = {
-                    'filename': source.get('filename', ''),
-                    'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
-                    'studio_provenance': {'campaign': plan or {}},
-                }
-                rec_title, _, _ = best_title(pseudo_clip, cues)
-                banner_text = moment.get('hook_banner_text') or short_video_hook(rec_title)
+                explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
+                if explicit_hook and len(explicit_hook) >= 4:
+                    banner_text = short_video_hook(explicit_hook)
+                else:
+                    pseudo_clip = {
+                        'filename': source.get('filename', ''),
+                        'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
+                        'studio_provenance': {'campaign': plan or {}},
+                    }
+                    rec_title, _, _ = best_title(pseudo_clip, cues)
+                    banner_text = short_video_hook(rec_title)
                 banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
                 if banner_info:
                     banner_y = max(round(height * 0.25), split_seam_y - banner_info['height'] // 2)
