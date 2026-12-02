@@ -271,6 +271,11 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None)
     minimum = max(min(15, duration), (campaign or {}).get("min_seconds", 12))
     maximum = min(duration, (campaign or {}).get("max_seconds", 58))
     transcript = gemini_ai._format_transcript(cues)
+    if len(transcript) > 15000:
+        lines = transcript.splitlines()
+        step = max(1, (len(lines) * 15000 // max(1, len(transcript))))
+        stride = max(1, len(lines) // max(1, step))
+        transcript = "\n".join(lines[::stride])[:15000]
     baseline = VIRAL_BASELINE_PROMPT if st["viral_baseline"] else ""
     camp = f"\nCampaign: {campaign.get('title', '')}\n" if campaign else ""
 
