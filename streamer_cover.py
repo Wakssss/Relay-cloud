@@ -265,6 +265,8 @@ def crazy_moment_times(src_ctx, clip_duration):
 
 
 def _extract_frame(video_path, at_seconds, out_path):
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    in_threads = ["-threads", "1"] if cloud else []
     p = subprocess.run(
         [
             "ffmpeg",
@@ -272,6 +274,7 @@ def _extract_frame(video_path, at_seconds, out_path):
             "error",
             "-nostdin",
             "-y",
+            *in_threads,
             "-ss",
             f"{max(0.0, float(at_seconds)):.3f}",
             "-i",
@@ -283,7 +286,7 @@ def _extract_frame(video_path, at_seconds, out_path):
             str(out_path),
         ],
         capture_output=True,
-        timeout=45,
+        timeout=60,
     )
     if p.returncode or not Path(out_path).is_file():
         return None
@@ -327,6 +330,19 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     if w <= h:
         return None
 
+    # Measure center gameplay motion first so warm/sunny game scenery in a moving corner cannot outscore a stationary facecam.
+    center_box = (int(w * 0.33), int(h * 0.14), int(w * 0.67), int(h * 0.76))
+    center_crops = [np.asarray(im.crop(center_box)).astype(np.float32) for im in frames]
+    center_masks = [_skin_mask(c) for c in center_crops]
+    center_persistent_skin = float((np.mean([m.astype(np.float32) for m in center_masks], axis=0) >= 0.6).mean())
+    center_pixel_std = float(np.std(np.stack(center_crops, axis=0), axis=0).mean())
+    # 1. Centered talking head / full-screen livestream host (stationary person in middle of frame, not corner webcam over gameplay).
+    if center_persistent_skin >= 0.045 and center_pixel_std < 38.0:
+        return None
+    # 2. Static non-gameplay studio / full-screen livestream room across distant scenes in a long video.
+    if total_dur >= 60.0 and len(frames) >= 3 and center_pixel_std < 22.0:
+        return None
+
     cw, ch = int(w * 0.25), int(h * 0.48)
     corners = {
         "top-left": (0, 0, cw, ch),
@@ -355,15 +371,26 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
         # Pixel-wise skin consistency across distant scenes: a real facecam has skin in the same pixels in >= 60% of scenes.
         skin_freq = np.mean([m.astype(np.float32) for m in masks], axis=0)
         persistent_skin = float((skin_freq >= 0.6).mean())
-        # Temporal color stability (streamer headphones/clothes/mic stay visually consistent across distant game scenes).
-        pixel_std = float(np.std(np.stack(crops, axis=0), axis=0).mean())
-        stability_bonus = max(0.0, (55.0 - pixel_std) / 55.0) * 0.12
-        score = min_r * 1.2 + avg_r * 0.8 + persistent_skin * 3.5 + stability_bonus
+        # Temporal color stability (streamer room/chair/border/mic stay visually consistent across distant game scenes).
+        per_pixel_std = np.std(np.stack(crops, axis=0), axis=0).mean(axis=2)
+        pixel_std = float(per_pixel_std.mean())
+        static_frac = float((per_pixel_std < 22.0).mean())
+        # Cap skin ratios to realistic facecam coverage so sunny beige roads/walls (60-99% skin-colored) do not beat real faces.
+        eff_ratios = [min(r, 0.35) if r <= 0.55 else max(0.0, 0.35 - (r - 0.55)) for r in ratios]
+        min_eff = min(eff_ratios)
+        avg_eff = sum(eff_ratios) / len(eff_ratios)
+        eff_persistent = min(persistent_skin, 0.35)
+        rel_stability = max(0.0, (center_pixel_std - pixel_std) / max(12.0, center_pixel_std))
+        stability_bonus = max(0.0, (55.0 - pixel_std) / 55.0) * 0.18
+        score = min_eff * 1.2 + avg_eff * 0.8 + eff_persistent * 2.4 + rel_stability * 1.2 + static_frac * 0.8 + stability_bonus
         corner_stats[name] = {
             "score": score,
             "persistent_skin": persistent_skin,
             "pixel_std": pixel_std,
         }
+        # In long gameplay videos, a genuine corner facecam must be noticeably more stationary than the changing gameplay center.
+        if total_dur >= 60.0 and len(frames) >= 3 and pixel_std > 1.0 and center_pixel_std < pixel_std * 1.10:
+            continue
         if min_r >= 0.015 and persistent_skin >= 0.018 and score > best_score:
             best_score = score
             best_corner = name
@@ -372,23 +399,6 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     if not best_corner or best_score < 0.09:
         return None
 
-    # Visual anti-false-positive guards: reject centered talking heads, 2-person podcasts, and static non-game rooms.
-    center_box = (int(w * 0.33), int(h * 0.14), int(w * 0.67), int(h * 0.76))
-    center_crops = [np.asarray(im.crop(center_box)).astype(np.float32) for im in frames]
-    center_masks = [_skin_mask(c) for c in center_crops]
-    center_persistent_skin = float((np.mean([m.astype(np.float32) for m in center_masks], axis=0) >= 0.6).mean())
-    center_pixel_std = float(np.std(np.stack(center_crops, axis=0), axis=0).mean())
-    # 1. Centered talking head / full-screen livestream host (stationary person in middle of frame, not corner webcam over gameplay).
-    if center_persistent_skin >= 0.045 and center_pixel_std < 38.0:
-        return None
-    # 2. Static non-gameplay studio / full-screen livestream room across distant scenes in a long video.
-    best_pixel_std = corner_stats[best_corner]["pixel_std"]
-    if total_dur >= 60.0 and len(frames) >= 3:
-        if center_pixel_std < 22.0:
-            return None
-        # Real gameplay in the center changes significantly more across scenes than a stationary corner facecam.
-        if best_pixel_std > 1.0 and center_pixel_std < best_pixel_std * 1.10:
-            return None
     # 3. Two-person podcast/interview with stationary people on BOTH left and right sides.
     best_side = "left" if "left" in best_corner else "right"
     opp_side = "right" if best_side == "left" else "left"
@@ -423,6 +433,33 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     y1 = max(0, min(h - crop_h, int(cy - crop_h * 0.54)))
     x2 = min(w, x1 + crop_w)
     y2 = min(h, y1 + crop_h)
+
+    # Snap to the exact stationary webcam rectangle across distant scenes (clips off decorative colored borders & gameplay bleed).
+    if total_dur >= 60.0 and len(frames) >= 3 and center_pixel_std >= 24.0:
+        sw, sh = int(w * 0.34), int(h * 0.56)
+        sx1 = 0 if "left" in best_corner else w - sw
+        sy1 = 0 if "top" in best_corner else h - sh
+        s_crops = [np.asarray(im.crop((sx1, sy1, sx1 + sw, sy1 + sh))).astype(np.float32) for im in frames]
+        s_pstd = np.std(np.stack(s_crops, axis=0), axis=0).mean(axis=2)
+        static = s_pstd < min(28.0, center_pixel_std * 0.72)
+        band_w = min(sw, int(w * 0.18))
+        band_h = min(sh, int(h * 0.28))
+        row_slice = static[:, :band_w] if "left" in best_corner else static[:, sw - band_w :]
+        col_slice = static[:band_h, :] if "top" in best_corner else static[sh - band_h :, :]
+        s_ys = np.where(row_slice.mean(axis=1) >= 0.45)[0]
+        s_xs = np.where(col_slice.mean(axis=0) >= 0.45)[0]
+        if len(s_xs) > 0 and len(s_ys) > 0:
+            rx1, rx2 = sx1 + int(s_xs[0]), sx1 + int(s_xs[-1])
+            ry1, ry2 = sy1 + int(s_ys[0]), sy1 + int(s_ys[-1])
+            span_x, span_y = rx2 - rx1, ry2 - ry1
+            if int(w * 0.13) <= span_x <= int(w * 0.32) and int(h * 0.20) <= span_y <= int(h * 0.50):
+                if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
+                    inset_x = max(8, int(span_x * 0.038))
+                    inset_y = max(8, int(span_y * 0.042))
+                    x1 = max(0, rx1 + inset_x)
+                    x2 = min(w, rx2 - inset_x)
+                    y1 = max(0, ry1 + inset_y)
+                    y2 = min(h, ry2 - inset_y)
 
     # Trim high-saturation red/neon horizontal banner bars along the bottom 15% of the facecam box (e.g., viewer/sub counters).
     sample_cam = np.asarray(frames[0].crop((x1, y1, x2, y2)))
