@@ -255,14 +255,21 @@ def transcribe_via_groq(vault, video_path, output_folder):
     return True
 
 
-def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None):
-    """Pick viral moments using active BYOK provider (Groq GPT-OSS 120B or Gemini)."""
+def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None, filename="", scout_refs=None):
+    """Pick viral moments using active BYOK provider (Groq GPT-OSS 120B or Gemini) backed by live Scout references."""
+    if scout_refs is None:
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=campaign, filename=filename)
+        except Exception:
+            scout_refs = {"query": "", "items": [], "prompt_block": ""}
+
     st = get_ai_settings(vault)
     if st["provider"] == "gemini" and st["gemini_configured"]:
-        return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded)
+        return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs)
     if not st["groq_configured"]:
         if st["gemini_configured"]:
-            return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded)
+            return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs)
         raise ValueError("Configure a Groq or Gemini API key in Settings first.")
 
     if not cues:
@@ -271,13 +278,19 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None)
     minimum = max(min(15, duration), (campaign or {}).get("min_seconds", 12))
     maximum = min(duration, (campaign or {}).get("max_seconds", 58))
     transcript = gemini_ai._format_transcript(cues)
-    if len(transcript) > 15000:
+    if len(transcript) > 13500:
         lines = transcript.splitlines()
-        step = max(1, (len(lines) * 15000 // max(1, len(transcript))))
+        step = max(1, (len(lines) * 13500 // max(1, len(transcript))))
         stride = max(1, len(lines) // max(1, step))
-        transcript = "\n".join(lines[::stride])[:15000]
+        transcript = "\n".join(lines[::stride])[:13500]
     baseline = VIRAL_BASELINE_PROMPT if st["viral_baseline"] else ""
-    camp = f"\nCampaign: {campaign.get('title', '')}\n" if campaign else ""
+    camp = ""
+    if campaign:
+        rules_lines = "; ".join(str(r) for r in (campaign.get("rules") or [])[:12])
+        camp = f"\nCampaign: {campaign.get('title', '')}\n"
+        if rules_lines:
+            camp += f"Campaign rules to obey strictly: {rules_lines[:900]}\n"
+    scout_block = (scout_refs or {}).get("prompt_block", "")
 
     excluded_text = ""
     if excluded:
@@ -288,13 +301,14 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None)
     prompt = (
         f"{baseline}"
         f"Analyze this timestamped transcript (total {duration:.1f}s) and choose up to 5 distinct high-retention Shorts moments "
-        f"({minimum:.0f}s to {maximum:.0f}s each).{camp}{excluded_text}\n"
-        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "hook": "Punchy hook title", "reason": "Why it hooks in 1 sentence", "score": 92}]}\n\n'
+        f"({minimum:.0f}s to {maximum:.0f}s each).{camp}{scout_block}{excluded_text}\n"
+        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "hook": "Punchy hook title (ALL CAPS 3-7 words for seam banner)", "reason": "Why it hooks + differs from scouted clips in 1 sentence", "score": 92}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     cfg = get_groq_config(vault)
     result = _call_groq_json(cfg["api_key"], cfg["model"], prompt, timeout=50)
     raw = result.get("moments") or []
+    scout_count = len((scout_refs or {}).get("items") or [])
     cleaned = []
     for m in raw:
         if not isinstance(m, dict):
@@ -330,6 +344,7 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None)
                 "crop_x": 50,
                 "editing_approach": "groq_ai",
                 "ai_generated_suggestion": True,
+                "scout_referenced": scout_count,
             })
             if len(cleaned) == 5:
                 break
@@ -340,21 +355,29 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None)
     return cleaned
 
 
-def suggest_titles_unified(vault, clip, cues):
-    """Generate 5 sharp titles + platform captions using active BYOK provider (Groq or Gemini)."""
+def suggest_titles_unified(vault, clip, cues, scout_refs=None):
+    """Generate 5 sharp titles + platform captions using active BYOK provider (Groq or Gemini) backed by live Scout references."""
+    campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
+    if scout_refs is None:
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=campaign, filename=clip.get("filename", ""))
+        except Exception:
+            scout_refs = {"query": "", "items": [], "prompt_block": ""}
+
     st = get_ai_settings(vault)
     if st["provider"] == "gemini" and st["gemini_configured"]:
-        return gemini_ai.suggest_titles_ai(vault, clip, cues)
+        return gemini_ai.suggest_titles_ai(vault, clip, cues, scout_refs=scout_refs)
     if not st["groq_configured"]:
         if st["gemini_configured"]:
-            return gemini_ai.suggest_titles_ai(vault, clip, cues)
+            return gemini_ai.suggest_titles_ai(vault, clip, cues, scout_refs=scout_refs)
         raise ValueError("Configure a Groq or Gemini API key in AI Settings first.")
 
     cfg = get_groq_config(vault)
-    transcript = gemini_ai._format_transcript(cues or [], max_chars=8000)
+    transcript = gemini_ai._format_transcript(cues or [], max_chars=7000)
     meta = clip.get("metadata") or {}
-    campaign = (clip.get("studio_provenance") or {}).get("campaign") or {}
-    campaign_note = f"Campaign: {campaign.get('title', '')}. Rules: {'; '.join(campaign.get('rules', [])[:6])}" if campaign else ""
+    campaign_note = f"Campaign: {campaign.get('title', '')}. Rules: {'; '.join(campaign.get('rules', [])[:10])[:800]}" if campaign else ""
+    scout_block = (scout_refs or {}).get("prompt_block", "")
     baseline = VIRAL_BASELINE_PROMPT if st["viral_baseline"] else ""
 
     prompt = (
@@ -362,10 +385,11 @@ def suggest_titles_unified(vault, clip, cues):
         "You are a short-form social media strategist for YouTube Shorts, Instagram Reels, and TikTok.\n"
         "Based ONLY on the clip transcript and description below (never invent events that didn't happen), generate:\n"
         "1. Five distinct, scroll-stopping YouTube Shorts title options (25-65 chars each, no hashtags inside titles, natural sentence case, no raw profanity).\n"
-        "2. A clean YouTube description (1-2 sentences + relevant lowercase hashtags).\n"
-        "3. An engaging Instagram Reels caption (hook line + short context + lowercase hashtags).\n"
-        "4. A punchy TikTok caption (short hook + lowercase hashtags).\n"
+        "2. A clean YouTube description (1-2 sentences with a comment-driving engagement question + relevant lowercase hashtags).\n"
+        "3. An engaging Instagram Reels caption (hook line + engagement question + lowercase hashtags).\n"
+        "4. A punchy TikTok caption (short hook + engagement question + lowercase hashtags).\n"
         f"{campaign_note}\n"
+        f"{scout_block}\n"
         f"Current title: {meta.get('youtube_title', '')}\n"
         f"Description: {meta.get('description', '')}\n"
         f"Transcript:\n{transcript or '(No transcript — rely on description only)'}\n\n"
@@ -397,4 +421,5 @@ def suggest_titles_unified(vault, clip, cues):
         "youtube_description": str(data.get("youtube_description", "")).strip()[:5000],
         "instagram_title": str(data.get("instagram_title", "")).strip()[:2200],
         "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
+        "scout_referenced": len((scout_refs or {}).get("items") or []),
     }

@@ -1382,10 +1382,21 @@ def install_studio(app, store, data, import_export, vault=None):
             cues = list(source['cues'])
             duration = source['info']['duration']
             campaign = source.get('campaign')
+            filename = source.get('filename', '')
             excluded = reviewed + source.get('removed_rejected_moments', [])
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=campaign, filename=filename)
+        except Exception:
+            scout_refs = {'query': '', 'items': [], 'prompt_block': ''}
         from groq_ai import suggest_moments_unified, get_ai_settings
-        fresh = suggest_moments_unified(vault, cues, duration, campaign=campaign, excluded=excluded)
+        fresh = suggest_moments_unified(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs)
         ai_label = get_ai_settings(vault).get("active_label", "AI")
+        ref_summary = {
+            'query': scout_refs.get('query', ''),
+            'count': len(scout_refs.get('items') or []),
+            'items': (scout_refs.get('items') or [])[:8],
+        }
         with lock:
             source = get(id); require_idle(source)
             bank = sound_catalog()
@@ -1395,8 +1406,10 @@ def install_studio(app, store, data, import_export, vault=None):
             reviewed = [m for m in source['moments'] if m.get('feedback') in ('keep', 'reject') or m['id'] in automatic_ids]
             source.setdefault('moment_history', []).append(source['moments'])
             source['moments'] = reviewed + fresh
+            source['scout_references'] = ref_summary
             save(source)
-        return jsonify(ok=True, added=len(fresh), message=f'{len(fresh)} new {ai_label} suggestions added.')
+        ref_note = f" (scouted {ref_summary['count']} viral references & avoided duplicates)" if ref_summary['count'] else ''
+        return jsonify(ok=True, added=len(fresh), scout_references=ref_summary, message=f'{len(fresh)} new {ai_label} picks{ref_note}.')
 
     @app.get("/api/studio/<id>/transcript")
     def read_transcript(id):
