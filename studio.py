@@ -412,280 +412,308 @@ def srt_text(cues):
 def render_pair(source, moment, folder, with_captions=True):
     folder.mkdir(parents=True, exist_ok=True)
     silence_note = None
-    if moment.get('trim_silence') and source.get('cues'):
-        from silence_trim import detect_speech_segments, remap_cues, trim_video_to_segments
-        orig_len = moment['end'] - moment['start']
-        segments = detect_speech_segments(source['cues'], moment['start'], moment['end'])
-        kept_len = sum(e - s for s, e in segments)
-        if orig_len - kept_len >= 0.8 and kept_len >= 3.0:
-            trimmed_path = folder / 'trimmed-source.mp4'
-            new_len = trim_video_to_segments(source['video'], moment['start'], segments, trimmed_path, has_audio=source['info']['audio'])
-            remapped = remap_cues(source['cues'], segments, moment['start'])
-            source = dict(source, video=str(trimmed_path), cues=remapped)
-            # Sound-effect, zoom and song timings were set against the untrimmed cut, so they would drift.
-            dropped = [k for k in ('sfx', 'zoom_cuts', 'music') if moment.get(k)]
-            moment = dict(moment, start=0.0, end=round(new_len, 3), sfx=[], zoom_cuts=[], music=None)
-            silence_note = f"Silence trim removed {orig_len - kept_len:.1f}s of dead air across {len(segments)} speech segment(s)."
-            if dropped:
-                silence_note += " Timed " + ", ".join(dropped) + " were skipped because trimming changes the timeline."
-    quality=export_quality(inspect_source(source['video']))
-    from render_enhancements import settings as enhancement_settings,filters as enhancement_filters
-    req_fps = 30 if int(moment.get('fps') or 60) < 60 else 60
-    finishing=enhancement_settings({**(moment.get('finishing') or {}), 'fps': req_fps},source.get('campaign'))
-    quality.update(frame_rate=str(req_fps),finishing=finishing)
-    width,height=quality['width'],quality['height']
-    canvas_scale=width/1080
-    (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
-    cues = caption_cues(source.get("cues", []), moment["start"], moment["end"]) if with_captions else []
-    (folder / "captions.srt").write_text(srt_text(cues), encoding="utf-8")
-    style=moment.get('caption_style','standard')
-    caption_source=source.get('cues',[])
-    if with_captions and style in DYNAMIC_STYLES and source.get('transcript_origin','').startswith('Local') and not any(c.get('words') for c in caption_source):
-        saved=sorted(Path(source['video']).parent.glob('transcript-*/transcript.json'),key=lambda p:p.stat().st_mtime,reverse=True)
-        if saved:
-            try:
-                recovered=normalized_cues(json.loads(saved[0].read_text(encoding='utf-8-sig')),source['info']['duration'],keep_word_times=True)
-                text=lambda items:''.join(''.join(c['text'].split()) for c in items)
-                if text(recovered)==text(caption_source):caption_source=recovered
-            except (OSError,ValueError,KeyError,TypeError):pass
-    visual_cues=reveal_cues(caption_source,moment['start'],moment['end']) if with_captions and style in DYNAMIC_STYLES else cues
-    if style=='cinema':
-        import textwrap
-        visual_cues=[dict(c,text=textwrap.fill(c['text'],width=38,break_long_words=False)) for c in visual_cues]
-    # Check if landscape streamer-playing-game facecam split-screen is active so captions & overlays position cleanly.
-    plan=source.get('campaign')
-    src_w=int(source.get('info',{}).get('width',0) or 0)
-    src_h=int(source.get('info',{}).get('height',0) or 0)
-    facecam=None
-    use_split_screen=False
-    fc_override=str(moment.get('facecam_corner') or 'auto').strip().lower()
-    if src_w>src_h and src_w>=640 and fc_override!='off' and moment.get('streamer_split',True) is not False and (not plan or plan.get('layout')!='fit') and not moment.get('auto_reframe'):
+    orig_source = source
+    trimmed_path = None
+    original_audio = None
+    # Detect facecam on the ORIGINAL source before silence-trim replaces video/duration.
+    plan = source.get('campaign')
+    src_w = int(source.get('info', {}).get('width', 0) or 0)
+    src_h = int(source.get('info', {}).get('height', 0) or 0)
+    facecam = None
+    use_split_screen = False
+    fc_override = str(moment.get('facecam_corner') or 'auto').strip().lower()
+    if src_w > src_h and src_w >= 640 and fc_override != 'off' and moment.get('streamer_split', True) is not False and (not plan or plan.get('layout') != 'fit') and not moment.get('auto_reframe'):
         try:
             from streamer_cover import detect_facecam, is_gaming_source, clip_has_corner_facecam, manual_facecam_box
-            if fc_override in ('top-left','top-right','bottom-left','bottom-right'):
-                cached_fc=source.get('facecam')
-                if cached_fc and cached_fc.get('corner')==fc_override:
-                    facecam=cached_fc
+            if fc_override in ('top-left', 'top-right', 'bottom-left', 'bottom-right'):
+                cached_fc = source.get('facecam')
+                if cached_fc and cached_fc.get('corner') == fc_override:
+                    facecam = cached_fc
                 else:
-                    auto_fc=detect_facecam(source['video'],moment['start'],moment['end'],folder,source_duration=source.get('info',{}).get('duration'))
-                    if auto_fc and auto_fc.get('corner')==fc_override:
-                        facecam=auto_fc
-                        source['facecam']=auto_fc
+                    auto_fc = detect_facecam(source['video'], moment['start'], moment['end'], folder, source_duration=source.get('info', {}).get('duration'))
+                    if auto_fc and auto_fc.get('corner') == fc_override:
+                        facecam = auto_fc
+                        orig_source['facecam'] = auto_fc
                     else:
-                        facecam=manual_facecam_box(src_w,src_h,fc_override)
-            elif is_gaming_source(source, moment=moment, cues=cues or source.get('cues')):
-                facecam=source.get('facecam')
+                        facecam = manual_facecam_box(src_w, src_h, fc_override)
+            elif is_gaming_source(source, moment=moment, cues=source.get('cues')):
+                facecam = source.get('facecam')
                 if not facecam:
-                    facecam=detect_facecam(source['video'],moment['start'],moment['end'],folder,source_duration=source.get('info',{}).get('duration'))
+                    facecam = detect_facecam(source['video'], moment['start'], moment['end'], folder, source_duration=source.get('info', {}).get('duration'))
                     if facecam:
-                        source['facecam']=facecam
-                if facecam and not clip_has_corner_facecam(source['video'],moment['start'],moment['end'],facecam,folder):
-                    facecam=None
+                        orig_source['facecam'] = facecam
+                if facecam and not clip_has_corner_facecam(source['video'], moment['start'], moment['end'], facecam, folder):
+                    facecam = None
         except Exception:
-            facecam=None
-        use_split_screen=bool(facecam)
+            facecam = None
+        use_split_screen = bool(facecam)
 
-    caption_filter = []
-    if cues:
-        font_candidates = [
-            Path("C:/Windows/Fonts/seguibl.ttf"),
-            Path("C:/Windows/Fonts/ariblk.ttf"),
-            Path("C:/Windows/Fonts/arialbd.ttf"),
-            Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
-            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-            Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
-        ]
-        font = next((p for p in font_candidates if p.exists()), None)
-        if not font:
-            raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
-        shutil.copyfile(font, folder / "caption-font.ttf")
-        for i, cue in enumerate(visual_cues):
-            (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
-            size=moment.get('caption_size',48)*canvas_scale;color=moment.get('caption_color','white');y=height*moment.get('caption_y',72 if use_split_screen else 58.33)/100
-            appearance=f'fontsize={size}:fontcolor={color}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}'
-            dyn_y=f'{height*(0.72 if use_split_screen else 0.60)}-(text_h/2)'
-            if style in DYNAMIC_STYLES:
-                size=min(62,900/max(1,len(cue['text']))/0.64)*canvas_scale
-                border_w=max(2,round(5*canvas_scale))
-                sh_x=max(1,round(3*canvas_scale));sh_y=max(2,round(4*canvas_scale))
-                appearance=f'fontsize={size}:fontcolor=white:borderw={border_w}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={sh_x}:shadowy={sh_y}:box=0:x=(w-text_w)/2:y={dyn_y}'
-            preset=preset_appearance(style,cue['text'],width,height)
-            if preset:appearance=preset['filter'];size=preset['size']
-            caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-{i}.txt:expansion=none:{appearance}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
-            if style in ('highlight_reveal','mint_focus'):
-                from PIL import ImageFont
-                active=cue.get('active_text',cue['text'])
-                (folder/f'caption-active-{i}.txt').write_text(active,encoding='utf-8')
-                face=ImageFont.truetype(str(font),round(size))
-                x=width/2-float(face.getlength(cue['text']))/2+float(face.getlength(cue.get('prefix','')))
-                active_y=preset['y'] if preset else dyn_y
-                active_color=preset['active_color'] if preset else '0xFFE600'
-                active_bw=max(2,round(5*canvas_scale)) if not preset else max(1,round(3*canvas_scale))
-                caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-active-{i}.txt:expansion=none:fontsize={size}:fontcolor={active_color}:borderw={active_bw}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={max(1,round(3*canvas_scale))}:shadowy={max(2,round(4*canvas_scale))}:box=0:x={x}:y={active_y}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
-    tail = ","+enhancement_filters(finishing)+(","+",".join(caption_filter) if caption_filter else "")
-    music=moment.get('music')
-    if music:
-        if not track_path(source,music).is_file():raise ValueError('Saved soundtrack file is missing. Upload the song again.')
-        (folder/'soundtrack.json').write_text(json.dumps(music,indent=2),encoding='utf-8')
-        (folder/'SOUNDTRACK-CREDITS.md').write_text('Uploaded soundtrack: '+music.get('filename','Song')+'\nSource: owner-supplied local upload. Licence: not verified. The owner is responsible for clearing this music for the intended use.\n',encoding='utf-8')
-    bank=sound_catalog();events=validate_events(moment.get('sfx',[]),moment['end']-moment['start'],bank,source.get('campaign'))
-    if events:
-        (folder/'SOUND-CREDITS.json').write_text(json.dumps([{'event':e,'title':bank[e['sound_id']]['title'],'source_url':bank[e['sound_id']]['source_url'],'license':bank[e['sound_id']]['license']} for e in events],indent=2),encoding='utf-8')
-    warnings = []
-    if silence_note:
-        warnings.append(silence_note)
-    crop_x = float(moment.get('crop_x', 50))
-    crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
-    if moment.get('auto_reframe') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
-        from auto_reframe import analyze_crop, dynamic_crop_filter
-        reframe = analyze_crop(source['video'], moment['start'], moment['end'])
-        keyframes = reframe.get('keyframes') or []
-        crop = dynamic_crop_filter(width, height, keyframes, crop_x)
-        (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
-        warnings.append(f"Auto-reframe tracking applied to crop version ({len(keyframes)} keyframe(s), median X={reframe['crop_x']}%). Review subject framing.")
-    fitted = "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25:steps=2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
-    fitted=fitted.replace("1080:1920",f"{width}:{height}")
-    if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
-    if finishing.get("optical_flow"):warnings.append("Optical flow generates intermediate frames; review faces, fast motion and cuts for warping. CPU rendering can be slow.")
-    if finishing.get("smart_hdr"):warnings.append("Adaptive HDR-style enhancement is SDR colour/contrast processing, not true HDR. Review highlights and skin tones.")
-    if finishing.get("campaign_skipped"):warnings.append("Optical flow/HDR-style processing skipped because campaign rules restrict visual alterations.")
-    if moment.get('music_note'):warnings.append(moment['music_note'])
-    if music:warnings.append('Song mixed under original audio. Zoom changes use detected beat positions; review timing and song clearance before posting.')
-    if style in DYNAMIC_STYLES and any(c.get('estimated') for c in visual_cues):warnings.append('Word-reveal rhythm is estimated from phrase timings. Review synchronisation; word-timed transcription gives more precise reveals.')
-    plan=source.get('campaign')
-    if plan:
-        (folder/'campaign-brief.json').write_text(json.dumps(plan,indent=2),encoding='utf-8')
-        warnings.append('Campaign rules attached. Topic matches are lexical; manually check footage, logos, disclosures and all other instructions.')
-    if with_captions and any(c["start"] < boundary < c["end"] for c in source.get("cues",[]) for boundary in (moment["start"],moment["end"])):
-        warnings.append("A cut crosses a subtitle cue. Check opening/closing caption wording against the audio.")
-    original_audio = None
-    if source["info"]["audio"]:
-        original_audio = folder / "original-cut.wav"
-        run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(moment["start"]),"-i",source["video"],"-t",str(moment["end"]-moment["start"]),"-vn","-c:a","pcm_s16le",str(original_audio)],timeout=90)
-    zooms=moment.get('zoom_cuts',[]) if zoom_allowed(plan) else []
-    if zooms:
-        (folder/'zoom-cuts.json').write_text(json.dumps(zooms,indent=2),encoding='utf-8')
-        warnings.append('Crop version uses 10% punch-ins. Check faces, text and logos near the frame edge. Full-frame version stays unzoomed.')
-    if moment.get('zoom_note'):warnings.append(moment['zoom_note'])
-    if moment.get('zoom_blocked'):warnings.append('Zoom cuts automatically skipped. '+moment.get('zoom_block_reason','Campaign framing directions prohibit them.'))
-    overlay_filter = ""
-    if plan and plan.get('id'):
-        assets_dir = Path(folder).parents[2] / 'campaign-assets' / plan['id']
-        overlays = sorted(assets_dir.glob('*.png')) if assets_dir.is_dir() else []
-        if overlays:
-            shutil.copyfile(overlays[0], folder / 'campaign-overlay.png')
-            ov_w = round(width * (0.34 if use_split_screen else 0.38))
-            ov_y = 'H*0.032' if use_split_screen else 'H*0.08'
-            overlay_filter = f"[pre_ov];movie=campaign-overlay.png,scale={ov_w}:-1[ov];[pre_ov][ov]overlay=(W-w)/2:{ov_y}"
-            warnings.append(f"Campaign overlay applied ({overlays[0].name}) throughout entire clip.")
+    try:
+        if moment.get('trim_silence') and source.get('cues'):
+            from silence_trim import detect_speech_segments, remap_cues, trim_video_to_segments
+            orig_len = moment['end'] - moment['start']
+            segments = detect_speech_segments(source['cues'], moment['start'], moment['end'])
+            kept_len = sum(e - s for s, e in segments)
+            if orig_len - kept_len >= 0.8 and kept_len >= 3.0:
+                trimmed_path = folder / 'trimmed-source.mp4'
+                new_len = trim_video_to_segments(source['video'], moment['start'], segments, trimmed_path, has_audio=source['info']['audio'])
+                remapped = remap_cues(source['cues'], segments, moment['start'])
+                new_info = dict(source.get('info') or {}, duration=round(new_len, 3))
+                source = dict(source, video=str(trimmed_path), cues=remapped, info=new_info)
+                # Sound-effect, zoom and song timings were set against the untrimmed cut, so they would drift.
+                dropped = [k for k in ('sfx', 'zoom_cuts', 'music') if moment.get(k)]
+                moment = dict(moment, start=0.0, end=round(new_len, 3), sfx=[], zoom_cuts=[], music=None)
+                silence_note = f"Silence trim removed {orig_len - kept_len:.1f}s of dead air across {len(segments)} speech segment(s)."
+                if dropped:
+                    silence_note += " Timed " + ", ".join(dropped) + " were skipped because trimming changes the timeline."
+        quality=export_quality(inspect_source(source['video']))
+        from render_enhancements import settings as enhancement_settings,filters as enhancement_filters
+        req_fps = 30 if int(moment.get('fps') or 60) < 60 else 60
+        finishing=enhancement_settings({**(moment.get('finishing') or {}), 'fps': req_fps},source.get('campaign'))
+        quality.update(frame_rate=str(req_fps),finishing=finishing)
+        width,height=quality['width'],quality['height']
+        canvas_scale=width/1080
+        (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
+        cues = caption_cues(source.get("cues", []), moment["start"], moment["end"]) if with_captions else []
+        (folder / "captions.srt").write_text(srt_text(cues), encoding="utf-8")
+        style=moment.get('caption_style','standard')
+        caption_source=source.get('cues',[])
+        if with_captions and style in DYNAMIC_STYLES and source.get('transcript_origin','').startswith('Local') and not any(c.get('words') for c in caption_source):
+            search_dirs = [folder.parent, Path(source['video']).parent]
+            saved = []
+            for sd in search_dirs:
+                if sd.is_dir():
+                    saved.extend(sd.glob('transcript-*/transcript.json'))
+            saved = sorted(set(saved), key=lambda p: p.stat().st_mtime, reverse=True)
+            if saved:
+                try:
+                    recovered=normalized_cues(json.loads(saved[0].read_text(encoding='utf-8-sig')),source['info']['duration'],keep_word_times=True)
+                    text=lambda items:''.join(''.join(c['text'].split()) for c in items)
+                    if text(recovered)==text(caption_source):caption_source=recovered
+                except (OSError,ValueError,KeyError,TypeError):pass
+        visual_cues=reveal_cues(caption_source,moment['start'],moment['end']) if with_captions and style in DYNAMIC_STYLES else cues
+        if style=='cinema':
+            import textwrap
+            visual_cues=[dict(c,text=textwrap.fill(c['text'],width=38,break_long_words=False)) for c in visual_cues]
 
-    hook_banner_filter = ""
-    crop_base = crop_graph(crop, zooms, width, height)
-    if use_split_screen and facecam:
-        from streamer_cover import split_screen_filter, render_hook_banner_png
-        crop_base, split_seam_y = split_screen_filter(src_w, src_h, facecam, width=width, height=height)
-        warnings.append(f"Streamer split-screen framing applied ({facecam.get('corner', 'facecam')} on top + gameplay below).")
-        rules_blob = '\n'.join((plan or {}).get('rules', []))
-        no_extra_text = bool(re.search(r"\b(?:no|without|do not add) (?:text|overlays|graphics|filters)\b", rules_blob, re.I))
-        if moment.get('hook_banner', True) is not False and not no_extra_text:
-            try:
-                from title_suggestions import best_title, short_video_hook
-                explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
-                if explicit_hook and len(explicit_hook) >= 4:
-                    banner_text = short_video_hook(explicit_hook)
-                else:
-                    pseudo_clip = {
-                        'filename': source.get('filename', ''),
-                        'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
-                        'studio_provenance': {'campaign': plan or {}},
-                    }
-                    rec_title, _, _ = best_title(pseudo_clip, cues)
-                    banner_text = short_video_hook(rec_title)
-                banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
-                if banner_info:
-                    banner_y = max(round(height * 0.25), split_seam_y - banner_info['height'] // 2)
-                    hook_banner_filter = f"[pre_hb];movie=hook-banner.png[hb];[pre_hb][hb]overlay=0:{banner_y}"
-            except Exception:
-                hook_banner_filter = ""
-
-    variants=(("crop", crop_base+tail+hook_banner_filter+overlay_filter+"[out]"), ("fit", fitted+tail+overlay_filter+"[out]"))
-    if plan and plan.get('layout')=='fit':variants=variants[1:]
-    if moment.get('render_variant'):variants=tuple((name,graph) for name,graph in variants if name==moment['render_variant'])
-    for variant, graph in variants:
-        if events or music:graph+=';'+audio_graph(events,moment['end']-moment['start'],source['info']['audio'],music)
-        graph_file = folder / f"{variant}-filter.txt"
-        graph_file.write_text(graph, encoding="utf-8")
-        encoder, encoder_extra = detect_video_encoder()
-        threads = _render_threads()
-        def build_command(codec, extra):
-            cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
-            eff_extra = list(extra)
-            if codec == "libx264":
-                if cloud:
-                    eff_extra = ["-preset", "superfast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1"]
-                maxrate = "10M" if cloud else quality['video_bitrate']
-                bufsize = "14M" if cloud else quality['video_bitrate']
-                rate_args = ["-maxrate", maxrate, "-bufsize", bufsize]
-            else:
-                rate_args = ["-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate']]
-            in_threads = ["-threads", "1"] if cloud else []
-            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *in_threads, "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
-                   "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", quality['frame_rate'], "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
-            if source["info"]["audio"]:
-                cmd += ["-af", "alimiter=limit=0.89:level=false"]
-            if events or music:
-                # Insert additional inputs before filter options; exact file paths come only from the catalog.
-                insert=cmd.index('-filter_complex_script');inputs=[]
-                for e in events:inputs+=['-i',bank[e['sound_id']]['path']]
-                if music:inputs+=['-i',str(track_path(source,music))]
-                cmd[insert:insert]=inputs
-                mapping=cmd.index('0:a:0?');cmd[mapping]='[audioout]'
-                if '-af' in cmd:
-                    n=cmd.index('-af');del cmd[n:n+2]
-                n=cmd.index('-t');del cmd[n:n+2]
-                cmd+=['-t',str(moment['end']-moment['start'])]
-            return cmd
-        render_timeout = 900 if (os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))) else 600
-        try:
-            from streamer_cover import release_memory
-            release_memory()
-        except Exception:
-            pass
-        try:
-            run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
-        except ValueError:
-            fb_codec, fb_extra = ("h264_mf", []) if os.name == "nt" else ("libx264", ["-preset", "veryfast", "-crf", "21"])
-            if encoder != fb_codec or encoder_extra != fb_extra:
-                run(build_command(fb_codec, fb_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
-            else:
-                raise
-        info = probe(folder / f"{variant}.mp4")
-        if abs(info["duration"] - (moment["end"]-moment["start"])) > .5:
-            raise ValueError("Export duration did not match the selected cut.")
-        # Measured QC stays beside the export; do not label this an editorial review.
+        caption_filter = []
+        if cues:
+            font_candidates = [
+                Path("C:/Windows/Fonts/seguibl.ttf"),
+                Path("C:/Windows/Fonts/ariblk.ttf"),
+                Path("C:/Windows/Fonts/arialbd.ttf"),
+                Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+                Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+            ]
+            font = next((p for p in font_candidates if p.exists()), None)
+            if not font:
+                raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
+            shutil.copyfile(font, folder / "caption-font.ttf")
+            font_cache = {}
+            for i, cue in enumerate(visual_cues):
+                (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
+                size=moment.get('caption_size',48)*canvas_scale;color=moment.get('caption_color','white');y=height*moment.get('caption_y',72 if use_split_screen else 58.33)/100
+                appearance=f'fontsize={size}:fontcolor={color}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}'
+                dyn_y=f'{height*(0.72 if use_split_screen else 0.60)}-(text_h/2)'
+                if style in DYNAMIC_STYLES:
+                    size=min(62,900/max(1,len(cue['text']))/0.64)*canvas_scale
+                    border_w=max(2,round(5*canvas_scale))
+                    sh_x=max(1,round(3*canvas_scale));sh_y=max(2,round(4*canvas_scale))
+                    appearance=f'fontsize={size}:fontcolor=white:borderw={border_w}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={sh_x}:shadowy={sh_y}:box=0:x=(w-text_w)/2:y={dyn_y}'
+                preset=preset_appearance(style,cue['text'],width,height)
+                if preset:appearance=preset['filter'];size=preset['size']
+                caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-{i}.txt:expansion=none:{appearance}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
+                if style in ('highlight_reveal','mint_focus'):
+                    from PIL import ImageFont
+                    active=cue.get('active_text',cue['text'])
+                    (folder/f'caption-active-{i}.txt').write_text(active,encoding='utf-8')
+                    pt_size = round(size)
+                    face = font_cache.get(pt_size)
+                    if face is None:
+                        face = ImageFont.truetype(str(font), pt_size)
+                        font_cache[pt_size] = face
+                    x=width/2-float(face.getlength(cue['text']))/2+float(face.getlength(cue.get('prefix','')))
+                    active_y=preset['y'] if preset else dyn_y
+                    active_color=preset['active_color'] if preset else '0xFFE600'
+                    active_bw=max(2,round(5*canvas_scale)) if not preset else max(1,round(3*canvas_scale))
+                    caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-active-{i}.txt:expansion=none:fontsize={size}:fontcolor={active_color}:borderw={active_bw}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={max(1,round(3*canvas_scale))}:shadowy={max(2,round(4*canvas_scale))}:box=0:x={x}:y={active_y}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
+        tail = ","+enhancement_filters(finishing)+(","+",".join(caption_filter) if caption_filter else "")
+        music=moment.get('music')
+        if music:
+            tpath = track_path(source, music, base_dir=folder.parent)
+            if not tpath.is_file():raise ValueError('Saved soundtrack file is missing. Upload the song again.')
+            (folder/'soundtrack.json').write_text(json.dumps(music,indent=2),encoding='utf-8')
+            (folder/'SOUNDTRACK-CREDITS.md').write_text('Uploaded soundtrack: '+music.get('filename','Song')+'\nSource: owner-supplied local upload. Licence: not verified. The owner is responsible for clearing this music for the intended use.\n',encoding='utf-8')
+        bank=sound_catalog();events=validate_events(moment.get('sfx',[]),moment['end']-moment['start'],bank,source.get('campaign'))
+        if events:
+            (folder/'SOUND-CREDITS.json').write_text(json.dumps([{'event':e,'title':bank[e['sound_id']]['title'],'source_url':bank[e['sound_id']]['source_url'],'license':bank[e['sound_id']]['license']} for e in events],indent=2),encoding='utf-8')
+        warnings = []
+        if silence_note:
+            warnings.append(silence_note)
+        crop_x = float(moment.get('crop_x', 50))
+        crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
+        if moment.get('auto_reframe') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+            from auto_reframe import analyze_crop, dynamic_crop_filter
+            reframe = analyze_crop(source['video'], moment['start'], moment['end'])
+            keyframes = reframe.get('keyframes') or []
+            crop = dynamic_crop_filter(width, height, keyframes, crop_x)
+            (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
+            warnings.append(f"Auto-reframe tracking applied to crop version ({len(keyframes)} keyframe(s), median X={reframe['crop_x']}%). Review subject framing.")
+        fitted = "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25:steps=2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
+        fitted=fitted.replace("1080:1920",f"{width}:{height}")
+        if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
+        if finishing.get("optical_flow"):warnings.append("Optical flow generates intermediate frames; review faces, fast motion and cuts for warping. CPU rendering can be slow.")
+        if finishing.get("smart_hdr"):warnings.append("Adaptive HDR-style enhancement is SDR colour/contrast processing, not true HDR. Review highlights and skin tones.")
+        if finishing.get("campaign_skipped"):warnings.append("Optical flow/HDR-style processing skipped because campaign rules restrict visual alterations.")
+        if moment.get('music_note'):warnings.append(moment['music_note'])
+        if music:warnings.append('Song mixed under original audio. Zoom changes use detected beat positions; review timing and song clearance before posting.')
+        if style in DYNAMIC_STYLES and any(c.get('estimated') for c in visual_cues):warnings.append('Word-reveal rhythm is estimated from phrase timings. Review synchronisation; word-timed transcription gives more precise reveals.')
+        if plan:
+            (folder/'campaign-brief.json').write_text(json.dumps(plan,indent=2),encoding='utf-8')
+            warnings.append('Campaign rules attached. Topic matches are lexical; manually check footage, logos, disclosures and all other instructions.')
+        if with_captions and any(c["start"] < boundary < c["end"] for c in source.get("cues",[]) for boundary in (moment["start"],moment["end"])):
+            warnings.append("A cut crosses a subtitle cue. Check opening/closing caption wording against the audio.")
         voyager = shutil.which("voyager")
-        if voyager:
+        if voyager and source["info"]["audio"]:
+            original_audio = folder / "original-cut.wav"
+            run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(moment["start"]),"-i",source["video"],"-t",str(moment["end"]-moment["start"]),"-vn","-c:a","pcm_s16le",str(original_audio)],timeout=90)
+        zooms=moment.get('zoom_cuts',[]) if (zoom_allowed(plan) and not use_split_screen) else []
+        if zooms:
+            (folder/'zoom-cuts.json').write_text(json.dumps(zooms,indent=2),encoding='utf-8')
+            warnings.append('Crop version uses 10% punch-ins. Check faces, text and logos near the frame edge. Full-frame version stays unzoomed.')
+        if moment.get('zoom_note'):warnings.append(moment['zoom_note'])
+        if moment.get('zoom_blocked'):warnings.append('Zoom cuts automatically skipped. '+moment.get('zoom_block_reason','Campaign framing directions prohibit them.'))
+        overlay_filter = ""
+        if plan and plan.get('id'):
+            assets_dir = Path(folder).parents[2] / 'campaign-assets' / plan['id']
+            overlays = sorted(assets_dir.glob('*.png')) if assets_dir.is_dir() else []
+            if overlays:
+                shutil.copyfile(overlays[0], folder / 'campaign-overlay.png')
+                ov_w = round(width * (0.34 if use_split_screen else 0.38))
+                ov_y = 'H*0.032' if use_split_screen else 'H*0.08'
+                overlay_filter = f"[pre_ov];movie=campaign-overlay.png,scale={ov_w}:-1[ov];[pre_ov][ov]overlay=(W-w)/2:{ov_y}"
+                warnings.append(f"Campaign overlay applied ({overlays[0].name}) throughout entire clip.")
+
+        hook_banner_filter = ""
+        crop_base = crop_graph(crop, zooms, width, height)
+        if use_split_screen and facecam:
+            from streamer_cover import split_screen_filter, render_hook_banner_png
+            crop_base, split_seam_y = split_screen_filter(src_w, src_h, facecam, width=width, height=height)
+            warnings.append(f"Streamer split-screen framing applied ({facecam.get('corner', 'facecam')} on top + gameplay below).")
+            rules_blob = '\n'.join((plan or {}).get('rules', []))
+            no_extra_text = bool(re.search(r"\b(?:no|without|do not add) (?:text|overlays|graphics|filters)\b", rules_blob, re.I))
+            if moment.get('hook_banner', True) is not False and not no_extra_text:
+                try:
+                    from title_suggestions import best_title, short_video_hook
+                    explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
+                    if explicit_hook and len(explicit_hook) >= 4:
+                        banner_text = short_video_hook(explicit_hook)
+                    else:
+                        pseudo_clip = {
+                            'filename': source.get('filename', ''),
+                            'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
+                            'studio_provenance': {'campaign': plan or {}},
+                        }
+                        rec_title, _, _ = best_title(pseudo_clip, cues)
+                        banner_text = short_video_hook(rec_title)
+                    banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
+                    if banner_info:
+                        banner_y = max(round(height * 0.25), split_seam_y - banner_info['height'] // 2)
+                        hook_banner_filter = f"[pre_hb];movie=hook-banner.png[hb];[pre_hb][hb]overlay=0:{banner_y}"
+                except Exception:
+                    hook_banner_filter = ""
+
+        variants=(("crop", crop_base+tail+hook_banner_filter+overlay_filter+"[out]"), ("fit", fitted+tail+overlay_filter+"[out]"))
+        if plan and plan.get('layout')=='fit':variants=variants[1:]
+        if moment.get('render_variant'):variants=tuple((name,graph) for name,graph in variants if name==moment['render_variant'])
+        cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+        for variant, graph in variants:
+            if events or music:graph+=';'+audio_graph(events,moment['end']-moment['start'],source['info']['audio'],music)
+            graph_file = folder / f"{variant}-filter.txt"
+            graph_file.write_text(graph, encoding="utf-8")
+            encoder, encoder_extra = detect_video_encoder()
+            threads = _render_threads()
+            def build_command(codec, extra, fps_override=None):
+                eff_extra = list(extra)
+                if codec == "libx264":
+                    if cloud:
+                        eff_extra = ["-preset", "superfast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1"]
+                    maxrate = "10M" if cloud else quality['video_bitrate']
+                    bufsize = "14M" if cloud else quality['video_bitrate']
+                    rate_args = ["-maxrate", maxrate, "-bufsize", bufsize]
+                else:
+                    rate_args = ["-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate']]
+                in_threads = ["-threads", "1"] if cloud else []
+                fr = str(fps_override or quality['frame_rate'])
+                cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *in_threads, "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
+                       "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", fr, "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
+                if source["info"]["audio"]:
+                    cmd += ["-af", "alimiter=limit=0.89:level=false"]
+                if events or music:
+                    # Insert additional inputs before filter options; exact file paths come only from the catalog.
+                    insert=cmd.index('-filter_complex_script');inputs=[]
+                    for e in events:inputs+=['-i',bank[e['sound_id']]['path']]
+                    if music:inputs+=['-i',str(track_path(source,music,base_dir=folder.parent))]
+                    cmd[insert:insert]=inputs
+                    mapping=cmd.index('0:a:0?');cmd[mapping]='[audioout]'
+                    if '-af' in cmd:
+                        n=cmd.index('-af');del cmd[n:n+2]
+                    n=cmd.index('-t');del cmd[n:n+2]
+                    cmd+=['-t',str(moment['end']-moment['start'])]
+                return cmd
+            render_timeout = 900 if cloud else 600
             try:
-                review_command = [voyager,"media","review",str(folder/f"{variant}.mp4"),"--output",str(folder/f"{variant}-qc"),"--json"]
-                if original_audio:
-                    review_command += ["--audio-source",str(original_audio)]
-                review = run(review_command,timeout=120)
-                (folder/f"{variant}-review.json").write_text(review,encoding="utf-8")
-                report = json.loads(review).get("result",{})
-                if report.get("passed") is False:
-                    warnings.append(f"{variant}: media checks flagged an issue; review before posting.")
-                audio = report.get("audio") or {}
-                if isinstance(audio.get("truePeakDBTP"),(float,int)) and audio["truePeakDBTP"] > -1:
-                    warnings.append(f"{variant}: true peak is above -1 dBTP; check the audio.")
-                if isinstance(audio.get("integratedLUFS"),(float,int)) and not -18 <= audio["integratedLUFS"] <= -10:
-                    warnings.append(f"{variant}: audio is {audio['integratedLUFS']:.1f} LUFS; source level was preserved. Listen before posting.")
-            except (ValueError, subprocess.TimeoutExpired):
-                warnings.append(f"{variant}: automatic media review unavailable; check picture and sound before posting.")
-        else:
-            warnings.append(f"{variant}: Voyager media review is not installed.")
-    if not cues:
-        warnings.append("No burned captions: add a transcript and render again for captions.")
-    return warnings
+                from streamer_cover import release_memory
+                release_memory()
+            except Exception:
+                pass
+            try:
+                run(build_command(encoder, encoder_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
+            except ValueError:
+                if cloud and int(quality['frame_rate']) > 30:
+                    run(build_command(encoder, encoder_extra, fps_override="30")+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
+                    warnings.append(f"{variant}: fell back to 30fps on cloud render.")
+                elif not cloud:
+                    fb_codec, fb_extra = ("h264_mf", []) if os.name == "nt" else ("libx264", ["-preset", "veryfast", "-crf", "21"])
+                    if encoder != fb_codec or encoder_extra != fb_extra:
+                        run(build_command(fb_codec, fb_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
+                    else:
+                        raise
+                else:
+                    raise
+            info = probe(folder / f"{variant}.mp4")
+            dur_tol = 1.0 if trimmed_path else 0.5
+            if abs(info["duration"] - (moment["end"]-moment["start"])) > dur_tol:
+                raise ValueError("Export duration did not match the selected cut.")
+            # Measured QC stays beside the export; do not label this an editorial review.
+            if voyager:
+                try:
+                    review_command = [voyager,"media","review",str(folder/f"{variant}.mp4"),"--output",str(folder/f"{variant}-qc"),"--json"]
+                    if original_audio:
+                        review_command += ["--audio-source",str(original_audio)]
+                    review = run(review_command,timeout=120)
+                    (folder/f"{variant}-review.json").write_text(review,encoding="utf-8")
+                    report = json.loads(review).get("result",{})
+                    if report.get("passed") is False:
+                        warnings.append(f"{variant}: media checks flagged an issue; review before posting.")
+                    audio = report.get("audio") or {}
+                    if isinstance(audio.get("truePeakDBTP"),(float,int)) and audio["truePeakDBTP"] > -1:
+                        warnings.append(f"{variant}: true peak is above -1 dBTP; check the audio.")
+                    if isinstance(audio.get("integratedLUFS"),(float,int)) and not -18 <= audio["integratedLUFS"] <= -10:
+                        warnings.append(f"{variant}: audio is {audio['integratedLUFS']:.1f} LUFS; source level was preserved. Listen before posting.")
+                except (ValueError, subprocess.TimeoutExpired):
+                    warnings.append(f"{variant}: automatic media review unavailable; check picture and sound before posting.")
+            else:
+                warnings.append(f"{variant}: Voyager media review is not installed.")
+        if not cues:
+            warnings.append("No burned captions: add a transcript and render again for captions.")
+        return warnings
+    finally:
+        if original_audio and original_audio.is_file():
+            original_audio.unlink(missing_ok=True)
+        if trimmed_path and trimmed_path.is_file():
+            trimmed_path.unlink(missing_ok=True)
 
 
 def install_studio(app, store, data, import_export, vault=None):
@@ -928,18 +956,22 @@ def install_studio(app, store, data, import_export, vault=None):
             path=folder/'track.audio';file.save(path)
             source.update(state='analysing_music',error='');save(source)
         def analyse():
-            raw=json.loads(run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(path)],timeout=45))
-            info={'duration':float(raw.get('format',{}).get('duration',0)),'audio':any(x.get('codec_type')=='audio' for x in raw.get('streams',[]))}
-            if not info.get('audio') or not 3<=info['duration']<=600:raise ValueError('Song must contain audio and be 3 seconds to 10 minutes long.')
-            decoded=folder/'analysis.wav'
-            run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path),'-vn','-ac','1','-ar','11025','-c:a','pcm_s16le',str(decoded)],timeout=90)
-            with wave.open(str(decoded),'rb') as w:samples=np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(float)/32768
-            detected=detect_beats(samples)
-            track=dict(id=token,filename=Path(file.filename).name,duration=info['duration'],offset=0,gain_db=-18,**detected)
-            (folder/'beats.json').write_text(json.dumps(track,indent=2),encoding='utf-8')
-            decoded.unlink(missing_ok=True)
-            with lock:
-                latest=get(id);latest.update(music=track,state='ready',error='');save(latest)
+            decoded = folder / 'analysis.wav'
+            try:
+                raw=json.loads(run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',str(path)],timeout=45))
+                info={'duration':float(raw.get('format',{}).get('duration',0)),'audio':any(x.get('codec_type')=='audio' for x in raw.get('streams',[]))}
+                if not info.get('audio') or not 3<=info['duration']<=600:raise ValueError('Song must contain audio and be 3 seconds to 10 minutes long.')
+                run(['ffmpeg','-hide_banner','-loglevel','error','-nostdin','-y','-i',str(path),'-vn','-ac','1','-ar','11025','-c:a','pcm_s16le',str(decoded)],timeout=90)
+                with wave.open(str(decoded),'rb') as w:samples=np.frombuffer(w.readframes(w.getnframes()),dtype='<i2').astype(float)/32768
+                detected=detect_beats(samples)
+                track=dict(id=token,filename=Path(file.filename).name,duration=info['duration'],offset=0,gain_db=-18,**detected)
+                (folder/'beats.json').write_text(json.dumps(track,indent=2),encoding='utf-8')
+                decoded.unlink(missing_ok=True)
+                with lock:
+                    latest=get(id);latest.update(music=track,state='ready',error='');save(latest)
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
         executor.submit(task,id,analyse)
         return jsonify(ok=True,state='analysing_music')
 
@@ -947,12 +979,20 @@ def install_studio(app, store, data, import_export, vault=None):
     def music_audio(id):
         source=get(id)
         if not source.get('music'):abort(404)
-        return send_file(track_path(source,source['music']),mimetype={'.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.aac':'audio/aac','.ogg':'audio/ogg','.flac':'audio/flac'}.get(Path(source['music']['filename']).suffix.lower(),'audio/mpeg'),download_name=source['music']['filename'],conditional=True)
+        return send_file(track_path(source,source['music'],base_dir=root/id),mimetype={'.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.aac':'audio/aac','.ogg':'audio/ogg','.flac':'audio/flac'}.get(Path(source['music']['filename']).suffix.lower(),'audio/mpeg'),download_name=source['music']['filename'],conditional=True)
+
+    def _safe_campaign_plan(campaign_id):
+        if not campaign_id:
+            return None
+        try:
+            return campaign_plan(app.config['CAMPAIGNS'], campaign_id)
+        except Exception:
+            return None
 
     @app.post("/api/studio/sources")
     def upload_source():
         campaign_id=request.form.get('campaign_id','')
-        plan=campaign_plan(app.config['CAMPAIGNS'],campaign_id) if campaign_id else None
+        plan=_safe_campaign_plan(campaign_id)
         file=request.files.get("video")
         ext = Path(file.filename or "").suffix.lower() if file else ""
         if not file or not file.filename or ext not in (".mp4", ".mov", ".m4v"):
@@ -988,7 +1028,7 @@ def install_studio(app, store, data, import_export, vault=None):
         """Zero-RAM 1 MB chunked binary upload for 2-10GB 4K MP4/MOV source videos."""
         raw_name = request.headers.get("X-Filename") or request.args.get("filename") or f"source-{uuid.uuid4().hex[:8]}.mp4"
         campaign_id = request.headers.get("X-Campaign-Id") or request.args.get("campaign_id") or ""
-        plan = campaign_plan(app.config["CAMPAIGNS"], campaign_id) if campaign_id else None
+        plan = _safe_campaign_plan(campaign_id)
         ext = Path(raw_name).suffix.lower()
         if ext not in (".mp4", ".mov", ".m4v"):
             ext = ".mp4"
@@ -1049,7 +1089,7 @@ def install_studio(app, store, data, import_export, vault=None):
         if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
             raise ValueError("Free at least 250 MB before downloading a source video.")
         campaign_id = str(body.get("campaign_id") or "").strip()
-        plan = campaign_plan(app.config["CAMPAIGNS"], campaign_id) if campaign_id else None
+        plan = _safe_campaign_plan(campaign_id)
         auto_find = bool(body.get("auto_find"))
         cid = uuid.uuid4().hex
         folder = root / cid
@@ -1495,23 +1535,30 @@ def install_studio(app, store, data, import_export, vault=None):
                 if not topic_match(speech,plan) and not topic_match(source.get('filename',''),plan):raise ValueError('The selected speech has no campaign topic matches. Review the campaign brief and choose relevant footage before rendering.')
             if with_captions and not source.get("cues"): raise ValueError("Transcribe or import an SRT first, or turn captions off.")
             if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES: raise ValueError("Free at least 250 MB before rendering.")
-            export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"captions":with_captions,"editorial_review":editorial_review,"warnings":[],"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
-            # Auto-snap start/end slightly to avoid slicing mid-word across a subtitle cue.
+            export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"variants":["crop","fit"],"captions":with_captions,"editorial_review":editorial_review,"warnings":[],"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
+            # Auto-snap start/end once to avoid slicing mid-word across a subtitle cue (without cascading).
             if source.get("cues"):
+                cues_sorted = sorted(source["cues"], key=lambda c: float(c.get("start", 0.0)))
                 src_dur = float(source["info"].get("duration") or export["moment"]["end"])
                 max_allowed = float((plan or {}).get("max_seconds") or 60.0)
                 s_t = float(export["moment"]["start"])
                 e_t = float(export["moment"]["end"])
-                for c in source["cues"]:
+                for idx_c, c in enumerate(cues_sorted):
                     cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
                     if cs < s_t < ce and (s_t - cs) <= 0.65:
-                        cand_s = max(0.0, round(cs - 0.04, 3))
+                        prev_end = float(cues_sorted[idx_c - 1].get("end", 0.0)) if idx_c > 0 else 0.0
+                        cand_s = max(prev_end, max(0.0, round(cs - 0.04, 3)))
                         if e_t - cand_s <= max_allowed:
                             s_t = cand_s
+                        break
+                for idx_c, c in enumerate(cues_sorted):
+                    cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
                     if cs < e_t < ce and (ce - e_t) <= 0.85:
-                        cand_e = min(src_dur, round(ce + 0.08, 3))
+                        next_start = float(cues_sorted[idx_c + 1].get("start", src_dur)) if idx_c + 1 < len(cues_sorted) else src_dur
+                        cand_e = min(next_start, min(src_dur, round(ce + 0.08, 3)))
                         if cand_e - s_t <= max_allowed:
                             e_t = cand_e
+                        break
                 export["moment"]["start"] = s_t
                 export["moment"]["end"] = e_t
             fc_corner = str(body.get('facecam_corner') or export['moment'].get('facecam_corner') or 'auto').strip().lower()
@@ -1531,22 +1578,23 @@ def install_studio(app, store, data, import_export, vault=None):
             export['moment']['finishing']=enhancement_settings({**body, 'fps': export['fps']},source.get('campaign'))
             requested_zooms=body.get('zoom_cuts',policy['default_on']) is True
             if not requested_zooms and not policy['default_on']:export['moment']['zoom_note']=policy['reason']
+            snapped_moment = export['moment']
+            snapped_dur = snapped_moment['end'] - snapped_moment['start']
             music=source.get('music')
             blocked_music=music_block_reason(source.get('campaign'))
             if music and blocked_music:
                 export['moment']['music_note']='Song automatically skipped. '+blocked_music
                 music=None
             if music:
-                duration=moment['end']-moment['start']
-                if music['duration']-music['offset']<duration:raise ValueError('The song ends before this cut. Choose an earlier song offset or a longer track.')
+                if music['duration']-music['offset']<snapped_dur:raise ValueError('The song ends before this cut. Choose an earlier song offset or a longer track.')
                 export['moment']['music']=dict(music)
-            beats=relative_beats(music,moment['end']-moment['start']) if music else None
-            export['moment']['zoom_cuts']=plan_zoom_cuts(source.get('cues',[]),moment,source.get('campaign'),beats=beats) if requested_zooms else []
+            beats=relative_beats(music,snapped_dur) if music else None
+            export['moment']['zoom_cuts']=plan_zoom_cuts(source.get('cues',[]),snapped_moment,source.get('campaign'),beats=beats) if requested_zooms else []
             if music and requested_zooms and not export['moment']['zoom_cuts'] and zoom_allowed(source.get('campaign')):
                 export['moment']['music_note']='No suitable emphasis point with a nearby detected song beat. Zoom cuts skipped; music continues without forced zooms.' 
             export['moment']['zoom_blocked']=not zoom_allowed(source.get('campaign'))
             export['moment']['zoom_block_reason']=zoom_block_reason(source.get('campaign'))
-            export['moment']['sfx']=validate_events(moment.get('sfx',[]) if body.get('sound_effects') is True else [],moment['end']-moment['start'],sound_catalog(),source.get('campaign'))
+            export['moment']['sfx']=validate_events(moment.get('sfx',[]) if body.get('sound_effects') is True else [],snapped_dur,sound_catalog(),source.get('campaign'))
             if source.get('campaign'):
                 export['campaign']=source['campaign']
                 export['variants']=['fit'] if source['campaign']['layout']=='fit' else ['crop','fit']
@@ -1585,6 +1633,8 @@ def install_studio(app, store, data, import_export, vault=None):
                 with lock:
                     check_render_cancelled()
                     latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
+                    if source.get('facecam') and not latest.get('facecam'):
+                        latest['facecam'] = source['facecam']
                     entry.update(state="ready",warnings=warnings,progress_pct=100,progress_stage="Done")
                     if auto_clip_id:
                         entry['sent_clip_id'] = auto_clip_id
@@ -1901,6 +1951,7 @@ def install_studio(app, store, data, import_export, vault=None):
         with lock:
             latest=get(id)
             saved=next(e for e in latest['exports'] if e['id']==export_id)
+            saved['sent_clip_id']=clip_id
             saved['review_archived_at']=datetime.now(timezone.utc).isoformat()
             saved.setdefault('library_receipts',[]).append({'clip_id':clip_id,'variant':variant,'added_at':saved['review_archived_at']})
             save(latest)

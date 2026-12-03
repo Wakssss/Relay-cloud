@@ -16,7 +16,7 @@ VIDEO_EXTS = (".mp4", ".mov", ".m4v")
 def _extract_urls(plan):
     parts = [plan.get("description", ""), *(plan.get("rules") or []), *(plan.get("rule_sources") or [])]
     blob = "\n".join(str(p) for p in parts if p)
-    found = re.findall(r"https://[^\s)\]\"'<>]+", blob)
+    found = re.findall(r"https://[^\s)\]\"'<>]+", blob, re.IGNORECASE)
     return list(dict.fromkeys(u.rstrip(".,;:") for u in found))
 
 
@@ -137,10 +137,10 @@ def discover_campaign_sources(plan):
             })
             continue
 
-        # 5. YouTube video or Shorts link (not channel handles)
+        # 5. YouTube video, Shorts, or Live link (not channel handles)
         yt_id = None
         if host == "youtu.be":
-            m_yt = re.fullmatch(r"/([A-Za-z0-9_-]{11})", path)
+            m_yt = re.fullmatch(r"/([A-Za-z0-9_-]{11})/?", path)
             if m_yt:
                 yt_id = m_yt.group(1)
         elif host in ("www.youtube.com", "youtube.com", "m.youtube.com"):
@@ -149,7 +149,7 @@ def discover_campaign_sources(plan):
                 if v and re.fullmatch(r"[A-Za-z0-9_-]{11}", v):
                     yt_id = v
             else:
-                m_sh = re.match(r"^/shorts/([A-Za-z0-9_-]{11})(?:/|$)", path)
+                m_sh = re.match(r"^/(?:shorts|live)/([A-Za-z0-9_-]{11})(?:/|$)", path)
                 if m_sh:
                     yt_id = m_sh.group(1)
         if yt_id:
@@ -273,14 +273,17 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
             yt_dlp = shutil.which("yt-dlp")
             if not yt_dlp:
                 raise ValueError("Install yt-dlp on PATH to download YouTube/TikTok videos automatically.")
+            yt_cmd = [yt_dlp, "--no-playlist"]
+            if shutil.which("node"):
+                yt_cmd += ["--js-runtimes", "node"]
+            yt_cmd += [
+                "-f", "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best",
+                "--merge-output-format", "mp4",
+                "-o", str(dest),
+                item["url"],
+            ]
             proc = subprocess.run(
-                [
-                    yt_dlp, "--no-playlist",
-                    "-f", "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best",
-                    "--merge-output-format", "mp4",
-                    "-o", str(dest),
-                    item["url"],
-                ],
+                yt_cmd,
                 capture_output=True,
                 text=True,
                 timeout=600,
@@ -289,7 +292,7 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
             if proc.returncode != 0 or not dest.is_file():
                 err = proc.stderr.strip()[:220] or "unknown error"
                 if "429" in err or "not a bot" in err.lower() or "403" in err:
-                    raise ValueError("YouTube blocked the cloud server IP. Tap 'Cobalt / URL' → '1. Open Cobalt' on your iPhone to grab 1080p, then tap '2. Pick MP4'.")
+                    raise ValueError("YouTube blocked the cloud server IP. Tap 'Grab / URL' → '1. Open CnvMP3' on your phone to grab 1080p MP4, then tap '2. Pick MP4'.")
                 raise ValueError("yt-dlp download failed: " + err)
             size = dest.stat().st_size
             if size > max_bytes:
@@ -299,4 +302,6 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
         raise ValueError("Unsupported campaign source type.")
     except Exception:
         dest.unlink(missing_ok=True)
+        for leftover in dest.parent.glob(dest.stem + ".*"):
+            leftover.unlink(missing_ok=True)
         raise

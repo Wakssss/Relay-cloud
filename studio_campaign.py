@@ -119,8 +119,6 @@ def _prepend_handle(text, handle, limit):
 def apply_campaign_hashtags(meta,plan):
     tags=campaign_hashtags(plan)
     plat_handles=campaign_platform_handles(plan)
-    if not tags and not plat_handles:return meta
-    result=dict(meta)
     rules='\n'.join((plan or {}).get('rules',[]))
     handles=[h for h in ('@lulagranji','@ThePackedLunchAnimatedSeries') if h.casefold() in rules.casefold()]
     pilots=list(dict.fromkeys(re.findall(r'https://youtu\.be/[A-Za-z0-9_-]{11}',rules)))
@@ -133,6 +131,9 @@ def apply_campaign_hashtags(meta,plan):
         if all(phrase.casefold() not in blk.casefold() for blk in required_blocks):
             required_blocks.append(phrase)
     req_cta='\n\n'.join(required_blocks).strip()
+    if not tags and not plat_handles and not req_cta:
+        return meta
+    result=dict(meta)
 
     from content import STOP as _FILLER_TAGS, detect_category_info, lowercase_hashtags
     cat = detect_category_info(
@@ -161,20 +162,26 @@ def apply_campaign_hashtags(meta,plan):
     clean_title = re.sub(r'(?<!\w)#[\w]+', '', str(result.get('title') or result.get('youtube_title') or '')).strip()
     defaults={'youtube_description':['#shorts','#viral',*cat_hashes],'instagram_title':['#reelsinstagram','#explorepage',*cat_hashes[:1]]}
     for field,limit in (('description',5000),('youtube_description',5000),('instagram_title',2200),('tiktok_title',2200)):
-        value=result.get(field,'')
+        value=result.get(field,'') or ''
         existing=[t.lower() for t in re.findall(r'(?<!\w)#[\w]+',value) if t.lstrip('#').casefold() not in _FILLER_TAGS]
         block=ordered(tags+defaults.get(field,[])+existing)
+        stripped_body = re.sub(r'(?<!\w)#[\w]+', '', value).strip()
         if field == 'youtube_description':
-            # YouTube Shorts description: compact lowercase hashtags only (+ mandatory campaign CTA if required).
-            caption=lambda: ((req_cta + '\n\n') if req_cta else '') + ' '.join(block)
+            # Preserve any user-edited body text, ensuring mandatory CTA and campaign hashtags are present.
+            body_text = stripped_body
+            if req_cta and req_cta.casefold() not in body_text.casefold():
+                body_text = (body_text + '\n\n' + req_cta).strip() if body_text else req_cta
+            caption=lambda: ((body_text + '\n\n') if body_text else '') + ' '.join(block)
         elif field in ('instagram_title', 'tiktok_title'):
-            # Instagram & TikTok: clean title with lowercase hashtags right next to it (+ mandatory campaign CTA below if required).
-            base_line = clean_title or re.sub(r'(?<!\w)#[\w]+', '', value).splitlines()[0].strip() if value.strip() else ''
+            # Preserve edited caption text if present, falling back cleanly to title without IndexError.
+            body_lines = [ln.strip() for ln in stripped_body.splitlines() if ln.strip()]
+            first_line = body_lines[0] if body_lines else ''
+            base_line = first_line or clean_title
             if req_cta and base_line.casefold() == req_cta.casefold():
                 base_line = ''
-            caption=lambda: ((base_line + ' ') if base_line else '') + ' '.join(block) + (('\n\n' + req_cta) if req_cta else '')
+            caption=lambda: ((base_line + ' ') if base_line else '') + ' '.join(block) + (('\n\n' + req_cta) if req_cta and req_cta.casefold() not in base_line.casefold() else '')
         else:
-            text=re.sub(r'(?<!\w)#[\w]+','',value).strip()
+            text=stripped_body
             if req_cta and req_cta.casefold() not in text.casefold():
                 text=(text+'\n\n'+req_cta).strip() if text else req_cta
             caption=lambda: ((text+'\n\n') if text else '')+' '.join(block)

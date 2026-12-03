@@ -343,13 +343,21 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
                 im.close()
                 im = small
             frames.append(im)
-    if len(frames) < 2:
+    def _cleanup_frames():
+        for _im in frames:
+            try:
+                _im.close()
+            except Exception:
+                pass
         release_memory()
+
+    if len(frames) < 2:
+        _cleanup_frames()
         return None
 
     w, h = frames[0].size
     if w <= h:
-        release_memory()
+        _cleanup_frames()
         return None
     scale_x = orig_w / float(w)
     scale_y = orig_h / float(h)
@@ -362,11 +370,11 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     center_pixel_std = float(np.std(np.stack(center_crops, axis=0), axis=0).mean())
     # 1. Centered talking head / full-screen livestream host (stationary person in middle of frame, not corner webcam over gameplay).
     if center_persistent_skin >= 0.045 and center_pixel_std < 38.0:
-        release_memory()
+        _cleanup_frames()
         return None
     # 2. Static non-gameplay studio / full-screen livestream room across distant scenes in a long video.
     if total_dur >= 60.0 and len(frames) >= 3 and center_pixel_std < 22.0:
-        release_memory()
+        _cleanup_frames()
         return None
 
     cw, ch = int(w * 0.25), int(h * 0.48)
@@ -423,6 +431,7 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
             best_masks = (box, masks)
 
     if not best_corner or best_score < 0.09:
+        _cleanup_frames()
         return None
 
     # 3. Two-person podcast/interview with stationary people on BOTH left and right sides.
@@ -435,6 +444,7 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
             total_dur < 60.0 or len(frames) < 3 or center_pixel_std > top_opp["pixel_std"] * 1.22
         )
         if opp_stationary and 0.025 <= top_opp["persistent_skin"] <= 0.48 and top_opp["score"] >= best_score * 0.68:
+            _cleanup_frames()
             return None
 
     # Compute a clean, tight crop box around the streamer's head/face/shoulders (trimming bottom banners like sub counts).

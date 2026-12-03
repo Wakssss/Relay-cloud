@@ -38,6 +38,14 @@ def detect_beats(audio_path, target_duration=22.0, min_cut=1.1, max_cut=2.6):
         while t < target_duration:
             beats.append(round(t, 3))
             t += 1.65
+        if not beats:
+            beats = [0.0]
+        if target_duration - beats[-1] >= 0.4:
+            beats.append(round(target_duration, 3))
+        elif len(beats) < 2:
+            beats.append(round(max(target_duration, beats[-1] + 1.0), 3))
+        else:
+            beats[-1] = round(target_duration, 3)
         return beats
 
     samples = np.frombuffer(proc.stdout, dtype=np.float32)
@@ -45,7 +53,7 @@ def detect_beats(audio_path, target_duration=22.0, min_cut=1.1, max_cut=2.6):
     sr = 11025
     n_frames = len(samples) // hop
     if n_frames < 10:
-        return [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]
+        return [0.0, round(max(1.5, target_duration / 2.0), 3), round(max(3.0, target_duration), 3)]
 
     frames = samples[: n_frames * hop].reshape(n_frames, hop)
     energy = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
@@ -62,7 +70,7 @@ def detect_beats(audio_path, target_duration=22.0, min_cut=1.1, max_cut=2.6):
         elif flux[idx] >= threshold and (t - beats[-1]) >= min_cut:
             beats.append(round(t, 3))
 
-    if target_duration - beats[-1] >= 0.8:
+    if target_duration - beats[-1] >= 0.8 or len(beats) < 2:
         beats.append(round(target_duration, 3))
     else:
         beats[-1] = round(target_duration, 3)
@@ -92,7 +100,9 @@ def build_edits_only_montage(
     if progress_cb:
         progress_cb(10, "Detecting music beats")
     beats = detect_beats(beat_audio, target_duration=target_duration)
-    n_cuts = max(2, len(beats) - 1)
+    if len(beats) < 2:
+        beats = [0.0, round(target_duration, 3)]
+    n_cuts = max(1, len(beats) - 1)
 
     # Pick chronological shots spread across the full source duration
     usable_span = max(target_duration, src_dur_f - 1.0)
@@ -106,7 +116,8 @@ def build_edits_only_montage(
 
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    threads = "2" if (os.name != "nt" and (os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))) else "4"
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    threads = "1" if cloud else "4"
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -121,11 +132,20 @@ def build_edits_only_montage(
             # Subtle alternate zoom punch on odd beats (1.03x) for crisp montage feel
             zoom_expr = "scale=1112:1976:force_original_aspect_ratio=increase,crop=1080:1920" if (idx % 2 == 1) else "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
             vf = f"{zoom_expr},fps={fps},setsar=1,format=yuv420p"
+            in_threads = ["-threads", "1"] if cloud else []
+            enc_args = (
+                ["-c:v", "libx264", "-preset", "superfast", "-crf", "22", "-profile:v", "high",
+                 "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1",
+                 "-maxrate", "10M", "-bufsize", "14M"]
+                if cloud
+                else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+            )
             cmd = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                *in_threads,
                 "-ss", f"{start:.3f}", "-i", str(source_video), "-t", f"{dur:.3f}",
                 "-vf", vf,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                *enc_args,
                 "-threads", threads,
                 "-r", str(fps),
             ]

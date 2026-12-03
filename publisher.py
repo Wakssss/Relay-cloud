@@ -510,7 +510,7 @@ class DirectPublisher:
                 "upload_type": "resumable",
                 "caption": lowercase_hashtags(clip["metadata"]["instagram_title"]),
                 "share_to_feed": True,
-                "thumb_offset": int(clip.get("cover_time", 1) * 1000),
+                "thumb_offset": int((clip.get("cover_time") or 1) * 1000),
                 "is_ai_generated": clip.get("ai_generated", False),
                 "is_paid_partnership": clip.get("paid_promotion", False),
             }
@@ -534,6 +534,7 @@ class DirectPublisher:
             r["container_id"] = decoded(response, "Instagram container")["id"]
             r["stage"] = "container_saved"
             checkpoint()
+        if r.get("stage") in ("container_saved", "uploading_bytes"):
             video = Path(clip["video"])
             r["stage"] = "uploading_bytes"
             checkpoint()

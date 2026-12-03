@@ -6,3 +6,4 @@ numpy>=2,<3
 tzdata>=2025.2
 pypdf>=6,<7
 yt-dlp>=2025.1.1
+yt-dlp-ejs>=0.1.0

@@ -214,7 +214,7 @@ def transcribe_via_groq(vault, video_path, output_folder):
             return False
         # Groq audio endpoint supports up to 25 MB per file (~100 min at 32kbps mono)
         if mp3_path.stat().st_size > 24 * 1024 * 1024:
-            return False
+            raise ValueError("Audio exceeds Groq Whisper's 24 MB (~100 min) single-file limit. Trim the VOD or import an SRT.")
 
         with mp3_path.open("rb") as fp:
             resp = requests.post(
@@ -229,7 +229,11 @@ def transcribe_via_groq(vault, video_path, output_folder):
                 timeout=120,
             )
         if not resp.ok:
-            return False
+            if resp.status_code == 401:
+                raise ValueError("Groq API key was rejected (401). Update your Groq key in Settings.")
+            if resp.status_code == 429:
+                raise ValueError("Groq Whisper rate limit reached (429). Wait a moment and retry.")
+            raise ValueError(f"Groq Whisper transcription failed (HTTP {resp.status_code}).")
         payload = resp.json()
 
     words = []
@@ -280,7 +284,7 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
 
     minimum = max(min(15, duration), (campaign or {}).get("min_seconds", 12))
     maximum = min(duration, (campaign or {}).get("max_seconds", 58))
-    transcript = gemini_ai._format_transcript(cues)
+    transcript = gemini_ai._format_transcript(cues, max_chars=200000)
     if len(transcript) > 13500:
         lines = transcript.splitlines()
         step = max(1, (len(lines) * 13500 // max(1, len(transcript))))
@@ -320,7 +324,7 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
         try:
             s = max(0.0, min(float(duration), float(m["start"])))
             e = max(0.0, min(float(duration), float(m["end"])))
-            if e - s < 3 or e - s > max(maximum + 2, 180):
+            if e - s < max(3.0, minimum - 2.0) or e - s > min(maximum + 2.0, 180.0):
                 continue
             if any(
                 max(0, min(e, float(r["end"])) - max(s, float(r["start"])))

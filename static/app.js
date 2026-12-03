@@ -395,17 +395,17 @@ $('save-app-config').addEventListener('click',async()=>{
 });
 $('save-gemini-config').addEventListener('click',async()=>{
   const b=$('save-gemini-config');b.disabled=true;$('settings-error').textContent='';
-  try{await post('/api/ai/config',{api_key:$('gemini-api-key').value,model:$('gemini-model').value});$('gemini-api-key').value='';await load();$('settings-dialog').close();openSettings();toast('Gemini API key saved in local encrypted vault.');}
+  try{await post('/api/ai/config',{provider:'gemini',api_key:$('gemini-api-key').value,model:$('gemini-model').value});$('gemini-api-key').value='';await load();$('settings-dialog').close();openSettings();toast('Gemini API key saved in local encrypted vault.');}
   catch(e){$('settings-error').textContent=e.message;}finally{b.disabled=false;}
 });
 $('test-gemini-config').addEventListener('click',async()=>{
   const b=$('test-gemini-config');b.disabled=true;$('settings-error').textContent='';
-  try{const r=await post('/api/ai/test');toast(`Gemini connected (${r.model}).`);}
+  try{const r=await post('/api/ai/test',{provider:'gemini'});toast(`Gemini connected (${r.gemini_model||r.model||r.groq_model||'ok'}).`);}
   catch(e){$('settings-error').textContent=e.message;}finally{b.disabled=false;}
 });
 $('clear-gemini-config').addEventListener('click',async()=>{
   const b=$('clear-gemini-config');b.disabled=true;$('settings-error').textContent='';
-  try{await post('/api/ai/config',{clear:true});await load();$('settings-dialog').close();openSettings();toast('Gemini API key removed. Relay continues using its local engine.');}
+  try{await post('/api/ai/config',{provider:'gemini',clear:true});await load();$('settings-dialog').close();openSettings();toast('Gemini API key removed. Relay continues using its local engine.');}
   catch(e){$('settings-error').textContent=e.message;}finally{b.disabled=false;}
 });
 for(const platform of ['youtube','instagram']){

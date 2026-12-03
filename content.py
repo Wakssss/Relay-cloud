@@ -308,12 +308,20 @@ def ensure_compatible(path, output_path=None):
     if video_ok and audio_ok and container_ok:
         return False
     tmp = dest.with_suffix(".compat.mp4")
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src)]
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    in_threads = ["-threads", "1"] if cloud else []
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *in_threads, "-i", str(src)]
     if video_ok:
         cmd += ["-c:v", "copy"]
     else:
         if os.name == "nt":
             v_enc = ["-c:v", "h264_mf", "-b:v", "24M"]
+        elif cloud:
+            v_enc = [
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "22",
+                "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1",
+                "-threads", "1",
+            ]
         else:
             v_enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"]
         cmd += [*v_enc, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
@@ -414,21 +422,26 @@ def make_cover(video, directory, info, text, selected=None, candidates=None, pla
     directory = Path(directory)
     if not shutil.which("ffmpeg"):
         raise ValueError("FFmpeg is missing. Install it and add it to PATH.")
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
     moments = (
         [selected]
         if selected is not None
-        else candidates or [info["duration"] * p for p in (0.12, 0.3, 0.5, 0.7, 0.85)]
+        else list(candidates or [info["duration"] * p for p in (0.12, 0.3, 0.5, 0.7, 0.85)])
     )
+    if cloud and selected is None and len(moments) > 4:
+        moments = moments[:4]
     best = None
     for index, t in enumerate(moments):
         frame = directory / f"frame-{index}.jpg"
         t = max(0, min(float(t), info["duration"] - 0.1))
+        in_threads = ["-threads", "1"] if cloud else []
         p = subprocess.run(
             [
                 "ffmpeg",
                 "-v",
                 "error",
                 "-y",
+                *in_threads,
                 "-ss",
                 str(t),
                 "-i",
@@ -448,10 +461,19 @@ def make_cover(video, directory, info, text, selected=None, candidates=None, pla
             im = source.convert("RGB").copy()
         frame.unlink(missing_ok=True)
         signature=frame_signature(im)
-        if any((int(signature,16)^int(old,16)).bit_count()<=8 for old in (excluded_signatures or [])):continue
+        if any((int(signature,16)^int(old,16)).bit_count()<=8 for old in (excluded_signatures or [])):
+            im.close()
+            continue
         score = _score_frame(im, index=index, has_candidates=bool(candidates))
         if best is None or score > best[0]:
+            if best is not None:
+                try:
+                    best[1].close()
+                except Exception:
+                    pass
             best = (score, im, t, signature)
+        else:
+            im.close()
     if best is None:
         raise ValueError("No fresh distinct thumbnail frame was found. The previous thumbnails are preserved." if excluded_signatures else "Could not extract a cover frame.")
     (directory/'frame-signature.txt').write_text(best[3],encoding='utf-8')

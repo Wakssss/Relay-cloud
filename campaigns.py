@@ -168,8 +168,14 @@ class CampaignDirectory:
     def detail(self,id):
         if not ID.fullmatch(id):abort(404)
         listing=self.cached('listing') or self.listing()
-        if not listing or id not in {c['id'] for c in (listing.get('data') or [])}:abort(404)
-        result=self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
+        in_listing = bool(listing and id in {c['id'] for c in (listing.get('data') or [])})
+        has_saved = bool(self.cached('detail:'+id) or self.saved_instructions(id).get('saved_at'))
+        if not in_listing and not has_saved:
+            # Allow direct fetch for valid campaign UUIDs that rotated off page 1
+            result=self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
+            if not result.get('data'):abort(404)
+        else:
+            result=self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
         # Derive for existing snapshots too, preserving their original checked_at.
         if result.get('data'):
             result['data']['instructions']=public_instructions(result['data'].get('public_details',[]),result['data'].get('description',''))
@@ -181,8 +187,13 @@ class CampaignDirectory:
         return json.loads(r['body']) if r else {'text':'','saved_at':None}
 
     def save_instructions(self,id,text,complete=False,source_urls=None):
+        if not ID.fullmatch(id):abort(404)
         listing=self.cached('listing') or self.listing()
-        if not ID.fullmatch(id) or not listing or id not in {c['id'] for c in (listing.get('data') or [])}:abort(404)
+        in_listing = bool(listing and id in {c['id'] for c in (listing.get('data') or [])})
+        has_cached = bool(self.cached('detail:'+id) or self.saved_instructions(id).get('saved_at'))
+        if not in_listing and not has_cached:
+            det = self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
+            if not det.get('data'):abort(404)
         if not isinstance(text,str) or len(text)>200000:abort(400,description='Instructions must be text of at most 200,000 characters; nothing is truncated.')
         if type(complete) is not bool:abort(400)
         source_urls=source_urls or []

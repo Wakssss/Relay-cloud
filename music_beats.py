@@ -68,9 +68,13 @@ def settings(track,body):
     return dict(track,offset=offset,gain_db=gain)
 
 
-def track_path(source,track):
+def track_path(source,track,base_dir=None):
     token=track.get('id','')
     if not re.fullmatch('[0-9a-f]{32}',token):raise ValueError('Invalid saved soundtrack.')
+    if base_dir is not None:
+        cand = Path(base_dir)/('music-'+token)/'track.audio'
+        if cand.is_file():
+            return cand
     return Path(source['video']).parent/('music-'+token)/'track.audio'
 
 

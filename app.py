@@ -57,6 +57,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="publisher")
     locks = {}
     guard = threading.Lock()
+    schedule_lock = threading.Lock()
+    refresh_inflight = set()
+    refresh_guard = threading.Lock()
     csrf = secrets.token_urlsafe(32)
     app = Flask(__name__, static_folder=str(ROOT / "static"))
     from werkzeug.middleware.proxy_fix import ProxyFix
@@ -252,6 +255,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def prepare(id):
         with lock_for(id):
             clip = store.get(id)
+            if not clip:
+                return
             try:
                 src_video = Path(clip["video"])
                 if src_video.suffix.lower() != ".mp4":
@@ -264,8 +269,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 else:
                     ensure_compatible(clip["video"])
                 clip["info"] = probe(clip["video"])
-                from thumbnail_selection import generate_thumbnail
-                clip.update(generate_thumbnail(clip,store,vault=vault))
+                # Generate AI titles BEFORE thumbnail rendering so cover_text matches the chosen AI title.
                 try:
                     from groq_ai import get_ai_settings as _ai_settings, suggest_titles_unified as _ai_titles
                     _ast = _ai_settings(vault)
@@ -300,6 +304,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                                 clip["metadata"]["youtube_description"] = yt_tags
                             if ig_tags:
                                 clip["metadata"]["instagram_title"] = f"{best} {ig_tags}".strip()
+                from thumbnail_selection import generate_thumbnail
+                clip.update(generate_thumbnail(clip, store, vault=vault))
                 clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip["platforms"] else "manual_ready"
                 persist(clip)
             except Exception as exc:
@@ -606,24 +612,46 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def ai_config():
         from groq_ai import verify_and_save_atomic, get_ai_settings
         body = request.get_json(silent=True) or {}
-        # Support both new atomic Groq/Gemini provider payloads and legacy Gemini-only payloads
-        provider = str(body.get("provider") or ("gemini" if "api_key" in body and "groq_api_key" not in body and not body.get("provider") else "groq")).strip().lower()
-        api_key = str(body.get("groq_api_key") if provider == "groq" and "groq_api_key" in body else body.get("api_key", "")).strip()
-        model = str(body.get("model", "")).strip()
+        # Support both atomic Groq/Gemini payloads (mobile + desktop) and legacy Gemini-only payloads
+        raw_provider = str(body.get("provider") or "").strip().lower()
+        if raw_provider not in ("groq", "gemini"):
+            if body.get("clear_gemini_key") or "gemini_api_key" in body or ("api_key" in body and "groq_api_key" not in body):
+                provider = "gemini"
+            else:
+                provider = "groq"
+        else:
+            provider = raw_provider
+        if provider == "groq":
+            api_key = str(body.get("groq_api_key") if "groq_api_key" in body else body.get("api_key", "")).strip()
+            model = str(body.get("groq_model") or body.get("model", "")).strip()
+            clear = bool(body.get("clear") or body.get("clear_groq_key"))
+        else:
+            api_key = str(body.get("gemini_api_key") if "gemini_api_key" in body else body.get("api_key", "")).strip()
+            model = str(body.get("gemini_model") or body.get("model", "")).strip()
+            clear = bool(body.get("clear") or body.get("clear_gemini_key"))
         viral_baseline = body.get("viral_baseline")
         groq_whisper = body.get("groq_whisper_enabled")
-        clear = bool(body.get("clear"))
-        verify = body.get("verify", True) is not False
+        explicit_verify = body.get("verify")
+        verify = (explicit_verify is not False) if explicit_verify is not None else bool(api_key)
         if not verify and not clear:
-            # Save preferences without making an external network call
+            # Save preferences & model choice without making an external network call
             prefs = dict(vault.get("ai_prefs") or {})
-            if body.get("provider") in ("groq", "gemini"):
-                prefs["provider"] = body["provider"]
+            if raw_provider in ("groq", "gemini"):
+                prefs["provider"] = raw_provider
             if viral_baseline is not None:
                 prefs["viral_baseline"] = bool(viral_baseline)
             if groq_whisper is not None:
                 prefs["groq_whisper_enabled"] = bool(groq_whisper)
             vault.set("ai_prefs", prefs)
+            if model:
+                if provider == "groq":
+                    cur = dict(vault.get("groq_config") or {})
+                    cur["model"] = model
+                    vault.set("groq_config", cur)
+                else:
+                    cur = dict(vault.get("gemini_config") or {})
+                    cur["model"] = model
+                    vault.set("gemini_config", cur)
             return jsonify(ok=True, **get_ai_settings(vault))
         res = verify_and_save_atomic(
             vault,
@@ -729,6 +757,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def upload_clip_stream():
         raw_name = request.headers.get("X-Filename") or request.args.get("filename") or f"clip-{uuid.uuid4().hex[:8]}.mp4"
         note = (request.headers.get("X-Description") or request.args.get("description") or "").strip()
+        campaign_id = (request.headers.get("X-Campaign-Id") or request.args.get("campaign_id") or "").strip()
         ext = Path(raw_name).suffix.lower()
         if ext not in (".mp4", ".mov", ".m4v"):
             ext = ".mp4"
@@ -741,6 +770,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         vis = (request.headers.get("X-Visibility") or request.args.get("visibility") or "").strip().lower()
         if vis not in ("public", "unlisted", "private"):
             vis = "unlisted" if store.settings().get("youtube_unlisted_for_studio") else "public"
+        plan = None
+        if campaign_id:
+            try:
+                from studio_campaign import campaign_plan
+                plan = campaign_plan(app.config["CAMPAIGNS"], campaign_id)
+            except Exception:
+                plan = None
         clip_id = uuid.uuid4().hex
         folder = data / "clips" / clip_id
         folder.mkdir(parents=True, exist_ok=True)
@@ -773,6 +809,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             info = probe(final_mp4)
             label = re.sub(r"[_-]+", " ", Path(raw_name).stem).strip() or "Uploaded clip"
             meta = metadata(note or label, "", "", (note or label)[:95])
+            if plan:
+                from studio_campaign import apply_campaign_hashtags
+                meta = apply_campaign_hashtags(meta, plan)
             cover_time = make_cover(final_mp4, folder, info, meta["cover_text"])
             cover = folder / "cover.jpg"
             now = datetime.now(timezone.utc).isoformat()
@@ -801,6 +840,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 "created_at": now,
                 "origin": "ios-stream",
             }
+            if plan:
+                clip["studio_provenance"] = {"campaign": plan}
             try:
                 store.add(clip)
             except sqlite3.IntegrityError:
@@ -913,6 +954,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         )
         selected_disclosures=disclosure_settings(request.form)
         for platform in platforms:validate_metadata({'metadata':m,**selected_disclosures},platform)
+        visibility = request.form.get("visibility", "public")
+        if visibility not in ("public", "unlisted", "private"):
+            raise ValueError("Choose a valid YouTube visibility.")
         id = uuid.uuid4().hex
         directory = data / "clips" / id
         directory.mkdir(parents=True)
@@ -934,7 +978,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "created_at": datetime.now(timezone.utc).isoformat(),
             "results": {},
             "error": "",
-            "visibility": request.form.get("visibility", "public"),
+            "visibility": visibility,
             "auto_requested": bool(settings.get("auto")),
             "scheduled_at": scheduled_at,
             "made_for_kids": request.form.get("made_for_kids") == "true",
@@ -943,8 +987,6 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "own_brand": request.form.get("own_brand") == "true",
         }
         clip.update(selected_disclosures)
-        if clip["visibility"] not in ("public", "unlisted", "private"):
-            raise ValueError("Choose a valid YouTube visibility.")
         try:
             store.add(clip)
         except sqlite3.IntegrityError:
@@ -1020,7 +1062,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         files = [f for f in request.files.getlist("audio") if f and f.filename]
         if not files:
             raise ValueError("Choose one or more MP3, WAV, M4A, AAC, OGG, or FLAC tracks to upload.")
-        saved = [save_uploaded_track(data, f.filename, f) for f in files]
+        header_name = (request.headers.get("X-Filename") or "").strip()
+        saved = [
+            save_uploaded_track(data, header_name if (idx == 0 and len(files) == 1 and header_name) else f.filename, f)
+            for idx, f in enumerate(files)
+        ]
         return jsonify(ok=True, track=saved[0], tracks=saved, count=len(saved)), 201
 
     @app.get("/api/music-library/<track_id>/audio")
@@ -1168,6 +1214,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         def work():
             with lock_for(id):
                 clip=store.get(id)
+                if not clip:
+                    return
                 try:
                     from thumbnail_selection import transcript_cues
                     from title_suggestions import best_title
@@ -1217,6 +1265,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         def work():
             with lock_for(id):
                 clip=store.get(id)
+                if not clip:
+                    return
                 try:
                     from thumbnail_selection import generate_thumbnail
                     res = generate_thumbnail(clip,store,plain_override=plain_override,reset_history=reset_history,vault=vault)
@@ -1241,6 +1291,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             body = request.get_json(silent=True) or {}
             clip.update(disclosure_settings(body,clip))
             m = clip["metadata"]
+            prev_plain=(clip.get('thumbnail_selection') or {}).get('plain',False)
+            plain=bool(body['plain_cover']) if 'plain_cover' in body else prev_plain
             from content import lowercase_hashtags, detect_category_info, hashtags as extract_tags
             for field, limit in [
                 ("youtube_title", 100),
@@ -1250,6 +1302,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 ("cover_text", 65),
             ]:
                 value = str(body.get(field, m.get(field, ""))).strip()
+                if field == "cover_text" and plain and len(value) <= limit:
+                    m[field] = value
+                    continue
                 if not value or len(value) > limit:
                     raise ValueError(
                         f"{field.replace('_', ' ')} must be between 1 and {limit} characters."
@@ -1286,12 +1341,14 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clip["instagram_cover_url"] = url
             option_id=body.get('thumbnail_option','')
             option=thumbnail_option(clip,option_id) if option_id else None
-            prev_plain=(clip.get('thumbnail_selection') or {}).get('plain',False)
-            plain=bool(body['plain_cover']) if 'plain_cover' in body else prev_plain
-            if option and abs(t-option['time'])<.001 and m['cover_text']==option['text'] and plain==bool(option.get('plain',False)):
+            if option and abs(t-option['time'])<.001 and (plain or m['cover_text']==option['text']) and plain==bool(option.get('plain',False)):
                 clip.update(cover=option['path'],cover_time=option['time'],thumbnail_option_id=option_id)
+                sel = dict(clip.get('thumbnail_selection') or {})
+                sel.update(plain=plain, selected_time=option['time'], text='' if plain else option.get('text', m['cover_text']))
+                clip['thumbnail_selection'] = sel
             else:
-                folder=Path(clip['video']).parent/('thumbnail-manual-'+uuid.uuid4().hex);folder.mkdir()
+                clip_dir = Path(clip['video']).parent
+                folder=clip_dir/('thumbnail-manual-'+uuid.uuid4().hex);folder.mkdir()
                 sel=dict(clip.get('thumbnail_selection') or {})
                 facecam=sel.get('streamer_facecam')
                 used_streamer=False
@@ -1314,6 +1371,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 clip['cover']=str(folder/'cover.jpg');clip.pop('thumbnail_option_id',None)
                 sel.update(plain=plain,selected_time=clip['cover_time'],text='' if plain else m['cover_text'])
                 clip['thumbnail_selection']=sel
+                # Prune older manual thumbnail folders so repeated edits do not leak disk space.
+                for old_dir in clip_dir.glob('thumbnail-manual-*'):
+                    if old_dir != folder and old_dir.is_dir():
+                        shutil.rmtree(old_dir, ignore_errors=True)
             from studio_campaign import apply_campaign_hashtags
             from campaign_preflight import snapshot as campaign_snapshot
             clip['metadata']=apply_campaign_hashtags(m,campaign_snapshot(app.config['CAMPAIGNS'],clip))
@@ -1416,33 +1477,35 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.post("/api/clips/<id>/schedule-next")
     def schedule_next_route(id):
-        with lock_for(id):
-            clip = require_clip(id)
-            if not _can_schedule(clip):
-                raise ValueError("Only unsubmitted ready videos with destinations can be auto-scheduled.")
-            slots = _next_open_slots(1)
-            if not slots:
-                raise ValueError("Could not find an available posting slot.")
-            when = slots[0]
-            clip.update(scheduled_at=when, state="scheduled", error="", auto_requested=False)
-            persist(clip)
+        with schedule_lock:
+            with lock_for(id):
+                clip = require_clip(id)
+                if not _can_schedule(clip):
+                    raise ValueError("Only unsubmitted ready videos with destinations can be auto-scheduled.")
+                slots = _next_open_slots(1)
+                if not slots:
+                    raise ValueError("Could not find an available posting slot.")
+                when = slots[0]
+                clip.update(scheduled_at=when, state="scheduled", error="", auto_requested=False)
+                persist(clip)
         return jsonify(ok=True, scheduled_at=when)
 
     @app.post("/api/clips/schedule-all-ready")
     def schedule_all_ready_route():
-        eligible = [c for c in reversed(store.clips()) if _can_schedule(c)]
-        if not eligible:
-            return jsonify(ok=True, scheduled=0, slots=[])
-        slots = _next_open_slots(len(eligible))
-        scheduled_items = []
-        for clip, when in zip(eligible, slots):
-            with lock_for(clip["id"]):
-                latest = store.get(clip["id"])
-                if not latest or not _can_schedule(latest):
-                    continue
-                latest.update(scheduled_at=when, state="scheduled", error="", auto_requested=False)
-                persist(latest)
-                scheduled_items.append({"id": latest["id"], "scheduled_at": when})
+        with schedule_lock:
+            eligible = [c for c in reversed(store.clips()) if _can_schedule(c)]
+            if not eligible:
+                return jsonify(ok=True, scheduled=0, slots=[])
+            slots = _next_open_slots(len(eligible))
+            scheduled_items = []
+            for clip, when in zip(eligible, slots):
+                with lock_for(clip["id"]):
+                    latest = store.get(clip["id"])
+                    if not latest or not _can_schedule(latest):
+                        continue
+                    latest.update(scheduled_at=when, state="scheduled", error="", auto_requested=False)
+                    persist(latest)
+                    scheduled_items.append({"id": latest["id"], "scheduled_at": when})
         return jsonify(ok=True, scheduled=len(scheduled_items), slots=scheduled_items)
 
     @app.post("/api/clips/<id>/remove")
@@ -1456,6 +1519,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 )
             store.remove(id)
             _delete_clip_files(id)
+        with guard:
+            locks.pop(id, None)
         return jsonify(ok=True)
 
     @app.post("/api/clips/clear-finished")
@@ -1464,6 +1529,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         removed = store.remove_by_states(list(FINISHED_STATES))
         for clip_id in removed:
             _delete_clip_files(clip_id)
+        with guard:
+            for clip_id in removed:
+                locks.pop(clip_id, None)
         return jsonify(ok=True, removed=len(removed))
 
     @app.post("/api/clips/clear-all")
@@ -1472,6 +1540,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         removed = store.remove_by_states(list(REMOVABLE_STATES))
         for clip_id in removed:
             _delete_clip_files(clip_id)
+        with guard:
+            for clip_id in removed:
+                locks.pop(clip_id, None)
         return jsonify(ok=True, removed=len(removed))
 
     @app.post("/api/clips/<id>/review")
@@ -1686,6 +1757,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         if due_targets:
             _run_analytics_for(due_targets)
 
+    def _run_refresh_dedup(clip_id):
+        try:
+            refresh(clip_id)
+        finally:
+            with refresh_guard:
+                refresh_inflight.discard(clip_id)
+
     def refresh_processing():
         flush_post_upload_analytics()
         if not store.settings().get("armed"):
@@ -1701,7 +1779,12 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 and (not r.get("limit_check_after") or r["limit_check_after"] <= now_iso)
                 for r in results.values()
             ):
-                pool.submit(refresh, clip["id"])
+                cid = clip["id"]
+                with refresh_guard:
+                    if cid in refresh_inflight:
+                        continue
+                    refresh_inflight.add(cid)
+                pool.submit(_run_refresh_dedup, cid)
 
     inbox_dir = data / "inbox"
     inbox_dir.mkdir(exist_ok=True)

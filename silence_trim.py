@@ -70,39 +70,61 @@ def remap_cues(cues, segments, clip_start):
 
 def trim_video_to_segments(source_video, clip_start, segments, output_path, has_audio=True):
     """Render a jump-cut intermediate MP4 containing only *segments* (relative to clip_start)."""
-    parts = []
-    concat_inputs = []
-    for i, (s, e) in enumerate(segments):
-        abs_s = float(clip_start) + s
-        abs_e = float(clip_start) + e
-        parts.append(f"[0:v]trim=start={abs_s:.3f}:end={abs_e:.3f},setpts=PTS-STARTPTS[v{i}]")
-        concat_inputs.append(f"[v{i}]")
-        if has_audio:
-            parts.append(f"[0:a]atrim=start={abs_s:.3f}:end={abs_e:.3f},asetpts=PTS-STARTPTS[a{i}]")
-            concat_inputs.append(f"[a{i}]")
-    a_flag = 1 if has_audio else 0
-    parts.append(f"{''.join(concat_inputs)}concat=n={len(segments)}:v=1:a={a_flag}[vout]" + ("[aout]" if has_audio else ""))
-    graph = ";".join(parts)
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-        "-i", str(source_video),
-        "-filter_complex", graph,
-        "-map", "[vout]",
-    ]
-    if has_audio:
-        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
-    if os.name == "nt":
-        cmd += ["-c:v", "h264_mf", "-b:v", "20M"]
-    else:
-        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"]
-    cmd += ["-pix_fmt", "yuv420p", str(output_path)]
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
-    if proc.returncode != 0:
-        raise ValueError("Silence trimming failed: " + (proc.stderr.strip()[:200] or "FFmpeg error"))
+    from pathlib import Path
+    import tempfile
+
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        part_files = []
+        for i, (s, e) in enumerate(segments):
+            abs_s = float(clip_start) + s
+            seg_dur = max(0.05, float(e) - float(s))
+            part = tmp_dir / f"seg_{i:03d}.mp4"
+            in_threads = ["-threads", "1"] if cloud else []
+            cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                *in_threads,
+                "-ss", f"{abs_s:.3f}", "-i", str(source_video), "-t", f"{seg_dur:.3f}",
+            ]
+            if os.name == "nt":
+                cmd += ["-c:v", "h264_mf", "-b:v", "20M"]
+            elif cloud:
+                cmd += [
+                    "-c:v", "libx264", "-preset", "superfast", "-crf", "22",
+                    "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1",
+                    "-threads", "1",
+                ]
+            else:
+                cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "2"]
+            cmd += ["-pix_fmt", "yuv420p"]
+            if has_audio:
+                cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+            else:
+                cmd += ["-an"]
+            cmd.append(str(part))
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=flags)
+            if proc.returncode != 0 or not part.is_file():
+                raise ValueError("Silence trimming failed: " + (proc.stderr.strip()[:200] or "FFmpeg error"))
+            part_files.append(part)
+
+        concat_txt = tmp_dir / "concat.txt"
+        concat_txt.write_text(
+            "\n".join(f"file '{p.as_posix()}'" for p in part_files) + "\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+                "-c", "copy", "-movflags", "+faststart", str(output_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            creationflags=flags,
+        )
+        if proc.returncode != 0:
+            raise ValueError("Silence trimming concat failed: " + (proc.stderr.strip()[:200] or "FFmpeg error"))
     return sum(e - s for s, e in segments)

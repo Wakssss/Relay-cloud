@@ -81,8 +81,9 @@ def inspect(store, directory, clip, platform):
     # Bind human review to real bytes, all current metadata/disclosures, export evidence,
     # destination and rule revision. No approval is carried over to a changed file.
     account_id=Vault(store.directory).get(platform,{}).get('id') if platform!='tiktok' else None
+    compliance_settings={'instagram_auto_trending_audio':bool(store.settings().get('instagram_auto_trending_audio',False))} if platform=='instagram' else {}
     binding=[plan['rules_hash'],digest,meta,platform,account_id,export,
-             {k:clip.get(k) for k in ('made_for_kids','visibility','ai_generated','paid_promotion','own_brand','cover','cover_time','instagram_cover_url')},store.settings()]
+             {k:clip.get(k) for k in ('made_for_kids','visibility','ai_generated','paid_promotion','own_brand','cover','cover_time','instagram_cover_url')},compliance_settings]
     key=hashlib.sha256(json.dumps(binding,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     review=(clip.get('campaign_reviews') or {}).get(platform,{})
     approved=not errors and review.get('key')==key and all(review.get('checks',{}).get(i['id']) is True for i in items)

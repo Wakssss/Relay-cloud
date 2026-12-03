@@ -156,7 +156,8 @@ def install(app,store,data,ctx):
             provenance={'source_id':id,'moment_id':entry['moment']['id'],'export_id':export_id,'variant':variant,'campaign':plan,'automatic':True,'features':entry.get('engagement_features')}
             # Recover an import whose final receipt write was interrupted; never duplicate it.
             existing=next((c for c in store.clips() if all((c.get('studio_provenance') or {}).get(k)==v for k,v in {'source_id':id,'export_id':export_id,'variant':variant}.items())),None)
-            clip_id=existing['id'] if existing else ctx['import_export'](ctx['root']/id/export_id/(variant+'.mp4'),entry['moment']['hook'],source['filename'],body.get('platforms',[]),provenance)
-            entry.update(automatic_decision='accepted',decided_at=now(),review_archived_at=now(),editorial_review={'kind':'owner_review','confirmed_at':now()},library_receipts=[{'clip_id':clip_id,'variant':variant,'added_at':now()}])
+            platforms = body['platforms'] if isinstance(body.get('platforms'), list) else store.settings().get('platforms', [])
+            clip_id=existing['id'] if existing else ctx['import_export'](ctx['root']/id/export_id/(variant+'.mp4'),entry['moment']['hook'],source['filename'],platforms,provenance)
+            entry.update(automatic_decision='accepted',decided_at=now(),review_archived_at=now(),sent_clip_id=clip_id,editorial_review={'kind':'owner_review','confirmed_at':now()},library_receipts=[{'clip_id':clip_id,'variant':variant,'added_at':now()}])
             record_decision(source,entry,'keep');save(source)
         return jsonify(ok=True,id=clip_id)

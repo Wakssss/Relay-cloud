@@ -150,7 +150,7 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, file
             end = max(0.0, min(duration, float(item["end"])))
         except (KeyError, TypeError, ValueError):
             continue
-        if end - start < 3 or end - start > max(maximum + 2, 180):
+        if end - start < max(3.0, minimum - 2.0) or end - start > min(maximum + 2.0, 180.0):
             continue
         # Avoid overlapping already-excluded or already-picked moments
         if any(

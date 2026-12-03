@@ -13,27 +13,42 @@ def analyze_audio_energy(video_path):
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None
+    sr = 8000
+    chunk_bytes = sr * 4
+    rms_vals = []
+    proc = None
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-i", str(video_path), "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-",
+                "-i", str(video_path), "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-",
             ],
-            capture_output=True,
-            timeout=120,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
+        buf = bytearray()
+        while True:
+            data = proc.stdout.read(chunk_bytes)
+            if not data:
+                break
+            buf.extend(data)
+            while len(buf) >= chunk_bytes:
+                sec = np.frombuffer(bytes(buf[:chunk_bytes]), dtype=np.float32)
+                rms_vals.append(float(np.sqrt(float(np.mean(sec * sec)) + 1e-12)))
+                del buf[:chunk_bytes]
+        proc.wait(timeout=30)
     except Exception:
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
         return None
-    if proc.returncode != 0 or len(proc.stdout) < 8000 * 4:
+    if proc.returncode != 0 or len(rms_vals) < 3:
         return None
-    samples = np.frombuffer(proc.stdout, dtype=np.float32)
-    sr = 8000
-    secs = len(samples) // sr
-    if secs < 3:
-        return None
-    frames = samples[: secs * sr].reshape(secs, sr)
-    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    rms = np.asarray(rms_vals, dtype=np.float32)
     db = np.clip(20.0 * np.log10(rms), -60.0, 0.0)
     active = db[db > -50.0]
     baseline = float(np.median(active)) if len(active) else float(np.median(db))
