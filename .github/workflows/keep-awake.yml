@@ -4,7 +4,7 @@ name: Keep Render awake
 # GitHub's scheduler can run a few minutes late, so this keeps the server awake most of the time.
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 jobs:

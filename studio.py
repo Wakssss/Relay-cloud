@@ -458,10 +458,22 @@ def render_pair(source, moment, folder, with_captions=True):
     src_h=int(source.get('info',{}).get('height',0) or 0)
     facecam=None
     use_split_screen=False
-    if src_w>src_h and src_w>=640 and moment.get('streamer_split',True) is not False and (not plan or plan.get('layout')!='fit') and not moment.get('auto_reframe'):
+    fc_override=str(moment.get('facecam_corner') or 'auto').strip().lower()
+    if src_w>src_h and src_w>=640 and fc_override!='off' and moment.get('streamer_split',True) is not False and (not plan or plan.get('layout')!='fit') and not moment.get('auto_reframe'):
         try:
-            from streamer_cover import detect_facecam, is_gaming_source, clip_has_corner_facecam
-            if is_gaming_source(source, moment=moment, cues=cues or source.get('cues')):
+            from streamer_cover import detect_facecam, is_gaming_source, clip_has_corner_facecam, manual_facecam_box
+            if fc_override in ('top-left','top-right','bottom-left','bottom-right'):
+                cached_fc=source.get('facecam')
+                if cached_fc and cached_fc.get('corner')==fc_override:
+                    facecam=cached_fc
+                else:
+                    auto_fc=detect_facecam(source['video'],moment['start'],moment['end'],folder,source_duration=source.get('info',{}).get('duration'))
+                    if auto_fc and auto_fc.get('corner')==fc_override:
+                        facecam=auto_fc
+                        source['facecam']=auto_fc
+                    else:
+                        facecam=manual_facecam_box(src_w,src_h,fc_override)
+            elif is_gaming_source(source, moment=moment, cues=cues or source.get('cues')):
                 facecam=source.get('facecam')
                 if not facecam:
                     facecam=detect_facecam(source['video'],moment['start'],moment['end'],folder,source_duration=source.get('info',{}).get('duration'))
@@ -1484,6 +1496,31 @@ def install_studio(app, store, data, import_export, vault=None):
             if with_captions and not source.get("cues"): raise ValueError("Transcribe or import an SRT first, or turn captions off.")
             if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES: raise ValueError("Free at least 250 MB before rendering.")
             export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"captions":with_captions,"editorial_review":editorial_review,"warnings":[],"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
+            # Auto-snap start/end slightly to avoid slicing mid-word across a subtitle cue.
+            if source.get("cues"):
+                src_dur = float(source["info"].get("duration") or export["moment"]["end"])
+                max_allowed = float((plan or {}).get("max_seconds") or 60.0)
+                s_t = float(export["moment"]["start"])
+                e_t = float(export["moment"]["end"])
+                for c in source["cues"]:
+                    cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
+                    if cs < s_t < ce and (s_t - cs) <= 0.65:
+                        cand_s = max(0.0, round(cs - 0.04, 3))
+                        if e_t - cand_s <= max_allowed:
+                            s_t = cand_s
+                    if cs < e_t < ce and (ce - e_t) <= 0.85:
+                        cand_e = min(src_dur, round(ce + 0.08, 3))
+                        if cand_e - s_t <= max_allowed:
+                            e_t = cand_e
+                export["moment"]["start"] = s_t
+                export["moment"]["end"] = e_t
+            fc_corner = str(body.get('facecam_corner') or export['moment'].get('facecam_corner') or 'auto').strip().lower()
+            if fc_corner in ('auto', 'top-left', 'top-right', 'bottom-left', 'bottom-right', 'off'):
+                export['moment']['facecam_corner'] = fc_corner
+                if fc_corner == 'off':
+                    export['moment']['streamer_split'] = False
+                elif fc_corner != 'auto':
+                    export['moment']['streamer_split'] = True
             export['moment']['auto_reframe']=bool(body.get('auto_reframe'))
             export['moment']['trim_silence']=bool(body.get('trim_silence'))
             export['moment']['caption_style']=reserve_caption_style(store) if with_captions else caption_style

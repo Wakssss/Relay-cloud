@@ -520,6 +520,25 @@ def detect_facecam(source_video, start, end, tmp_dir, source_duration=None):
     return {"corner": best_corner, "box": full_box}
 
 
+def manual_facecam_box(src_w, src_h, corner):
+    """Build a clean standard streamer webcam crop box for an explicit user-selected corner (handles green-screen & <60s clips)."""
+    c = str(corner or "").strip().lower()
+    if c not in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        return None
+    w, h = int(src_w or 0), int(src_h or 0)
+    if w <= h or w < 320:
+        return None
+    bw = int(round(w * 0.24))
+    bh = int(round(h * 0.38))
+    mx = max(8, int(round(w * 0.012)))
+    my = max(8, int(round(h * 0.016)))
+    x1 = mx if "left" in c else max(0, w - bw - mx)
+    y1 = my if "top" in c else max(0, h - bh - my)
+    x2 = min(w, x1 + bw)
+    y2 = min(h, y1 + bh)
+    return {"corner": c, "box": (x1, y1, x2, y2), "manual": True}
+
+
 def clip_has_corner_facecam(source_video, start, end, facecam, tmp_dir):
     """Verify the corner facecam is actually active inside THIS specific clip window (rejects full-screen cam & cam-off segments)."""
     if not facecam or not facecam.get("box") or not shutil.which("ffmpeg"):
