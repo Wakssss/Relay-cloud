@@ -1335,8 +1335,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             cat_info = detect_category_info(clip=clip)
             m["youtube_category_id"] = cat_info["id"]
             m["youtube_category_name"] = cat_info["name"]
+            if "description" in body and "youtube_description" not in body:
+                m["youtube_description"] = lowercase_hashtags(str(body.get("description") or "").strip())
+            if m.get("youtube_description"):
+                m["description"] = m["youtube_description"]
             t = float(body.get("cover_time", clip.get("cover_time", 0.0)))
-            if not 0 <= t < clip["info"]["duration"]:
+            dur_val = float((clip.get("info") or {}).get("duration") or 0.0)
+            if t < 0 or (dur_val > 0 and t >= dur_val):
                 raise ValueError("Choose a cover time inside the video.")
             url = str(
                 body.get("instagram_cover_url", clip.get("instagram_cover_url", ""))
@@ -1357,13 +1362,22 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clip["instagram_cover_url"] = url
             option_id=body.get('thumbnail_option','')
             option=thumbnail_option(clip,option_id) if option_id else None
+            cover_requested = (
+                bool(option_id)
+                or ("cover_time" in body and abs(t - float(clip.get("cover_time") or 0.0)) >= 0.001)
+                or ("cover_text" in body)
+                or ("plain_cover" in body)
+            )
             if option and abs(t-option['time'])<.001 and (plain or m['cover_text']==option['text']) and plain==bool(option.get('plain',False)):
                 clip.update(cover=option['path'],cover_time=option['time'],thumbnail_option_id=option_id)
                 sel = dict(clip.get('thumbnail_selection') or {})
                 sel.update(plain=plain, selected_time=option['time'], text='' if plain else option.get('text', m['cover_text']))
                 clip['thumbnail_selection'] = sel
-            else:
+            elif cover_requested:
+                if not Path(clip.get('video') or '').is_file() and clip.get('drive_file_id'):
+                    clip = drive_sync.ensure_clip_local(clip, need_cover=False)
                 clip_dir = Path(clip['video']).parent
+                clip_dir.mkdir(parents=True, exist_ok=True)
                 folder=clip_dir/('thumbnail-manual-'+uuid.uuid4().hex);folder.mkdir()
                 sel=dict(clip.get('thumbnail_selection') or {})
                 facecam=sel.get('streamer_facecam')
