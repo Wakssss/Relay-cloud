@@ -90,6 +90,57 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         with guard:
             return locks.setdefault(id, threading.Lock())
 
+    def _score_to_stars(score):
+        try:
+            val = float(score)
+        except Exception:
+            return 3
+        if val >= 9.0:
+            return 5
+        if val >= 7.0:
+            return 4
+        if val >= 5.0:
+            return 3
+        if val >= 3.0:
+            return 2
+        return 1
+
+    def _compute_ai_star_rating(clip):
+        review = clip.get("prepost_review")
+        if isinstance(review, dict) and review.get("score") is not None:
+            return _score_to_stars(review.get("score"))
+        stored = clip.get("ai_star_rating")
+        if isinstance(stored, int) and 1 <= stored <= 5:
+            return stored
+        score = 6.2
+        info = clip.get("info") or {}
+        dur = float(info.get("duration") or 0)
+        if 12 <= dur <= 45:
+            score += 1.2
+        elif 45 < dur <= 65:
+            score += 0.6
+        elif dur > 65:
+            score -= 0.8
+        elif 0 < dur < 8:
+            score -= 0.6
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        if max(w, h) >= 1920 and min(w, h) >= 1080:
+            score += 0.6
+        meta = clip.get("metadata") or {}
+        title = str(meta.get("youtube_title") or meta.get("title") or "").strip()
+        if len(title) >= 12:
+            score += 0.4
+            if "?" in title or "!" in title or any(k in title.lower() for k in ("why", "how", "wait", "crazy", "insane", "never", "wrong", "stole", "trapped")):
+                score += 0.4
+        elif len(title) < 6:
+            score -= 0.6
+        if str(meta.get("cover_text") or "").strip():
+            score += 0.4
+        if str(meta.get("youtube_description") or meta.get("description") or "").strip():
+            score += 0.3
+        return _score_to_stars(max(1.0, min(10.0, score)))
+
     def public(clip):
         result={k:v for k,v in clip.items() if k not in ('video','cover','thumbnail_options','thumbnail_history','library_transcript','title_options_history')}
         result['thumbnail_options']=[{k:v for k,v in option.items() if k!='path'} for option in clip.get('thumbnail_options',[])]
@@ -104,6 +155,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if reason:result['music_blocked_reason']=reason
         except Exception:
             pass
+        ai_stars = _compute_ai_star_rating(clip)
+        raw_user = clip.get('user_star_rating')
+        user_stars = int(raw_user) if isinstance(raw_user, (int, float)) and 1 <= int(raw_user) <= 5 else None
+        result['ai_star_rating'] = ai_stars
+        result['user_star_rating'] = user_stars
+        result['star_rating'] = user_stars if user_stars is not None else ai_stars
+        result['star_rating_source'] = 'user' if user_stars is not None else 'ai'
         return result
 
     def persist(clip):
@@ -1626,8 +1684,43 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             latest = store.get(id)
             if latest:
                 latest["prepost_review"] = review
+                latest["ai_star_rating"] = _score_to_stars(review.get("score"))
                 persist(latest)
-        return jsonify(ok=True, review=review)
+                pub = public(latest)
+            else:
+                pub = None
+        return jsonify(ok=True, review=review, clip=pub)
+
+    @app.post("/api/clips/<id>/rating")
+    def rate_clip_route(id):
+        body = request.get_json(silent=True) or {}
+        raw = body.get("rating")
+        if raw is None or raw == "" or raw == 0:
+            new_rating = None
+        else:
+            try:
+                val = int(raw)
+            except Exception:
+                raise ValueError("Star rating must be an integer from 1 to 5, or null to reset.")
+            if val < 1 or val > 5:
+                raise ValueError("Star rating must be between 1 and 5.")
+            new_rating = val
+        with lock_for(id):
+            clip = require_clip(id)
+            if new_rating is None:
+                clip.pop("user_star_rating", None)
+            else:
+                clip["user_star_rating"] = new_rating
+            persist(clip)
+            pub = public(clip)
+        return jsonify(
+            ok=True,
+            clip=pub,
+            star_rating=pub["star_rating"],
+            ai_star_rating=pub["ai_star_rating"],
+            user_star_rating=pub["user_star_rating"],
+            star_rating_source=pub["star_rating_source"],
+        )
 
     @app.post("/api/clips/<id>/submit")
     def submit_route(id):
