@@ -1046,7 +1046,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def cover(id):
         clip = require_clip(id)
         if not Path(clip["cover"]).exists() and clip.get("drive_file_id"):
-            clip = drive_sync.ensure_clip_local(clip, need_cover=True)
+            clip = drive_sync.ensure_cover_local(clip)
         if not Path(clip["cover"]).exists():
             abort(404)
         resp = send_file(clip["cover"], mimetype="image/jpeg",as_attachment=request.args.get("download")=="1",download_name="cover-"+id[:8]+".jpg")

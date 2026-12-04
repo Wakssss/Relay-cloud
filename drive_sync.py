@@ -281,7 +281,7 @@ class DriveSync:
         while True:
             params = {
                 "q": f"'{folder_id}' in parents and trashed = false",
-                "fields": "nextPageToken, files(id, name, size, mimeType, modifiedTime)",
+                "fields": "nextPageToken, files(id, name, size, mimeType, modifiedTime, thumbnailLink)",
                 "pageSize": 200,
                 "supportsAllDrives": "true",
                 "includeItemsFromAllDrives": "true",
@@ -698,6 +698,55 @@ class DriveSync:
         self.start_worker()
         threading.Thread(target=self.restore_and_sync_now, daemon=True, name="drive-restore").start()
 
+    def _fetch_drive_thumbnail(self, file_id: str, dest: Path) -> bool:
+        try:
+            r = requests.get(
+                f"{DRIVE_API}/files/{file_id}",
+                headers=self._auth_headers(),
+                params={"fields": "thumbnailLink", "supportsAllDrives": "true"},
+                timeout=15,
+            )
+            if r.status_code >= 400:
+                return False
+            link = (r.json() or {}).get("thumbnailLink") or ""
+            if not link:
+                return False
+            hi_link = re.sub(r"=s\d+$", "=s720", link)
+            img = requests.get(hi_link, headers=self._auth_headers(), timeout=20)
+            if img.status_code >= 400 or len(img.content) < 512:
+                img = requests.get(link, headers=self._auth_headers(), timeout=20)
+            if img.status_code >= 400 or len(img.content) < 512:
+                return False
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(".jpg.part")
+            tmp.write_bytes(img.content)
+            os.replace(tmp, dest)
+            return True
+        except Exception:
+            return False
+
+    def ensure_cover_local(self, clip: dict) -> dict:
+        """Fetch a lightweight cover thumbnail from Drive without downloading the full MP4 first."""
+        if not clip or not clip.get("drive_file_id"):
+            return clip
+        cid = clip["id"]
+        cpath = Path(clip.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
+        if cpath.is_file():
+            return clip
+        if not self.configured():
+            return clip
+        with self._clip_lock(cid):
+            fresh = self.store.get(cid) or clip
+            cpath = Path(fresh.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
+            if cpath.is_file():
+                return fresh
+            if self._fetch_drive_thumbnail(fresh["drive_file_id"], cpath):
+                fresh["cover"] = str(cpath)
+                self.store.save(fresh)
+                return fresh
+        # Fallback: download MP4 and render cover locally
+        return self.ensure_clip_local(clip, need_cover=True)
+
     def ensure_clip_local(self, clip: dict, need_cover: bool = False) -> dict:
         """Lazily download a Drive-backed clip MP4 (and generate cover if missing) on demand."""
         if not clip or not clip.get("drive_file_id"):
@@ -727,15 +776,25 @@ class DriveSync:
             if need_cover and not cpath.is_file() and vpath.is_file():
                 try:
                     from content import make_cover
-                    fresh["cover"] = str(cpath)
-                    make_cover(
-                        str(vpath),
-                        str(cpath),
-                        fresh.get("metadata", {}).get("cover_text") or fresh.get("metadata", {}).get("youtube_title") or "",
-                        fresh.get("cover_time") or 1.0,
-                        fresh.get("info", {}),
+                    cpath.parent.mkdir(parents=True, exist_ok=True)
+                    cover_text = (
+                        fresh.get("metadata", {}).get("cover_text")
+                        or fresh.get("metadata", {}).get("youtube_title")
+                        or ""
                     )
-                except Exception:
-                    pass
+                    made_path, made_time = make_cover(
+                        str(vpath),
+                        cpath.parent,
+                        fresh.get("info", {}),
+                        cover_text,
+                        selected=float(fresh.get("cover_time") or 1.0),
+                    )
+                    if made_path and Path(made_path).is_file():
+                        if Path(made_path) != cpath:
+                            os.replace(made_path, cpath)
+                        fresh["cover"] = str(cpath)
+                        fresh["cover_time"] = made_time
+                except Exception as exc:
+                    self._log(f"Cover generation fallback failed for {cid}: {exc}")
             self.store.save(fresh)
             return fresh
