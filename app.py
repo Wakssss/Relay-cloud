@@ -141,6 +141,213 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             score += 0.3
         return _score_to_stars(max(1.0, min(10.0, score)))
 
+    def _parse_iso_dt(value):
+        if not value:
+            return None
+        try:
+            text = str(value).strip()
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            dt = datetime.fromisoformat(text)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except Exception:
+            return None
+
+    def _fmt_compact(n):
+        if n is None:
+            return "0"
+        if n >= 1_000_000:
+            return f"{n / 1_000_000:.1f}M"
+        if n >= 1_000:
+            return f"{n / 1_000:.1f}K"
+        return str(int(round(n)))
+
+    def _compute_final_analytics_rating(clip):
+        results = clip.get("results") or {}
+        posted_entries = []
+        for plat in ("youtube", "instagram"):
+            r = results.get(plat)
+            if not isinstance(r, dict):
+                continue
+            vid = r.get("video_id" if plat == "youtube" else "media_id")
+            if vid:
+                posted_entries.append((plat, str(r.get("account_id") or ""), str(vid), r))
+        is_posted_state = str(clip.get("state") or "").lower() in (
+            "published",
+            "complete",
+            "uploaded_unlisted",
+            "uploaded_private",
+        )
+        if not posted_entries and not is_posted_state:
+            return None
+
+        published_dt = None
+        views_total = 0
+        likes_total = 0
+        comments_total = 0
+        shares_total = 0
+        saves_total = 0
+        has_views = False
+        has_any_metrics = False
+        retention_vals = []
+
+        # Collect published_at and analytics snapshots from SQLite
+        try:
+            with store.connect() as db:
+                for plat, acct_id, vid, receipt in posted_entries:
+                    dt_cand = _parse_iso_dt(receipt.get("published_at") or receipt.get("completed_at"))
+                    if dt_cand and (published_dt is None or dt_cand < published_dt):
+                        published_dt = dt_cand
+                    metrics = {}
+                    if acct_id:
+                        snap_key = f"{plat}:{acct_id}:{vid}"
+                        try:
+                            row = db.execute("SELECT body FROM analytics_snapshots WHERE id=?", (snap_key,)).fetchone()
+                            if row:
+                                body = json.loads(row["body"])
+                                if isinstance(body.get("metrics"), dict):
+                                    metrics.update(body["metrics"])
+                        except Exception:
+                            pass
+                        try:
+                            row = db.execute(
+                                "SELECT body FROM auto_videos WHERE channel=? AND video=?",
+                                (f"{plat}:{acct_id}", vid),
+                            ).fetchone()
+                            if row:
+                                body = json.loads(row["body"])
+                                dt_auto = _parse_iso_dt(body.get("published_at"))
+                                if dt_auto and (published_dt is None or dt_auto < published_dt):
+                                    published_dt = dt_auto
+                                am = body.get("metrics") or {}
+                                for k, v in am.items():
+                                    if v is not None and metrics.get(k) is None:
+                                        metrics[k] = v
+                        except Exception:
+                            pass
+                    dt_m = _parse_iso_dt(metrics.get("published_at"))
+                    if dt_m and (published_dt is None or dt_m < published_dt):
+                        published_dt = dt_m
+                    v_val = metrics.get("views")
+                    if v_val is None:
+                        v_val = metrics.get("engaged_views")
+                    if v_val is None:
+                        v_val = metrics.get("report_views")
+                    if isinstance(v_val, (int, float)) and v_val >= 0:
+                        views_total += int(v_val)
+                        has_views = True
+                        has_any_metrics = True
+                    for k, target in (("likes", "likes"), ("comments", "comments"), ("shares", "shares"), ("saves", "saves")):
+                        val = metrics.get(k)
+                        if isinstance(val, (int, float)) and val >= 0:
+                            has_any_metrics = True
+                            if target == "likes":
+                                likes_total += int(val)
+                            elif target == "comments":
+                                comments_total += int(val)
+                            elif target == "shares":
+                                shares_total += int(val)
+                            elif target == "saves":
+                                saves_total += int(val)
+                    ret = metrics.get("average_view_percentage")
+                    if isinstance(ret, (int, float)) and ret > 0:
+                        retention_vals.append(float(ret))
+        except Exception:
+            pass
+
+        if published_dt is None:
+            published_dt = _parse_iso_dt(clip.get("submitted_at") or clip.get("created_at"))
+        if published_dt is None:
+            return None
+
+        now = datetime.now(timezone.utc)
+        hours_since = max(0.0, (now - published_dt).total_seconds() / 3600.0)
+        breathing_hours = 48.0
+        hours_remaining = max(0.0, breathing_hours - hours_since)
+
+        base = {
+            "published_at": published_dt.isoformat(),
+            "hours_since_post": round(hours_since, 1),
+            "hours_remaining": round(hours_remaining, 1),
+            "views": views_total if has_views else None,
+            "likes": likes_total if has_any_metrics else None,
+            "comments": comments_total if has_any_metrics else None,
+        }
+
+        if hours_since < breathing_hours:
+            base["status"] = "breathing"
+            base["stars"] = None
+            base["engagement_rate"] = None
+            base["summary"] = f"Final rating in {max(1, int(round(hours_remaining)))}h (48h window)"
+            return base
+
+        if not has_any_metrics:
+            base["status"] = "pending_metrics"
+            base["stars"] = None
+            base["engagement_rate"] = None
+            base["summary"] = "48h reached — refresh Analytics to finalize"
+            return base
+
+        # Compute 1-5 final star score from real 48h+ analytics
+        eng_rate = None
+        if has_views:
+            if views_total >= 50_000:
+                score = 5.0
+            elif views_total >= 10_000:
+                score = 4.5
+            elif views_total >= 2_500:
+                score = 4.0
+            elif views_total >= 1_000:
+                score = 3.5
+            elif views_total >= 300:
+                score = 3.0
+            elif views_total >= 100:
+                score = 2.0
+            else:
+                score = 1.5
+            weighted_eng = likes_total + comments_total * 2 + shares_total * 3 + saves_total * 2
+            eng_pct = (100.0 * weighted_eng / max(1, views_total)) if views_total > 0 else 0.0
+            eng_rate = round(eng_pct, 1)
+            if eng_pct >= 8.0:
+                score += 0.7
+            elif eng_pct >= 4.0:
+                score += 0.4
+            elif eng_pct >= 2.0:
+                score += 0.15
+            elif views_total >= 200 and eng_pct < 0.5:
+                score -= 0.4
+            if retention_vals:
+                avg_ret = sum(retention_vals) / len(retention_vals)
+                if avg_ret >= 85.0:
+                    score += 0.5
+                elif avg_ret >= 65.0:
+                    score += 0.2
+                elif avg_ret < 40.0:
+                    score -= 0.4
+            stars = max(1, min(5, int(round(score))))
+            summary = f"{_fmt_compact(views_total)} views · {_fmt_compact(likes_total)} likes · {eng_rate}% eng"
+        else:
+            interactions = likes_total + comments_total * 2
+            if interactions >= 500:
+                stars = 5
+            elif interactions >= 100:
+                stars = 4
+            elif interactions >= 25:
+                stars = 3
+            elif interactions >= 5:
+                stars = 2
+            else:
+                stars = 1
+            summary = f"{_fmt_compact(likes_total)} likes · {_fmt_compact(comments_total)} comments"
+
+        base["status"] = "final"
+        base["stars"] = stars
+        base["engagement_rate"] = eng_rate
+        base["summary"] = summary
+        return base
+
     def public(clip):
         result={k:v for k,v in clip.items() if k not in ('video','cover','thumbnail_options','thumbnail_history','library_transcript','title_options_history')}
         result['thumbnail_options']=[{k:v for k,v in option.items() if k!='path'} for option in clip.get('thumbnail_options',[])]
@@ -158,10 +365,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         ai_stars = _compute_ai_star_rating(clip)
         raw_user = clip.get('user_star_rating')
         user_stars = int(raw_user) if isinstance(raw_user, (int, float)) and 1 <= int(raw_user) <= 5 else None
+        final_rating = _compute_final_analytics_rating(clip)
         result['ai_star_rating'] = ai_stars
         result['user_star_rating'] = user_stars
-        result['star_rating'] = user_stars if user_stars is not None else ai_stars
-        result['star_rating_source'] = 'user' if user_stars is not None else 'ai'
+        result['final_rating'] = final_rating
+        if user_stars is not None:
+            result['star_rating'] = user_stars
+            result['star_rating_source'] = 'user'
+        elif isinstance(final_rating, dict) and final_rating.get('status') == 'final' and final_rating.get('stars'):
+            result['star_rating'] = int(final_rating['stars'])
+            result['star_rating_source'] = 'analytics'
+        else:
+            result['star_rating'] = ai_stars
+            result['star_rating_source'] = 'ai'
         return result
 
     def persist(clip):
