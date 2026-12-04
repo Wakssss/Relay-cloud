@@ -166,6 +166,7 @@ class Vault:
         self.path = Path(directory) / "direct-credentials.enc"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.on_change = None
 
     def _fernet(self):
         import base64
@@ -213,6 +214,7 @@ class Vault:
             return copy.deepcopy(self._read().get(name, default))
 
     def set(self, name, value):
+        cb = None
         with self.lock:
             values = self._read()
             if value is None:
@@ -224,3 +226,9 @@ class Vault:
             if os.name != "nt":
                 temporary.chmod(0o600)
             os.replace(temporary, self.path)
+            cb = self.on_change
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass

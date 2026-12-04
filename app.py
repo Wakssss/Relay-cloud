@@ -72,6 +72,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             return tempfile.TemporaryFile(mode="rb+", dir=data / "tmp")
 
     app.request_class = LocalUploadRequest
+    from drive_sync import DriveSync
+    drive_sync = DriveSync(store, vault, data, logger=app.logger)
+    vault.on_change = drive_sync.mark_state_dirty
     app.config.update(
         MAX_CONTENT_LENGTH=1024 * 1024 * 1024,
         STORE=store,
@@ -79,6 +82,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         DATA=data,
         POOL=pool,
         POST_LAB=post_lab,
+        DRIVE_SYNC=drive_sync,
     )
     install_connections(app, vault, store, provider_factory, session=oauth_session)
 
@@ -116,6 +120,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             json.dumps(public(clip), indent=2, ensure_ascii=False), encoding="utf-8"
         )
         os.replace(temp, folder / "receipt.json")
+        drive_sync.mark_state_dirty()
 
     def process(id, resume=False, scheduled=False):
         with lock_for(id):
@@ -156,6 +161,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clip["state"] = "submitting"
             clip["error"] = ""
             clip.setdefault("submitted_at", datetime.now(timezone.utc).isoformat())
+            clip = drive_sync.ensure_clip_local(clip, need_cover=True)
             persist(clip)
             publisher = provider_factory(vault)
             publisher.permit = lambda: bool(store.settings().get("armed"))
@@ -308,6 +314,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 clip.update(generate_thumbnail(clip, store, vault=vault))
                 clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip["platforms"] else "manual_ready"
                 persist(clip)
+                drive_sync.enqueue_clip_backup(clip["id"])
             except Exception as exc:
                 clip.update(
                     state="invalid",
@@ -593,6 +600,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             settings=saved_settings,
             accounts=accounts,
             ai=get_ai_settings(vault),
+            drive=drive_sync.status(),
             setup={
                 "youtube_configured": bool(vault.get("youtube_config")),
                 "meta_app_id": meta.get("app_id", ""),
@@ -914,6 +922,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 "payout_entries": payout_entries[:200],
             }
         )
+        drive_sync.mark_state_dirty()
         return jsonify(ok=True)
 
     @app.get("/setup")
@@ -1036,6 +1045,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.get("/api/clips/<id>/cover")
     def cover(id):
         clip = require_clip(id)
+        if not Path(clip["cover"]).exists() and clip.get("drive_file_id"):
+            clip = drive_sync.ensure_clip_local(clip, need_cover=True)
         if not Path(clip["cover"]).exists():
             abort(404)
         resp = send_file(clip["cover"], mimetype="image/jpeg",as_attachment=request.args.get("download")=="1",download_name="cover-"+id[:8]+".jpg")
@@ -1044,8 +1055,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.get("/api/clips/<id>/video")
     def video(id):
+        clip = require_clip(id)
+        if not Path(clip["video"]).exists() and clip.get("drive_file_id"):
+            clip = drive_sync.ensure_clip_local(clip, need_cover=False)
+        if not Path(clip["video"]).exists():
+            abort(404)
         resp = send_file(
-            require_clip(id)["video"], mimetype="video/mp4", conditional=True
+            clip["video"], mimetype="video/mp4", conditional=True
         )
         resp.headers["Cache-Control"] = "no-store, max-age=0"
         return resp
@@ -1521,6 +1537,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             _delete_clip_files(id)
         with guard:
             locks.pop(id, None)
+        drive_sync.mark_state_dirty()
         return jsonify(ok=True)
 
     @app.post("/api/clips/clear-finished")
@@ -1532,6 +1549,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         with guard:
             for clip_id in removed:
                 locks.pop(clip_id, None)
+        if removed:
+            drive_sync.mark_state_dirty()
         return jsonify(ok=True, removed=len(removed))
 
     @app.post("/api/clips/clear-all")
@@ -1543,6 +1562,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         with guard:
             for clip_id in removed:
                 locks.pop(clip_id, None)
+        if removed:
+            drive_sync.mark_state_dirty()
         return jsonify(ok=True, removed=len(removed))
 
     @app.post("/api/clips/<id>/review")
@@ -1865,6 +1886,31 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def scan_inbox_route():
         count = scan_inbox(immediate=True)
         return jsonify(ok=True, imported=count)
+
+    @app.get("/api/drive/status")
+    def drive_status_route():
+        return jsonify(drive_sync.status())
+
+    @app.post("/api/drive/config")
+    def drive_config_route():
+        body = request.get_json(silent=True) or {}
+        status = drive_sync.save_config(body)
+        return jsonify(ok=True, drive=status)
+
+    @app.post("/api/drive/sync")
+    def drive_sync_route():
+        if not drive_sync.configured():
+            raise ValueError("Google Drive persistence is not configured yet.")
+        res = drive_sync.restore_and_sync_now()
+        # Also enqueue any local clips not yet backed up to Drive
+        for c in store.clips():
+            if not c.get("drive_file_id") and Path(c.get("video") or "").is_file():
+                drive_sync.enqueue_clip_backup(c["id"])
+        drive_sync.mark_state_dirty()
+        return jsonify(**res, drive=drive_sync.status())
+
+    if drive_sync.configured():
+        drive_sync.trigger_sync_async()
 
     app.extensions["run_schedules"] = run_schedules
     app.extensions["refresh_processing"] = refresh_processing
