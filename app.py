@@ -854,6 +854,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 store.add(clip)
             except sqlite3.IntegrityError:
                 raise ValueError("This video is already in your library.") from None
+            drive_sync.unmark_deleted(filename=clip.get("filename", ""))
             persist(clip)
             return jsonify(ok=True, id=clip_id, clip=public(clip)), 201
         except Exception:
@@ -1003,6 +1004,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             raise ValueError(
                 "This exact video is already in your library. Open the existing entry to avoid duplicates."
             ) from None
+        drive_sync.unmark_deleted(filename=clip.get("filename", ""))
         pool.submit(prepare, id)
         return jsonify(id=id), 202
 
@@ -1173,6 +1175,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clip = require_clip(id)
             if clip["state"] not in ("ready", "blocked", "manual_ready"):
                 raise ValueError("Only prepared, unsubmitted videos can have background music edited.")
+            if not Path(clip.get("video") or "").is_file() and clip.get("drive_file_id"):
+                clip = drive_sync.ensure_clip_local(clip, need_cover=False)
             if body.get("remove"):
                 from background_music import remove_music_from_clip
                 new_info = remove_music_from_clip(clip)
@@ -1233,9 +1237,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 if not clip:
                     return
                 try:
+                    if not Path(clip.get('video') or '').is_file() and clip.get('drive_file_id'):
+                        clip = drive_sync.ensure_clip_local(clip, need_cover=False)
                     from thumbnail_selection import transcript_cues
                     from title_suggestions import best_title
-                    folder=Path(clip['video']).parent/('titles-'+uuid.uuid4().hex);folder.mkdir()
+                    folder=Path(clip['video']).parent/('titles-'+uuid.uuid4().hex);folder.mkdir(parents=True,exist_ok=True)
                     cues,origin=transcript_cues(clip,store,folder,vault=vault)
                     rec_title,rec_cover,options=best_title(clip,cues)
                     clip.setdefault('title_options_history',[]).append(clip.get('title_options',[]))
@@ -1284,9 +1290,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 if not clip:
                     return
                 try:
+                    if not Path(clip.get('video') or '').is_file() and clip.get('drive_file_id'):
+                        clip = drive_sync.ensure_clip_local(clip, need_cover=False)
                     from thumbnail_selection import generate_thumbnail
                     res = generate_thumbnail(clip,store,plain_override=plain_override,reset_history=reset_history,vault=vault)
                     clip.update(res)
+                    clip['custom_cover'] = True
+                    clip.pop('drive_cover_file_id', None)
                     if res.get('thumbnail_selection',{}).get('text'):
                         clip['metadata']['cover_text'] = res['thumbnail_selection']['text']
                     clip.pop('error',None)
@@ -1369,7 +1379,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 or ("plain_cover" in body)
             )
             if option and abs(t-option['time'])<.001 and (plain or m['cover_text']==option['text']) and plain==bool(option.get('plain',False)):
-                clip.update(cover=option['path'],cover_time=option['time'],thumbnail_option_id=option_id)
+                clip.update(cover=option['path'],cover_time=option['time'],thumbnail_option_id=option_id,custom_cover=True)
+                clip.pop('drive_cover_file_id', None)
                 sel = dict(clip.get('thumbnail_selection') or {})
                 sel.update(plain=plain, selected_time=option['time'], text='' if plain else option.get('text', m['cover_text']))
                 clip['thumbnail_selection'] = sel
@@ -1397,8 +1408,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     except Exception:
                         used_streamer=False
                 if not used_streamer:
-                    clip['cover_time']=make_cover(clip['video'],folder,clip['info'],'' if plain else m['cover_text'],selected=t,plain=plain)
-                clip['cover']=str(folder/'cover.jpg');clip.pop('thumbnail_option_id',None)
+                    clip['cover_time']=make_cover(
+                        clip['video'],
+                        folder,
+                        clip['info'],
+                        '' if plain else m['cover_text'],
+                        selected=t,
+                        plain=plain,
+                        auto_plain_on_banner=('plain_cover' not in body),
+                    )
+                clip['cover']=str(folder/'cover.jpg')
+                clip['custom_cover']=True
+                clip.pop('drive_cover_file_id', None)
+                clip.pop('thumbnail_option_id',None)
                 sel.update(plain=plain,selected_time=clip['cover_time'],text='' if plain else m['cover_text'])
                 clip['thumbnail_selection']=sel
                 # Prune older manual thumbnail folders so repeated edits do not leak disk space.
@@ -1541,22 +1563,25 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.post("/api/clips/<id>/remove")
     def remove_clip(id):
         """Remove a single non-active clip from the library and free its local files."""
+        removed_clip = None
         with lock_for(id):
             clip = require_clip(id)
             if clip["state"] not in REMOVABLE_STATES:
                 raise ValueError(
                     "Cancel the schedule or wait for the current upload/preparation to finish before removing this video."
                 )
+            removed_clip = dict(clip)
             store.remove(id)
             _delete_clip_files(id)
         with guard:
             locks.pop(id, None)
-        drive_sync.mark_state_dirty()
+        drive_sync.mark_deleted(removed_clip)
         return jsonify(ok=True)
 
     @app.post("/api/clips/clear-finished")
     def clear_finished():
         """Remove all finished clips at once and free their local files."""
+        to_remove = [c for c in store.clips() if c.get("state") in FINISHED_STATES]
         removed = store.remove_by_states(list(FINISHED_STATES))
         for clip_id in removed:
             _delete_clip_files(clip_id)
@@ -1564,12 +1589,14 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             for clip_id in removed:
                 locks.pop(clip_id, None)
         if removed:
-            drive_sync.mark_state_dirty()
+            removed_set = set(removed)
+            drive_sync.mark_deleted([c for c in to_remove if c.get("id") in removed_set])
         return jsonify(ok=True, removed=len(removed))
 
     @app.post("/api/clips/clear-all")
     def clear_all_clips():
         """Remove all non-active, non-scheduled videos from the library and free their local files."""
+        to_remove = [c for c in store.clips() if c.get("state") in REMOVABLE_STATES]
         removed = store.remove_by_states(list(REMOVABLE_STATES))
         for clip_id in removed:
             _delete_clip_files(clip_id)
@@ -1577,7 +1604,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             for clip_id in removed:
                 locks.pop(clip_id, None)
         if removed:
-            drive_sync.mark_state_dirty()
+            removed_set = set(removed)
+            drive_sync.mark_deleted([c for c in to_remove if c.get("id") in removed_set])
         return jsonify(ok=True, removed=len(removed))
 
     @app.post("/api/clips/<id>/review")
@@ -1629,21 +1657,26 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         clip = require_clip(id)
         if clip["state"] in ("invalid", "preparing"):
             raise ValueError("Wait for video preparation to finish.")
+        if not Path(clip.get("cover") or "").is_file():
+            clip = drive_sync.ensure_cover_local(clip)
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.write(clip["cover"], "cover.jpg")
+            if clip.get("cover") and Path(clip["cover"]).is_file():
+                archive.write(clip["cover"], "cover.jpg")
             archive.writestr(
                 "metadata.json",
                 json.dumps(clip["metadata"], indent=2, ensure_ascii=False),
             )
+            meta = clip.get("metadata") or {}
             for platform in (*PLATFORMS, "tiktok"):
+                key = (
+                    platform + "_description"
+                    if platform == "youtube"
+                    else platform + "_title"
+                )
                 archive.writestr(
                     platform + "-caption.txt",
-                    clip["metadata"][
-                        platform + "_description"
-                        if platform == "youtube"
-                        else platform + "_title"
-                    ],
+                    str(meta.get(key) or meta.get("description") or meta.get("title") or ""),
                 )
             archive.writestr("receipt.json", json.dumps(public(clip), indent=2))
         stream.seek(0)
@@ -1659,6 +1692,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def tiktok_video(id):
         clip=require_clip(id)
         if clip['state'] in ('invalid','preparing'):raise ValueError('Wait for video preparation to finish.')
+        if not Path(clip.get('video') or '').is_file() and clip.get('drive_file_id'):
+            clip = drive_sync.ensure_clip_local(clip, need_cover=False)
         from campaign_preflight import require as require_campaign
         require_campaign(store,app.config['CAMPAIGNS'],clip,'tiktok')
         return send_file(clip['video'],mimetype='video/mp4',as_attachment=True,download_name='tiktok-'+id[:8]+'.mp4',conditional=True)

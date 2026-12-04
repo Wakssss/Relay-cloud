@@ -74,37 +74,52 @@ def get_ai_settings(vault):
     }
 
 
-def _call_groq_json(api_key, model, prompt, timeout=45):
+def _call_groq_json(api_key, model, prompt, timeout=45, allow_fallback=True):
     if not api_key:
         raise ValueError("Save a Groq API key in AI Settings first.")
     if model not in ALLOWED_GROQ_MODELS:
         model = DEFAULT_GROQ_MODEL
-    try:
-        resp = requests.post(
-            f"{GROQ_API_BASE}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "temperature": 0.35,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "You are Relay's Viral Shorts Editor AI. Always return valid JSON only.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-            },
-            timeout=timeout,
-        )
-    except requests.RequestException:
-        raise ValueError("Could not reach Groq API. Check your internet connection.") from None
 
-    if resp.status_code in (401, 403):
-        raise ValueError("Groq rejected this API key. Check your key at console.groq.com.")
+    candidates = [model]
+    if allow_fallback:
+        for fallback in ("llama-3.1-8b-instant", DEFAULT_GROQ_MODEL):
+            if fallback not in candidates:
+                candidates.append(fallback)
+
+    last_resp = None
+    for idx, candidate in enumerate(candidates):
+        try:
+            resp = requests.post(
+                f"{GROQ_API_BASE}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": candidate,
+                    "temperature": 0.35,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are Relay's Viral Shorts Editor AI. Always return valid JSON only.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=timeout,
+            )
+        except requests.RequestException:
+            raise ValueError("Could not reach Groq API. Check your internet connection.") from None
+
+        last_resp = resp
+        if resp.status_code in (401, 403):
+            raise ValueError("Groq rejected this API key. Check your key at console.groq.com.")
+        if resp.status_code in (429, 404) and idx + 1 < len(candidates):
+            continue
+        break
+
+    resp = last_resp
     if resp.status_code == 429:
         raise ValueError("Groq rate limit reached. Wait a moment and retry.")
     if not resp.ok:

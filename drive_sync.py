@@ -105,6 +105,12 @@ class DriveSync:
         self._state_dirty = threading.Event()
         self._video_queue: list[str] = []
         self._video_queue_lock = threading.Lock()
+        self._deleted_lock = threading.Lock()
+        self._deleted_drive_ids: set[str] = set()
+        self._deleted_filenames: set[str] = set()
+        self.max_local_cache_bytes = max(
+            100, int(os.environ.get("RELAY_LOCAL_VIDEO_CACHE_MB", "350") or "350")
+        ) * 1024 * 1024
         self.last_sync_at = ""
         self.last_error = ""
         self.restoring = False
@@ -489,17 +495,48 @@ class DriveSync:
             self.last_error = ""
             return fid
 
+    def mark_deleted(self, clip_or_clips):
+        """Record deleted clips so Drive auto-import never resurrects them after restarts."""
+        items = clip_or_clips if isinstance(clip_or_clips, (list, tuple, set)) else [clip_or_clips]
+        changed = False
+        with self._deleted_lock:
+            for clip in items:
+                if not isinstance(clip, dict):
+                    continue
+                fid = str(clip.get("drive_file_id") or "").strip()
+                fname = str(clip.get("filename") or "").strip()
+                if fid and fid not in self._deleted_drive_ids:
+                    self._deleted_drive_ids.add(fid)
+                    changed = True
+                if fname and fname not in self._deleted_filenames:
+                    self._deleted_filenames.add(fname)
+                    changed = True
+        if changed or items:
+            self.mark_state_dirty()
+
+    def unmark_deleted(self, drive_file_id: str = "", filename: str = ""):
+        with self._deleted_lock:
+            if drive_file_id:
+                self._deleted_drive_ids.discard(str(drive_file_id).strip())
+            if filename:
+                self._deleted_filenames.discard(str(filename).strip())
+
     def backup_state_now(self):
         if not self.configured():
             return
         with self._sync_lock:
             files = self._list_folder_files()
             by_name = {f["name"]: f for f in files}
+            with self._deleted_lock:
+                deleted_ids = sorted(self._deleted_drive_ids)
+                deleted_names = sorted(self._deleted_filenames)
             snapshot = {
                 "version": 1,
                 "saved_at": datetime.now(timezone.utc).isoformat(),
                 "settings": self.store.settings(),
                 "clips": self.store.clips(),
+                "deleted_drive_ids": deleted_ids,
+                "deleted_filenames": deleted_names,
             }
             payload = json.dumps(snapshot, indent=2, ensure_ascii=False).encode("utf-8")
             self._upload_small(
@@ -566,11 +603,25 @@ class DriveSync:
                 if STATE_FILENAME in by_name:
                     try:
                         snap = json.loads(self._download_bytes(by_name[STATE_FILENAME]["id"]).decode("utf-8"))
+                        with self._deleted_lock:
+                            for fid in snap.get("deleted_drive_ids") or []:
+                                if str(fid).strip():
+                                    self._deleted_drive_ids.add(str(fid).strip())
+                            for fn in snap.get("deleted_filenames") or []:
+                                if str(fn).strip():
+                                    self._deleted_filenames.add(str(fn).strip())
+                            deleted_ids_snapshot = set(self._deleted_drive_ids)
+                            deleted_names_snapshot = set(self._deleted_filenames)
                         if not local_clips and isinstance(snap.get("settings"), dict):
                             self.store.save_settings(snap["settings"])
                         for clip in snap.get("clips") or []:
                             cid = clip.get("id")
                             if not cid or cid in local_by_id:
+                                continue
+                            if (
+                                str(clip.get("drive_file_id") or "") in deleted_ids_snapshot
+                                or str(clip.get("filename") or "") in deleted_names_snapshot
+                            ):
                                 continue
                             # Re-point local paths under current self.data directory
                             cdir = self.data / "clips" / cid
@@ -593,6 +644,10 @@ class DriveSync:
                                     pass
                     except Exception as exc:
                         self._log(f"State snapshot restore error: {exc}")
+
+                with self._deleted_lock:
+                    deleted_ids_snapshot = set(self._deleted_drive_ids)
+                    deleted_names_snapshot = set(self._deleted_filenames)
 
                 # 3. Auto-import any standalone .mp4 files in the Drive folder not yet in Relay Library
                 captions_map: dict[str, dict] = {}
@@ -627,6 +682,9 @@ class DriveSync:
 
                 for f in mp4_files:
                     fname = f["name"]
+                    fid = f["id"]
+                    if fid in deleted_ids_snapshot or fname in deleted_names_snapshot:
+                        continue
                     stem = Path(fname).stem
                     cover_fid = cover_by_stem.get(stem, "")
                     if fname in local_by_name:
@@ -634,9 +692,9 @@ class DriveSync:
                         c = local_by_name[fname]
                         changed = False
                         if not c.get("drive_file_id"):
-                            c["drive_file_id"] = f["id"]
+                            c["drive_file_id"] = fid
                             changed = True
-                        if cover_fid and c.get("drive_cover_file_id") != cover_fid:
+                        if cover_fid and not c.get("custom_cover") and c.get("drive_cover_file_id") != cover_fid:
                             c["drive_cover_file_id"] = cover_fid
                             # Drop stale local auto-thumbnail so the upgraded peak-action cover is fetched
                             try:
@@ -647,7 +705,6 @@ class DriveSync:
                         if changed:
                             self.store.save(c)
                         continue
-                    fid = f["id"]
                     cid = hashlib.sha256(f"gdrive:{fid}".encode()).hexdigest()[:32]
                     if cid in local_by_id:
                         continue
@@ -762,6 +819,56 @@ class DriveSync:
         except Exception:
             return False
 
+    def _prune_local_video_cache(self, keep_clip_id: str = ""):
+        """Evict oldest cached Drive-backed MP4s when local /tmp cache exceeds max_local_cache_bytes."""
+        try:
+            active_states = {"preparing", "submitting", "processing"}
+            candidates: list[tuple[float, int, Path, str]] = []
+            total = 0
+            for c in self.store.clips():
+                cid = str(c.get("id") or "")
+                if not c.get("drive_file_id"):
+                    continue
+                vpath = Path(c.get("video") or "")
+                if not vpath.is_file():
+                    continue
+                try:
+                    st = vpath.stat()
+                except OSError:
+                    continue
+                total += st.st_size
+                if cid == keep_clip_id or c.get("state") in active_states:
+                    continue
+                candidates.append((st.st_mtime, st.st_size, vpath, cid))
+            if total <= self.max_local_cache_bytes:
+                return
+            candidates.sort(key=lambda item: item[0])
+            evicted = 0
+            freed = 0
+            for _mtime, sz, vpath, cid in candidates:
+                if total <= self.max_local_cache_bytes:
+                    break
+                try:
+                    # Only unlink if we can grab clip lock without blocking an active stream/edit
+                    lk = self._clip_lock(cid)
+                    if not lk.acquire(blocking=False):
+                        continue
+                    try:
+                        vpath.unlink(missing_ok=True)
+                        total -= sz
+                        freed += sz
+                        evicted += 1
+                    finally:
+                        lk.release()
+                except OSError:
+                    pass
+            if evicted:
+                self._log(
+                    f"Pruned {evicted} cached Drive MP4(s) ({freed / (1024 * 1024):.1f} MB freed; cache now {total / (1024 * 1024):.1f} MB)"
+                )
+        except Exception as exc:
+            self._log(f"Local cache prune skipped: {exc}")
+
     def ensure_cover_local(self, clip: dict) -> dict:
         """Fetch crisp pre-rendered peak-action cover JPEG (or Drive thumbnail) without downloading the full MP4."""
         if not clip or not (clip.get("drive_cover_file_id") or clip.get("drive_file_id")):
@@ -777,24 +884,25 @@ class DriveSync:
             cpath = Path(fresh.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
             if cpath.is_file():
                 return fresh
-            if fresh.get("drive_cover_file_id"):
-                try:
-                    raw_cov = self._download_bytes(fresh["drive_cover_file_id"])
-                    if raw_cov and len(raw_cov) > 512:
-                        cpath.parent.mkdir(parents=True, exist_ok=True)
-                        tmp = cpath.with_suffix(".jpg.part")
-                        tmp.write_bytes(raw_cov)
-                        os.replace(tmp, cpath)
-                        fresh["cover"] = str(cpath)
-                        self.store.save(fresh)
-                        return fresh
-                except Exception:
-                    pass
-            if fresh.get("drive_file_id") and self._fetch_drive_thumbnail(fresh["drive_file_id"], cpath):
-                fresh["cover"] = str(cpath)
-                self.store.save(fresh)
-                return fresh
-        # Fallback: download MP4 and render cover locally
+            if not fresh.get("custom_cover"):
+                if fresh.get("drive_cover_file_id"):
+                    try:
+                        raw_cov = self._download_bytes(fresh["drive_cover_file_id"])
+                        if raw_cov and len(raw_cov) > 512:
+                            cpath.parent.mkdir(parents=True, exist_ok=True)
+                            tmp = cpath.with_suffix(".jpg.part")
+                            tmp.write_bytes(raw_cov)
+                            os.replace(tmp, cpath)
+                            fresh["cover"] = str(cpath)
+                            self.store.save(fresh)
+                            return fresh
+                    except Exception:
+                        pass
+                if fresh.get("drive_file_id") and self._fetch_drive_thumbnail(fresh["drive_file_id"], cpath):
+                    fresh["cover"] = str(cpath)
+                    self.store.save(fresh)
+                    return fresh
+        # Fallback (or custom_cover after restart): download MP4 and render cover at saved cover_time
         return self.ensure_clip_local(clip, need_cover=True)
 
     def ensure_clip_local(self, clip: dict, need_cover: bool = False) -> dict:
@@ -805,18 +913,27 @@ class DriveSync:
         vpath = Path(clip.get("video") or (self.data / "clips" / cid / "video.mp4"))
         cpath = Path(clip.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
         if vpath.is_file() and (not need_cover or cpath.is_file()):
+            try:
+                os.utime(vpath, None)
+            except OSError:
+                pass
             return clip
         if not self.configured():
             return clip
+        downloaded = False
         with self._clip_lock(cid):
             fresh = self.store.get(cid) or clip
             vpath = Path(fresh.get("video") or (self.data / "clips" / cid / "video.mp4"))
             cpath = Path(fresh.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
-            downloaded = False
             if not vpath.is_file():
                 self._download_to_file(fresh["drive_file_id"], vpath)
                 fresh["video"] = str(vpath)
                 downloaded = True
+            else:
+                try:
+                    os.utime(vpath, None)
+                except OSError:
+                    pass
             if downloaded or not (fresh.get("info") or {}).get("duration"):
                 try:
                     from content import probe
@@ -827,10 +944,16 @@ class DriveSync:
                 try:
                     from content import make_cover
                     cpath.parent.mkdir(parents=True, exist_ok=True)
+                    sel = fresh.get("thumbnail_selection") or {}
+                    plain_flag = bool(sel.get("plain", False))
                     cover_text = (
-                        fresh.get("metadata", {}).get("cover_text")
-                        or fresh.get("metadata", {}).get("youtube_title")
-                        or ""
+                        ""
+                        if plain_flag
+                        else (
+                            fresh.get("metadata", {}).get("cover_text")
+                            or fresh.get("metadata", {}).get("youtube_title")
+                            or ""
+                        )
                     )
                     made_time = make_cover(
                         str(vpath),
@@ -838,7 +961,8 @@ class DriveSync:
                         fresh.get("info", {}),
                         cover_text,
                         selected=float(fresh.get("cover_time") or 1.0),
-                        auto_plain_on_banner=True,
+                        plain=plain_flag,
+                        auto_plain_on_banner=not plain_flag,
                     )
                     gen_cover = cpath.parent / "cover.jpg"
                     if gen_cover.is_file():
@@ -849,4 +973,6 @@ class DriveSync:
                 except Exception as exc:
                     self._log(f"Cover generation fallback failed for {cid}: {exc}")
             self.store.save(fresh)
-            return fresh
+        if downloaded:
+            self._prune_local_video_cache(keep_clip_id=cid)
+        return fresh
