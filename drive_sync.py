@@ -273,14 +273,14 @@ class DriveSync:
     def _auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._get_token()}"}
 
-    def _list_folder_files(self) -> list[dict]:
+    def _list_folder_files(self, folder_id: str | None = None) -> list[dict]:
         cfg = self._raw_config()
-        folder_id = cfg["folder_id"]
+        target_id = folder_id or cfg["folder_id"]
         files: list[dict] = []
         page_token = ""
         while True:
             params = {
-                "q": f"'{folder_id}' in parents and trashed = false",
+                "q": f"'{target_id}' in parents and trashed = false",
                 "fields": "nextPageToken, files(id, name, size, mimeType, modifiedTime, thumbnailLink)",
                 "pageSize": 200,
                 "supportsAllDrives": "true",
@@ -603,6 +603,18 @@ class DriveSync:
                     except Exception:
                         captions_map = {}
 
+                # Check optional 'covers' subfolder for pre-rendered crisp peak-action cover JPEGs
+                cover_by_stem: dict[str, str] = {}
+                covers_dir = by_name.get("covers")
+                if covers_dir and covers_dir.get("mimeType") == "application/vnd.google-apps.folder":
+                    try:
+                        for cf in self._list_folder_files(covers_dir["id"]):
+                            cname = str(cf.get("name") or "")
+                            if cname.lower().endswith((".jpg", ".jpeg", ".png")):
+                                cover_by_stem[Path(cname).stem] = cf["id"]
+                    except Exception:
+                        pass
+
                 mp4_files = [
                     f for f in files
                     if str(f.get("name", "")).lower().endswith(".mp4")
@@ -615,11 +627,24 @@ class DriveSync:
 
                 for f in mp4_files:
                     fname = f["name"]
+                    stem = Path(fname).stem
+                    cover_fid = cover_by_stem.get(stem, "")
                     if fname in local_by_name:
-                        # Ensure drive_file_id is linked
+                        # Ensure drive_file_id and custom cover_fid are linked
                         c = local_by_name[fname]
+                        changed = False
                         if not c.get("drive_file_id"):
                             c["drive_file_id"] = f["id"]
+                            changed = True
+                        if cover_fid and c.get("drive_cover_file_id") != cover_fid:
+                            c["drive_cover_file_id"] = cover_fid
+                            # Drop stale local auto-thumbnail so the upgraded peak-action cover is fetched
+                            try:
+                                Path(c.get("cover") or "").unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                            changed = True
+                        if changed:
                             self.store.save(c)
                         continue
                     fid = f["id"]
@@ -629,7 +654,7 @@ class DriveSync:
                     cdir = self.data / "clips" / cid
                     cdir.mkdir(parents=True, exist_ok=True)
                     cap = captions_map.get(fname, {})
-                    stem_title = Path(fname).stem.replace("_", " ").strip()
+                    stem_title = stem.replace("_", " ").strip()
                     yt_title = cap.get("youtube_title") or stem_title
                     yt_desc = cap.get("description") or yt_title
                     ig_cap = cap.get("instagram_title") or yt_desc
@@ -642,6 +667,7 @@ class DriveSync:
                         "video": str(cdir / "video.mp4"),
                         "cover": str(cdir / "cover.jpg"),
                         "drive_file_id": fid,
+                        "drive_cover_file_id": cover_fid,
                         "drive_size": int(f.get("size") or 0),
                         "drive_backed_up_at": f.get("modifiedTime") or datetime.now(timezone.utc).isoformat(),
                         "backend": "direct",
@@ -719,15 +745,26 @@ class DriveSync:
                 return False
             dest.parent.mkdir(parents=True, exist_ok=True)
             tmp = dest.with_suffix(".jpg.part")
-            tmp.write_bytes(img.content)
+            try:
+                from io import BytesIO
+                from PIL import Image, ImageEnhance, ImageFilter
+                with Image.open(BytesIO(img.content)) as im:
+                    rgb = im.convert("RGB")
+                    rgb = ImageEnhance.Brightness(rgb).enhance(1.03)
+                    rgb = ImageEnhance.Contrast(rgb).enhance(1.10)
+                    rgb = ImageEnhance.Color(rgb).enhance(1.16)
+                    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.1, percent=120, threshold=3))
+                    rgb.save(tmp, format="JPEG", quality=92, optimize=True)
+            except Exception:
+                tmp.write_bytes(img.content)
             os.replace(tmp, dest)
             return True
         except Exception:
             return False
 
     def ensure_cover_local(self, clip: dict) -> dict:
-        """Fetch a lightweight cover thumbnail from Drive without downloading the full MP4 first."""
-        if not clip or not clip.get("drive_file_id"):
+        """Fetch crisp pre-rendered peak-action cover JPEG (or Drive thumbnail) without downloading the full MP4."""
+        if not clip or not (clip.get("drive_cover_file_id") or clip.get("drive_file_id")):
             return clip
         cid = clip["id"]
         cpath = Path(clip.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
@@ -740,7 +777,20 @@ class DriveSync:
             cpath = Path(fresh.get("cover") or (self.data / "clips" / cid / "cover.jpg"))
             if cpath.is_file():
                 return fresh
-            if self._fetch_drive_thumbnail(fresh["drive_file_id"], cpath):
+            if fresh.get("drive_cover_file_id"):
+                try:
+                    raw_cov = self._download_bytes(fresh["drive_cover_file_id"])
+                    if raw_cov and len(raw_cov) > 512:
+                        cpath.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = cpath.with_suffix(".jpg.part")
+                        tmp.write_bytes(raw_cov)
+                        os.replace(tmp, cpath)
+                        fresh["cover"] = str(cpath)
+                        self.store.save(fresh)
+                        return fresh
+                except Exception:
+                    pass
+            if fresh.get("drive_file_id") and self._fetch_drive_thumbnail(fresh["drive_file_id"], cpath):
                 fresh["cover"] = str(cpath)
                 self.store.save(fresh)
                 return fresh
@@ -782,16 +832,18 @@ class DriveSync:
                         or fresh.get("metadata", {}).get("youtube_title")
                         or ""
                     )
-                    made_path, made_time = make_cover(
+                    made_time = make_cover(
                         str(vpath),
                         cpath.parent,
                         fresh.get("info", {}),
                         cover_text,
                         selected=float(fresh.get("cover_time") or 1.0),
+                        auto_plain_on_banner=True,
                     )
-                    if made_path and Path(made_path).is_file():
-                        if Path(made_path) != cpath:
-                            os.replace(made_path, cpath)
+                    gen_cover = cpath.parent / "cover.jpg"
+                    if gen_cover.is_file():
+                        if gen_cover != cpath:
+                            os.replace(gen_cover, cpath)
                         fresh["cover"] = str(cpath)
                         fresh["cover_time"] = made_time
                 except Exception as exc:

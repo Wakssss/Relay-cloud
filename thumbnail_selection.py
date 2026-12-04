@@ -226,6 +226,18 @@ def generate_thumbnail(clip, store, plain_override=None, reset_history=False, va
             facecam = None
 
     crazy_times = crazy_moment_times(src_ctx, clip["info"]["duration"]) if src_ctx else []
+    if not crazy_times and Path(clip.get("video") or "").is_file():
+        try:
+            from audio_energy import analyze_audio_energy
+            eng = analyze_audio_energy(clip["video"])
+            if eng and eng.get("peaks"):
+                dur_lim = max(1.0, float(clip["info"].get("duration", 0) or 0) - 0.5)
+                crazy_times = [
+                    round(min(dur_lim, max(0.6, float(p["time"]))), 2)
+                    for p in eng["peaks"][:6]
+                ]
+        except Exception:
+            crazy_times = []
     prefer_gaps = clip.get("origin") == "clip-studio" and bool(cues) and not plain and not facecam
     base_times = fresh_times(cues, clip["info"]["duration"], seen, prefer_caption_gaps=prefer_gaps)
     if crazy_times:
@@ -245,6 +257,8 @@ def generate_thumbnail(clip, store, plain_override=None, reset_history=False, va
         if len(times) < 3:
             raise ValueError("No fresh set of distinct thumbnail moments remains. Previous thumbnails are preserved; choose an existing option or a frame manually.")
 
+    auto_plain_banner = plain_override is None
+
     def _render_cover(target_dir, cand_times=None, sel_time=None, layout="red_pill", excl=None):
         if src_ctx and facecam:
             try:
@@ -262,7 +276,17 @@ def generate_thumbnail(clip, store, plain_override=None, reset_history=False, va
                 )
             except Exception:
                 pass
-        return make_cover(clip["video"], target_dir, clip["info"], text, selected=sel_time, candidates=cand_times, plain=plain, excluded_signatures=excl)
+        return make_cover(
+            clip["video"],
+            target_dir,
+            clip["info"],
+            text,
+            selected=sel_time,
+            candidates=cand_times,
+            plain=plain,
+            excluded_signatures=excl,
+            auto_plain_on_banner=auto_plain_banner,
+        )
 
     at = _render_cover(folder, cand_times=times[:12], layout=primary_layout, excl=signatures)
 

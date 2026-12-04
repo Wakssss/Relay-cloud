@@ -401,15 +401,19 @@ def _score_frame(im, index=0, has_candidates=False):
     skin_bright = sum(vv[70:245]) / max(1, sum(vv))
     skin_score = min(1.0, skin_hue * skin_mid_sat * skin_bright * 2.2)
 
+    # Motion-blur penalty: very low edge detail in the center indicates a blurry/transition frame.
+    blur_penalty = max(0.0, 14.0 - center_edges) * 1.8
+
     return (
-        skin_score * 14.0
+        skin_score * 20.0
         - letterbox_penalty
+        - blur_penalty
         + std_luma * 0.75
-        + center_std * 0.65
+        + center_std * 0.72
         + edge_mean * 0.25
-        + center_edges * 0.45
+        + center_edges * 0.65
         + gray.entropy() * 11.0
-        + saturation * 0.14
+        + saturation * 0.16
         - exposure_penalty
         - dark_penalty
         - blowout_penalty
@@ -418,7 +422,45 @@ def _score_frame(im, index=0, has_candidates=False):
     )
 
 
-def make_cover(video, directory, info, text, selected=None, candidates=None, plain=False, excluded_signatures=None):
+def has_top_text_banner(im):
+    """Detect whether a vertical clip already has a crisp burned-in top hook banner (white stroked text)."""
+    try:
+        small = im.resize((270, 480), Image.Resampling.BILINEAR)
+        cw, ch = small.width, small.height
+        # Upper hook banner zone (y=6%..27%, centered x=8%..92%)
+        roi = small.crop((int(cw * 0.08), int(ch * 0.06), int(cw * 0.92), int(ch * 0.27)))
+        gray = roi.convert("L")
+        edges = gray.filter(ImageFilter.FIND_EDGES)
+        hist = gray.histogram()
+        total = max(1, roi.width * roi.height)
+        pure_dark = sum(hist[:35]) / total
+        edge_mean = ImageStat.Stat(edges).mean[0]
+        # Count crisp horizontal black<->white stroke transitions (signature of burned-in hook banners)
+        px = list(getattr(gray, "get_flattened_data", gray.getdata)())
+        w, h = gray.size
+        sharp_jumps = 0
+        for y in range(0, h, 2):
+            row = px[y * w : (y + 1) * w]
+            for x in range(1, w):
+                if abs(row[x] - row[x - 1]) >= 140:
+                    sharp_jumps += 1
+        jump_rate = sharp_jumps / max(1, (h // 2) * w)
+        return jump_rate >= 0.006 and edge_mean >= 15.0 and pure_dark >= 0.012
+    except Exception:
+        return False
+
+
+def make_cover(
+    video,
+    directory,
+    info,
+    text,
+    selected=None,
+    candidates=None,
+    plain=False,
+    excluded_signatures=None,
+    auto_plain_on_banner=True,
+):
     directory = Path(directory)
     if not shutil.which("ffmpeg"):
         raise ValueError("FFmpeg is missing. Install it and add it to PATH.")
@@ -477,22 +519,25 @@ def make_cover(video, directory, info, text, selected=None, candidates=None, pla
     if best is None:
         raise ValueError("No fresh distinct thumbnail frame was found. The previous thumbnails are preserved." if excluded_signatures else "Could not extract a cover frame.")
     (directory/'frame-signature.txt').write_text(best[3],encoding='utf-8')
-    if plain:
+    use_plain = bool(plain) or (bool(auto_plain_on_banner) and has_top_text_banner(best[1]))
+    if use_plain:
         src_w, src_h = best[1].size
         if src_h >= src_w:
             canvas = ImageOps.fit(best[1], (1080, 1920), method=Image.Resampling.LANCZOS)
         else:
             canvas = ImageOps.pad(best[1], (1080, 1920), method=Image.Resampling.LANCZOS, color="black")
-        canvas = ImageEnhance.Contrast(canvas).enhance(1.06)
-        canvas = ImageEnhance.Color(canvas).enhance(1.08)
-        canvas = canvas.filter(ImageFilter.UnsharpMask(radius=1.1, percent=110, threshold=3))
+        canvas = ImageEnhance.Brightness(canvas).enhance(1.03)
+        canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
+        canvas = ImageEnhance.Color(canvas).enhance(1.16)
+        canvas = canvas.filter(ImageFilter.UnsharpMask(radius=1.2, percent=125, threshold=3))
         canvas.save(directory/'cover.jpg', quality=92, optimize=True)
         return round(best[2], 3)
 
     canvas = ImageOps.fit(best[1], (1080, 1920), method=Image.Resampling.LANCZOS)
-    canvas = ImageEnhance.Contrast(canvas).enhance(1.09)
-    canvas = ImageEnhance.Color(canvas).enhance(1.12)
-    canvas = canvas.filter(ImageFilter.UnsharpMask(radius=1.2, percent=120, threshold=3))
+    canvas = ImageEnhance.Brightness(canvas).enhance(1.03)
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.10)
+    canvas = ImageEnhance.Color(canvas).enhance(1.15)
+    canvas = canvas.filter(ImageFilter.UnsharpMask(radius=1.2, percent=125, threshold=3))
 
     # Clean bottom vignette so center gameplay/action & top overlays stay bright and unobstructed.
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
