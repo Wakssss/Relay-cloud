@@ -1318,6 +1318,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clip.update(disclosure_settings(body,clip))
             m = clip["metadata"]
             prev_plain=(clip.get('thumbnail_selection') or {}).get('plain',False)
+            prev_cover_text = str(m.get("cover_text") or "").strip()
             plain=bool(body['plain_cover']) if 'plain_cover' in body else prev_plain
             from content import lowercase_hashtags, detect_category_info, hashtags as extract_tags
             for field, limit in [
@@ -1375,8 +1376,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             cover_requested = (
                 bool(option_id)
                 or ("cover_time" in body and abs(t - float(clip.get("cover_time") or 0.0)) >= 0.001)
-                or ("cover_text" in body)
-                or ("plain_cover" in body)
+                or ("cover_text" in body and str(m.get("cover_text") or "").strip() != prev_cover_text)
+                or ("plain_cover" in body and plain != prev_plain)
             )
             if option and abs(t-option['time'])<.001 and (plain or m['cover_text']==option['text']) and plain==bool(option.get('plain',False)):
                 clip.update(cover=option['path'],cover_time=option['time'],thumbnail_option_id=option_id,custom_cover=True)
