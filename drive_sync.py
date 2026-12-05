@@ -575,23 +575,87 @@ class DriveSync:
                 files = self._list_folder_files()
                 by_name = {f["name"]: f for f in files}
 
-                # 1. Restore encrypted Vault if local credentials file does not exist yet
-                if not self.vault.path.is_file() and VAULT_FILENAME in by_name:
+                # 1. Restore & merge encrypted Vault from Drive (even if _mobile_token() already created a local file on boot)
+                if VAULT_FILENAME in by_name:
                     try:
-                        enc = self._download_bytes(by_name[VAULT_FILENAME]["id"])
+                        vfid = by_name[VAULT_FILENAME]["id"]
+                        enc = self._download_bytes(vfid)
+                        remote_vals = {}
                         if enc:
-                            self.vault.path.parent.mkdir(parents=True, exist_ok=True)
-                            tmp = self.vault.path.with_suffix(".tmp")
-                            tmp.write_bytes(enc)
-                            if os.name != "nt":
-                                tmp.chmod(0o600)
-                            os.replace(tmp, self.vault.path)
-                            # Validate decrypt works with current key; remove if mismatched
                             try:
-                                self.vault.get("google_drive")
-                                restored_vault = True
+                                raw = json.loads(self.vault.crypt(enc, True))
+                                if isinstance(raw, dict):
+                                    remote_vals = raw
                             except Exception:
-                                self.vault.path.unlink(missing_ok=True)
+                                remote_vals = {}
+
+                        # If latest revision lost instagram/youtube due to an earlier cold-boot race, recover from previous Drive revision
+                        if not remote_vals.get("instagram") and not remote_vals.get("youtube"):
+                            try:
+                                rev_r = requests.get(
+                                    f"{DRIVE_API}/files/{vfid}/revisions",
+                                    headers=self._auth_headers(),
+                                    params={"fields": "revisions(id,modifiedTime)", "pageSize": 15},
+                                    timeout=25,
+                                )
+                                if rev_r.ok:
+                                    revs = list(reversed(rev_r.json().get("revisions") or []))
+                                    for rev in revs[1:9]:
+                                        rid = rev.get("id")
+                                        if not rid:
+                                            continue
+                                        rr = requests.get(
+                                            f"{DRIVE_API}/files/{vfid}/revisions/{rid}",
+                                            headers=self._auth_headers(),
+                                            params={"alt": "media"},
+                                            timeout=30,
+                                        )
+                                        if not rr.ok or not rr.content:
+                                            continue
+                                        try:
+                                            prev_vals = json.loads(self.vault.crypt(rr.content, True))
+                                        except Exception:
+                                            continue
+                                        if isinstance(prev_vals, dict) and (prev_vals.get("instagram") or prev_vals.get("youtube")):
+                                            for k, v in prev_vals.items():
+                                                if k not in remote_vals or not remote_vals.get(k):
+                                                    remote_vals[k] = v
+                                            self._log(f"Recovered social credentials from Drive vault revision {rid}")
+                                            break
+                            except Exception as rev_exc:
+                                self._log(f"Vault revision check skipped: {rev_exc}")
+
+                        if remote_vals:
+                            with self.vault.lock:
+                                try:
+                                    local_vals = self.vault._read()
+                                except Exception:
+                                    local_vals = {}
+                                merged_vals = dict(local_vals)
+                                changed_vault = False
+                                for k, v in remote_vals.items():
+                                    if v is None:
+                                        continue
+                                    # Restore any key missing locally, and always let Drive's saved pairing token / social accounts win on boot
+                                    if k not in merged_vals or not merged_vals.get(k) or k in (
+                                        "instagram",
+                                        "youtube",
+                                        "instagram_config",
+                                        "youtube_config",
+                                        "meta_pages",
+                                        "mobile_pairing_token",
+                                    ):
+                                        if merged_vals.get(k) != v:
+                                            merged_vals[k] = v
+                                            changed_vault = True
+                                if changed_vault or not self.vault.path.is_file():
+                                    self.vault.path.parent.mkdir(parents=True, exist_ok=True)
+                                    tmp = self.vault.path.with_suffix(".tmp")
+                                    tmp.write_bytes(self.vault.crypt(json.dumps(merged_vals).encode()))
+                                    if os.name != "nt":
+                                        tmp.chmod(0o600)
+                                    os.replace(tmp, self.vault.path)
+                                    restored_vault = True
                     except Exception as exc:
                         self._log(f"Vault restore skipped: {exc}")
 
@@ -758,7 +822,7 @@ class DriveSync:
 
                 self.last_sync_at = datetime.now(timezone.utc).isoformat()
                 self.last_error = ""
-                if restored_clips or imported_clips:
+                if restored_clips or imported_clips or restored_vault:
                     self._log(f"Drive restore complete: restored={restored_clips}, imported={imported_clips}, vault={restored_vault}")
                     self._state_dirty.set()
                 return {
@@ -774,6 +838,7 @@ class DriveSync:
             return {"ok": False, "error": str(exc)}
         finally:
             self.restoring = False
+            self._boot_restore_done = True
 
     def trigger_sync_async(self):
         if not self.configured():
