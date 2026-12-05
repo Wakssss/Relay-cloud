@@ -37,6 +37,9 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         settings = store.settings()
         settings.update(armed=False, auto=False)
         store.save_settings(settings)
+        ds = app.config.get("DRIVE_SYNC")
+        if ds:
+            ds.mark_state_dirty()
 
     @routes.post("/api/connections/config")
     def config():

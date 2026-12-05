@@ -1017,6 +1017,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if not account:
                 raise ValueError("No linked Instagram Professional account found on this token. Enter your IG Account ID manually.")
         vault.set("instagram", account)
+        drive_sync.mark_state_dirty()
         return jsonify(ok=True, account={k: account.get(k, "") for k in ("id", "name", "username")})
 
     @app.get("/api/clips/<id>/post-pack")
