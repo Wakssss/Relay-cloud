@@ -519,6 +519,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 ) or (new_ext_id and new_ext_id != prev_ext_id):
                     acct_id = r.get("account_id") or (vault.get(platform) or {}).get("id")
                     published_now.append((platform, acct_id))
+                    delivery = dict(clip.get("delivery") or {})
+                    delivery[platform] = {
+                        "status": "posted",
+                        "posted_at": datetime.now(timezone.utc).isoformat(),
+                        "url": r.get("url") or "",
+                    }
+                    clip["delivery"] = delivery
                 clip["state"] = summarize(clip)
                 persist(clip)
             clip["state"] = summarize(clip)
@@ -1943,23 +1950,87 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         body = request.get_json(silent=True) or {}
         with lock_for(id):
             clip = require_clip(id)
-            if clip.get("backend") != "direct" or clip["state"] not in (
-                "ready",
-                "blocked",
-                "manual_ready",
-            ):
+            req_platforms = body.get("platforms")
+            allowed_states = ("ready", "blocked", "manual_ready")
+            if isinstance(req_platforms, list) and req_platforms:
+                allowed_states = ("ready", "blocked", "manual_ready", "failed", "partial")
+            if clip.get("backend") != "direct" or clip["state"] not in allowed_states:
                 raise ValueError(
                     "Already submitted or not ready. Use Continue for an existing direct submission."
                 )
-            req_platforms = body.get("platforms")
             if isinstance(req_platforms, list) and req_platforms:
                 filtered = [p for p in req_platforms if p in PLATFORMS]
                 if not filtered:
                     raise ValueError("Choose a valid platform (instagram or youtube).")
                 clip["platforms"] = filtered
+                if clip["state"] in ("failed", "partial"):
+                    clip["state"] = "ready"
+                    clip["error"] = ""
+                    for p in filtered:
+                        pr = (clip.get("results") or {}).get(p)
+                        if isinstance(pr, dict) and pr.get("state") in ("failed", "blocked") and not pr.get("stage"):
+                            pr["state"] = "ready"
+                            pr.pop("error", None)
                 persist(clip)
         pool.submit(submit, id)
         return jsonify(ok=True), 202
+
+    def _apply_delivery_patch(clip, body, now_iso):
+        delivery = dict(clip.get("delivery") or {})
+        if "slot_at" in body:
+            raw_slot = body.get("slot_at")
+            if raw_slot is None or str(raw_slot).strip() == "":
+                delivery.pop("slot_at", None)
+            else:
+                delivery["slot_at"] = str(raw_slot).strip()
+        plat = str(body.get("platform") or "").strip().lower()
+        if plat in ("youtube", "tiktok", "instagram"):
+            status = str(body.get("status") or "posted").strip().lower()
+            if status not in ("queued", "posted", "pending"):
+                raise ValueError("Delivery status must be queued, posted, or pending.")
+            entry = dict(delivery.get(plat) or {})
+            entry["status"] = status
+            if status == "posted":
+                entry["posted_at"] = now_iso
+            elif status == "pending":
+                entry.pop("posted_at", None)
+                entry.pop("url", None)
+                if plat == "youtube":
+                    results = dict(clip.get("results") or {})
+                    if isinstance(results.get("youtube"), dict) and results["youtube"].get("native_delivery"):
+                        results.pop("youtube", None)
+                        clip["results"] = results
+            if "url" in body and status != "pending":
+                url_val = str(body.get("url") or "").strip()
+                if url_val:
+                    entry["url"] = url_val
+                else:
+                    entry.pop("url", None)
+            if status == "pending":
+                delivery.pop(plat, None)
+            else:
+                delivery[plat] = entry
+
+            # If user pasted a native YouTube Shorts URL, wire it into results so Analytics + 48h Final Rating track it
+            if plat == "youtube" and status == "posted":
+                yt_url = str(entry.get("url") or "").strip()
+                m_yt = re.search(r"(?:shorts/|youtu\.be/|[?&]v=)([A-Za-z0-9_-]{11})", yt_url)
+                if m_yt:
+                    vid = m_yt.group(1)
+                    results = dict(clip.get("results") or {})
+                    yt_acct = vault.get("youtube") or {}
+                    results["youtube"] = {
+                        "state": "published",
+                        "video_id": vid,
+                        "url": yt_url,
+                        "account_id": str(yt_acct.get("id") or ""),
+                        "published_at": now_iso,
+                        "native_delivery": True,
+                    }
+                    clip["results"] = results
+                if not clip.get("submitted_at"):
+                    clip["submitted_at"] = now_iso
+        clip["delivery"] = delivery
 
     @app.post("/api/clips/<id>/delivery")
     def delivery_route(id):
@@ -1967,55 +2038,33 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         now_iso = datetime.now(timezone.utc).isoformat()
         with lock_for(id):
             clip = require_clip(id)
-            delivery = dict(clip.get("delivery") or {})
-            if "slot_at" in body:
-                raw_slot = body.get("slot_at")
-                if raw_slot is None or str(raw_slot).strip() == "":
-                    delivery.pop("slot_at", None)
-                else:
-                    delivery["slot_at"] = str(raw_slot).strip()
-            plat = str(body.get("platform") or "").strip().lower()
-            if plat in ("youtube", "tiktok", "instagram"):
-                status = str(body.get("status") or "posted").strip().lower()
-                if status not in ("queued", "posted", "pending"):
-                    raise ValueError("Delivery status must be queued, posted, or pending.")
-                entry = dict(delivery.get(plat) or {})
-                entry["status"] = status
-                if status == "posted":
-                    entry["posted_at"] = now_iso
-                elif status == "pending":
-                    entry.pop("posted_at", None)
-                if "url" in body:
-                    url_val = str(body.get("url") or "").strip()
-                    if url_val:
-                        entry["url"] = url_val
-                    else:
-                        entry.pop("url", None)
-                delivery[plat] = entry
-
-                # If user pasted a native YouTube Shorts URL, wire it into results so Analytics + 48h Final Rating track it
-                if plat == "youtube" and status == "posted":
-                    yt_url = str(entry.get("url") or "").strip()
-                    m_yt = re.search(r"(?:shorts/|youtu\.be/|[?&]v=)([A-Za-z0-9_-]{11})", yt_url)
-                    if m_yt:
-                        vid = m_yt.group(1)
-                        results = dict(clip.get("results") or {})
-                        yt_acct = vault.get("youtube") or {}
-                        results["youtube"] = {
-                            "state": "published",
-                            "video_id": vid,
-                            "url": yt_url,
-                            "account_id": str(yt_acct.get("id") or ""),
-                            "published_at": now_iso,
-                            "native_delivery": True,
-                        }
-                        clip["results"] = results
-                    if not clip.get("submitted_at"):
-                        clip["submitted_at"] = now_iso
-            clip["delivery"] = delivery
+            _apply_delivery_patch(clip, body, now_iso)
             persist(clip)
             pub = public(clip)
         return jsonify(ok=True, clip=pub, delivery=pub.get("delivery"))
+
+    @app.post("/api/clips/delivery/batch")
+    def delivery_batch_route():
+        body = request.get_json(silent=True) or {}
+        items = body.get("items")
+        if not isinstance(items, list) or not items:
+            raise ValueError("Provide a non-empty list of delivery items.")
+        if len(items) > 100:
+            raise ValueError("Batch limit is 100 clips per request.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated = 0
+        for entry in items:
+            if not isinstance(entry, dict) or not entry.get("id"):
+                continue
+            cid = str(entry["id"]).strip()
+            with lock_for(cid):
+                clip = store.get(cid)
+                if not clip:
+                    continue
+                _apply_delivery_patch(clip, entry, now_iso)
+                persist(clip)
+                updated += 1
+        return jsonify(ok=True, updated=updated)
 
     @app.post("/api/clips/<id>/refresh")
     def refresh_route(id):
