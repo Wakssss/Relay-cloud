@@ -22,6 +22,9 @@ def snapshot(directory, clip):
 
 
 def inspect(store, directory, clip, platform):
+    provenance = clip.get('studio_provenance') or {}
+    if clip.get('origin') == 'google-drive' or (not provenance.get('source_id') and not provenance.get('export_id')):
+        return {'required': False, 'errors': [], 'review_items': [], 'approved': True}
     plan=snapshot(directory,clip)
     if not plan:return {'required':False,'errors':[],'review_items':[],'approved':True}
     errors=[]

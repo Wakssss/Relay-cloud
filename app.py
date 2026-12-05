@@ -1967,7 +1967,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 if not filtered:
                     raise ValueError("Choose a valid platform (instagram or youtube).")
                 clip["platforms"] = filtered
-                if clip["state"] in ("failed", "partial"):
+                if clip["state"] in ("failed", "partial", "blocked"):
                     clip["state"] = "ready"
                     clip["error"] = ""
                     for p in filtered:
