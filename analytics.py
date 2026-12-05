@@ -39,7 +39,10 @@ def install_analytics(app,store,vault,provider_factory):
         for clip in store.clips():
             receipt=clip.get('results',{}).get(platform,{})
             id=receipt.get('video_id' if platform=='youtube' else 'media_id')
-            if not id or id in seen or receipt.get('account_id')!=account.get('id'):continue
+            receipt_acct = receipt.get('account_id') or ''
+            if not id or id in seen:continue
+            if receipt_acct and receipt_acct != account.get('id'):continue
+            if not receipt_acct and not receipt.get('native_delivery'):continue
             seen.add(id)
             result.append({'clip_id':clip['id'],'video_id':id,'title':clip['metadata'].get('youtube_title',clip['filename']),
                            'url':receipt.get('url',''),'state':receipt.get('state','unknown'),

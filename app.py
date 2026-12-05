@@ -200,9 +200,12 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     dt_cand = _parse_iso_dt(receipt.get("published_at") or receipt.get("completed_at"))
                     if dt_cand and (published_dt is None or dt_cand < published_dt):
                         published_dt = dt_cand
+                    eff_acct_id = acct_id or (
+                        str((vault.get(plat) or {}).get("id") or "") if receipt.get("native_delivery") else ""
+                    )
                     metrics = {}
-                    if acct_id:
-                        snap_key = f"{plat}:{acct_id}:{vid}"
+                    if eff_acct_id:
+                        snap_key = f"{plat}:{eff_acct_id}:{vid}"
                         try:
                             row = db.execute("SELECT body FROM analytics_snapshots WHERE id=?", (snap_key,)).fetchone()
                             if row:
@@ -214,7 +217,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                         try:
                             row = db.execute(
                                 "SELECT body FROM auto_videos WHERE channel=? AND video=?",
-                                (f"{plat}:{acct_id}", vid),
+                                (f"{plat}:{eff_acct_id}", vid),
                             ).fetchone()
                             if row:
                                 body = json.loads(row["body"])
@@ -1971,6 +1974,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                         if isinstance(pr, dict) and pr.get("state") in ("failed", "blocked") and not pr.get("stage"):
                             pr["state"] = "ready"
                             pr.pop("error", None)
+                delivery = dict(clip.get("delivery") or {})
+                for p in filtered:
+                    if (delivery.get(p) or {}).get("status") != "posted":
+                        delivery[p] = {"status": "queued"}
+                clip["delivery"] = delivery
                 persist(clip)
         pool.submit(submit, id)
         return jsonify(ok=True), 202
