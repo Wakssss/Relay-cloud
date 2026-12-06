@@ -349,15 +349,15 @@ def install_campaigns(app,store):
         import uuid
         incoming=request.files.get('document')
         if not incoming:raise ValueError('Choose a TXT, Markdown or text PDF rules file.')
-        old=directory.saved_instructions(id)
-        # An unreadable new document must not leave the old brief marked complete.
-        directory.save_instructions(id,old['text'],False,old.get('source_urls',[]))
+        fname=(request.headers.get('X-Filename') or incoming.filename or 'brief.txt').strip()
         payload=incoming.read(20*1024**2+1)
-        text=extract(incoming.filename,payload)
+        text=extract(fname,payload)
+        old=directory.saved_instructions(id)
         folder=store.directory/'campaign-documents'/id;folder.mkdir(parents=True,exist_ok=True)
-        path=folder/(uuid.uuid4().hex+Path(incoming.filename).suffix.lower());path.write_bytes(payload)
+        suffix=Path(fname).suffix.lower() or '.txt'
+        path=folder/(uuid.uuid4().hex+suffix);path.write_bytes(payload)
         old_text=(old.get('text') or '').strip()
-        block='DOCUMENT: '+incoming.filename+'\n'+text
+        block='DOCUMENT: '+fname+'\n'+text
         combined=(old_text+'\n\n'+block) if old_text else block
         saved=directory.save_instructions(id,combined,True,old.get('source_urls',[]))
         out=dict(saved)

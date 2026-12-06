@@ -87,6 +87,39 @@ def categorize_url(url):
     return "other"
 
 
+def _is_importable_source_url(url, kind):
+    p = urllib.parse.urlsplit(url)
+    host = (p.hostname or "").lower()
+    path = p.path or ""
+    if kind == "youtube":
+        if host == "youtu.be":
+            return bool(re.match(r"^/[A-Za-z0-9_-]{11}(?:/|$)", path))
+        if path == "/watch":
+            v = (urllib.parse.parse_qs(p.query).get("v") or [None])[0]
+            return bool(v and re.fullmatch(r"[A-Za-z0-9_-]{11}", v))
+        return bool(re.match(r"^/(?:shorts|live|embed|v)/[A-Za-z0-9_-]{11}(?:/|$)", path))
+    if kind == "tiktok":
+        return bool(
+            re.search(r"/@[A-Za-z0-9_.-]+/(?:video|photo)/\d+", path)
+            or re.match(r"^/(?:t/[A-Za-z0-9_-]+|v/\d+)", path)
+            or host in ("vm.tiktok.com", "vt.tiktok.com")
+        )
+    if kind == "instagram":
+        return bool(re.match(r"^/(?:reel|reels|p)/[A-Za-z0-9_-]+", path))
+    if kind == "drive":
+        if "drive.google.com" in host:
+            if re.search(r"/drive/folders/[A-Za-z0-9_-]{15,}", path):
+                return False
+            return bool(
+                re.search(r"/file/d/[A-Za-z0-9_-]{15,}", path)
+                or (urllib.parse.parse_qs(p.query).get("id") or [None])[0]
+            )
+        if "dropbox.com" in host:
+            return any(path.lower().endswith(ext) for ext in (".mp4", ".mov", ".m4v"))
+        return False
+    return any(path.lower().endswith(ext) for ext in (".mp4", ".mov", ".m4v"))
+
+
 def crawl_campaign_files(detail_payload):
     """Extract and categorize Drive, Docs, Notion, YouTube, TikTok, Instagram, Audio, and Overlay links from campaign details."""
     texts = []
@@ -119,12 +152,11 @@ def crawl_campaign_files(detail_payload):
             m_folder = re.search(r"/drive/folders/([A-Za-z0-9_-]{15,})", parsed.path) if "drive.google.com" in (parsed.hostname or "").lower() else None
             if m_folder:
                 drive_folders.append(m_folder.group(1))
-            is_drive_folder = bool(m_folder)
             files.append({
                 "url": url,
                 "kind": kind,
                 "label": label or url,
-                "importable": (kind in ("youtube", "tiktok", "instagram", "audio", "overlays") or (kind == "drive" and not is_drive_folder)),
+                "importable": _is_importable_source_url(url, kind),
             })
 
     # Expand public Google Drive folders so individual source MP4/MOV files have 1-tap Import buttons

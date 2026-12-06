@@ -203,9 +203,9 @@ def fetch_brief_url(raw_url):
             )
         if not txt_r.ok:
             raise ValueError(f"Could not read Google Doc (HTTP {txt_r.status_code}). Paste the rules text manually below.")
-        text = txt_r.content.decode("utf-8-sig", errors="replace").strip()
+        text = txt_r.content.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n").strip()
         links = []
-        title = "Google Doc Brief"
+        title = ""
         try:
             html_r = requests.get(
                 f"https://docs.google.com/document/d/{doc_id}/export?format=html",
@@ -223,6 +223,9 @@ def fetch_brief_url(raw_url):
             pass
         if not text:
             raise ValueError("Google Doc appears empty or requires sign-in. Paste the rules text below.")
+        if not title:
+            first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+            title = first_line[:80] if 3 <= len(first_line) <= 100 else "Google Doc Brief"
         missing = [u for u in links if u not in text]
         if missing:
             text = text + "\n\nLINKED RESOURCES:\n" + "\n".join(missing[:40])
