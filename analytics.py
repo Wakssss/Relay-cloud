@@ -59,7 +59,7 @@ def install_analytics(app,store,vault,provider_factory):
             return {}
         return get_platform_account(vault, platform) or (vault.get(platform) or {})
 
-    def rows(platform,account):
+    def rows(platform,account,include_unattributed=True):
         result=[];seen=set()
         acct_id = str(account.get('id') or '')
         acct_lbl = account_label(account)
@@ -70,7 +70,7 @@ def install_analytics(app,store,vault,provider_factory):
             receipt_acct = str(receipt.get('account_id') or '')
             if not id or id in seen:continue
             if receipt_acct and receipt_acct != acct_id:continue
-            if not receipt_acct and not receipt.get('native_delivery'):continue
+            if not receipt_acct and (not include_unattributed or not receipt.get('native_delivery')):continue
             seen.add(id)
             rec_name = str(receipt.get('account_name') or '').strip()
             if platform == 'instagram' and rec_name and not rec_name.startswith('@'):
@@ -131,8 +131,8 @@ def install_analytics(app,store,vault,provider_factory):
         finally:
             with guard:running.discard((platform,account['id']))
 
-    def hydrate_items(platform, account):
-        items = rows(platform, account) if account.get('id') else []
+    def hydrate_items(platform, account, include_unattributed=True):
+        items = rows(platform, account, include_unattributed=include_unattributed) if account.get('id') else []
         auto_views = {}
         if account.get('id'):
             try:
@@ -171,12 +171,13 @@ def install_analytics(app,store,vault,provider_factory):
             for a in all_accts
         ]
 
-        if req_aid.lower() == 'all' and len(all_accts) > 0:
+        if req_aid.lower() == 'all' and len(all_accts) > 1:
             items = []
             seen_ids = set()
             for a in all_accts:
-                for it in hydrate_items(platform, a):
-                    dedupe_key = (str(it.get('account_id') or a.get('id') or ''), it['video_id'])
+                is_default = str(a.get('id') or '') == active_id
+                for it in hydrate_items(platform, a, include_unattributed=is_default):
+                    dedupe_key = (it['clip_id'], it['video_id'])
                     if dedupe_key in seen_ids:
                         continue
                     seen_ids.add(dedupe_key)
@@ -192,8 +193,9 @@ def install_analytics(app,store,vault,provider_factory):
             }
             selected_account_id = 'all'
         else:
-            account = selection(platform, req_aid or None)
-            items = hydrate_items(platform, account)
+            account = selection(platform, None if req_aid.lower() == 'all' else (req_aid or None))
+            is_default = str(account.get('id') or '') == active_id
+            items = hydrate_items(platform, account, include_unattributed=is_default)
             with guard:
                 refreshing = (platform, account.get('id')) in running
             connected = bool(account.get('access_token'))
