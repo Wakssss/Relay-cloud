@@ -88,7 +88,7 @@ def categorize_url(url):
 
 
 def crawl_campaign_files(detail_payload):
-    """Extract and categorize Drive, Docs, Notion, YouTube, TikTok, Audio, and Overlay links from campaign details."""
+    """Extract and categorize Drive, Docs, Notion, YouTube, TikTok, Instagram, Audio, and Overlay links from campaign details."""
     texts = []
     data = detail_payload.get("data") or {}
     if data.get("description"):
@@ -97,12 +97,16 @@ def crawl_campaign_files(detail_payload):
         texts.extend(str(line) for line in (sec.get("lines") or []))
     for line in data.get("public_details") or []:
         texts.append(str(line))
-    saved = (detail_payload.get("saved_instructions") or {}).get("text")
-    if saved:
-        texts.append(str(saved))
+    saved_obj = detail_payload.get("saved_instructions") or {}
+    if saved_obj.get("text"):
+        texts.append(str(saved_obj["text"]))
+    for su in saved_obj.get("source_urls") or []:
+        if su:
+            texts.append(str(su))
 
     seen = set()
     files = []
+    drive_folders = []
     for text in texts:
         for raw in URL_RE.findall(text):
             url = raw.rstrip(".,;:!)")
@@ -112,12 +116,43 @@ def crawl_campaign_files(detail_payload):
             kind = categorize_url(url)
             parsed = urllib.parse.urlsplit(url)
             label = (parsed.netloc.replace("www.", "") + parsed.path[:36]).rstrip("/")
+            m_folder = re.search(r"/drive/folders/([A-Za-z0-9_-]{15,})", parsed.path) if "drive.google.com" in (parsed.hostname or "").lower() else None
+            if m_folder:
+                drive_folders.append(m_folder.group(1))
+            is_drive_folder = bool(m_folder)
             files.append({
                 "url": url,
                 "kind": kind,
                 "label": label or url,
-                "importable": kind in ("youtube", "tiktok", "audio", "overlays", "drive"),
+                "importable": (kind in ("youtube", "tiktok", "instagram", "audio", "overlays") or (kind == "drive" and not is_drive_folder)),
             })
+
+    # Expand public Google Drive folders so individual source MP4/MOV files have 1-tap Import buttons
+    if drive_folders:
+        try:
+            from campaign_sources import _gdrive_folder_entries
+            budget = {"folders": 0}
+            added_videos = 0
+            for fid in drive_folders[:3]:
+                for ent in _gdrive_folder_entries(fid, budget=budget):
+                    u = ent.get("url") or ""
+                    if not u or u in seen:
+                        continue
+                    seen.add(u)
+                    files.append({
+                        "url": u,
+                        "kind": "drive",
+                        "label": ent.get("title") or ent.get("filename") or u,
+                        "importable": True,
+                    })
+                    added_videos += 1
+                    if added_videos >= 25:
+                        break
+                if added_videos >= 25:
+                    break
+        except Exception:
+            pass
+
     return files
 
 

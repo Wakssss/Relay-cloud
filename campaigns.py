@@ -296,13 +296,56 @@ def install_campaigns(app,store):
 
     @app.post('/api/campaigns/<id>/instructions')
     def campaigns_instructions(id):
+        from campaign_scout import crawl_campaign_files
         body=request.get_json(silent=True)
         if not isinstance(body,dict) or 'text' not in body:abort(400)
-        return jsonify(directory.save_instructions(id,body['text'],body.get('complete',False),body.get('source_urls')))
+        saved=directory.save_instructions(id,body['text'],body.get('complete',False),body.get('source_urls'))
+        out=dict(saved)
+        out['files']=crawl_campaign_files(directory.detail(id))
+        return jsonify(out)
+
+    @app.post('/api/campaigns/<id>/import-brief')
+    def campaign_import_brief(id):
+        from campaign_documents import fetch_brief_url
+        from campaign_scout import crawl_campaign_files
+        body=request.get_json(silent=True) or {}
+        raw_url=str(body.get('url') or '').strip()
+        if not raw_url:
+            raise ValueError('Paste a Google Doc, Google Drive, Notion, PDF, or webpage brief link.')
+        replace=bool(body.get('replace',False))
+        imported=fetch_brief_url(raw_url)
+        old=directory.saved_instructions(id)
+        old_text=(old.get('text') or '').strip()
+        header=f"BRIEF ({imported['title']} · {imported['url']})"
+        block=f"{header}\n{imported['text']}".strip()
+        if replace or not old_text:
+            combined=block
+        elif imported['text'] in old_text:
+            combined=old_text
+        else:
+            combined=f"{old_text}\n\n{block}"
+        if len(combined)>200000:
+            raise ValueError('Combined rules exceed 200,000 characters. Clear old rules or replace instead of appending.')
+        urls=list(old.get('source_urls') or [])
+        if imported['url'] not in urls and len(urls)<30:
+            urls.append(imported['url'])
+        saved=directory.save_instructions(id,combined,True,urls)
+        files=crawl_campaign_files(directory.detail(id))
+        return jsonify(
+            ok=True,
+            title=imported['title'],
+            url=imported['url'],
+            links_found=len(imported.get('links') or []),
+            text=saved['text'],
+            saved_at=saved['saved_at'],
+            source_urls=saved.get('source_urls',[]),
+            files=files,
+        )
 
     @app.post('/api/campaigns/<id>/document')
     def campaign_document(id):
         from campaign_documents import extract
+        from campaign_scout import crawl_campaign_files
         import uuid
         incoming=request.files.get('document')
         if not incoming:raise ValueError('Choose a TXT, Markdown or text PDF rules file.')
@@ -313,5 +356,11 @@ def install_campaigns(app,store):
         text=extract(incoming.filename,payload)
         folder=store.directory/'campaign-documents'/id;folder.mkdir(parents=True,exist_ok=True)
         path=folder/(uuid.uuid4().hex+Path(incoming.filename).suffix.lower());path.write_bytes(payload)
-        combined=old['text']+'\n\nDOCUMENT: '+incoming.filename+'\n'+text
-        return jsonify(directory.save_instructions(id,combined,False,old.get('source_urls',[])))
+        old_text=(old.get('text') or '').strip()
+        block='DOCUMENT: '+incoming.filename+'\n'+text
+        combined=(old_text+'\n\n'+block) if old_text else block
+        saved=directory.save_instructions(id,combined,True,old.get('source_urls',[]))
+        out=dict(saved)
+        out['ok']=True
+        out['files']=crawl_campaign_files(directory.detail(id))
+        return jsonify(out)
