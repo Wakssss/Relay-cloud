@@ -447,10 +447,11 @@ def suggest_titles_unified(vault, clip, cues, scout_refs=None):
             })
     if not options:
         raise ValueError("Groq returned empty titles.")
+    from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
     return {
         "options": options[:5],
         "youtube_description": str(data.get("youtube_description", "")).strip()[:5000],
-        "instagram_title": str(data.get("instagram_title", "")).strip()[:2200],
+        "instagram_title": limit_hashtags(str(data.get("instagram_title", "")).strip()[:2200], INSTAGRAM_MAX_HASHTAGS),
         "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
         "scout_referenced": len((scout_refs or {}).get("items") or []),
     }

@@ -165,6 +165,8 @@ def apply_campaign_hashtags(meta,plan):
         value=result.get(field,'') or ''
         existing=[t.lower() for t in re.findall(r'(?<!\w)#[\w]+',value) if t.lstrip('#').casefold() not in _FILLER_TAGS]
         block=ordered(tags+defaults.get(field,[])+existing)
+        if field == 'instagram_title':
+            block = block[:3]
         stripped_body = re.sub(r'(?<!\w)#[\w]+', '', value).strip()
         if field == 'youtube_description':
             # Preserve any user-edited body text, ensuring mandatory CTA and campaign hashtags are present.
@@ -192,7 +194,8 @@ def apply_campaign_hashtags(meta,plan):
     for field,prefix in (('hashtags',[]),('youtube_hashtags',['shorts','viral']),('instagram_hashtags',['reelsinstagram','explorepage'])):
         cleaned_existing=[str(t).lstrip('#').lower() for t in result.get(field,[]) if str(t).lstrip('#').casefold() not in _FILLER_TAGS]
         extra_cat = cat_bare if field == 'youtube_hashtags' else (cat_bare[:1] if field == 'instagram_hashtags' else [])
-        result[field]=ordered([t[1:].lower() for t in tags]+prefix+cleaned_existing+extra_cat)
+        merged_tags = ordered([t[1:].lower() for t in tags]+prefix+cleaned_existing+extra_cat)
+        result[field] = merged_tags[:3] if field == 'instagram_hashtags' else merged_tags
     # Append up to 2 short lowercase campaign discovery hashtags to YouTube Shorts title when room allows (leaves cover_text untouched).
     yt_title=lowercase_hashtags(str(result.get('youtube_title','')).strip())
     if yt_title and '#' not in yt_title:

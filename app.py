@@ -587,13 +587,14 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                         if plan:
                             clip["metadata"] = apply_campaign_hashtags(clip["metadata"], plan)
                         else:
-                            # Keep non-campaign Shorts description as lowercase hashtags & Instagram as title + hashtags next to it.
+                            # Keep non-campaign Shorts description as lowercase hashtags & Instagram as title + up to 3 hashtags next to it.
+                            from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
                             yt_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("youtube_hashtags", []))
-                            ig_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("instagram_hashtags", []))
+                            ig_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("instagram_hashtags", [])[:INSTAGRAM_MAX_HASHTAGS])
                             if yt_tags:
                                 clip["metadata"]["youtube_description"] = yt_tags
                             if ig_tags:
-                                clip["metadata"]["instagram_title"] = f"{best} {ig_tags}".strip()
+                                clip["metadata"]["instagram_title"] = limit_hashtags(f"{best} {ig_tags}".strip(), INSTAGRAM_MAX_HASHTAGS)
                 from thumbnail_selection import generate_thumbnail
                 clip.update(generate_thumbnail(clip, store, vault=vault))
                 clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip["platforms"] else "manual_ready"
@@ -1031,7 +1032,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         tags = [t.lower() if str(t).startswith("#") else f"#{str(t).lower()}" for t in raw_tags if str(t).strip()]
         desc = (meta.get("description") or clip.get("description") or "").strip()
         tags_line = " ".join(tags)
-        ig_caption = (meta.get("instagram_title") or f"{title} {tags_line}").strip()
+        from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
+        ig_caption = limit_hashtags(
+            (meta.get("instagram_title") or f"{title} {tags_line}").strip(),
+            INSTAGRAM_MAX_HASHTAGS,
+        )
         tt_caption = (meta.get("tiktok_title") or ig_caption).strip()
         yt_desc = (meta.get("youtube_description") or (tags_line if not desc else f"{desc}\n\n{tags_line}")).strip()
         return jsonify(
@@ -1605,7 +1610,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             prev_plain=(clip.get('thumbnail_selection') or {}).get('plain',False)
             prev_cover_text = str(m.get("cover_text") or "").strip()
             plain=bool(body['plain_cover']) if 'plain_cover' in body else prev_plain
-            from content import lowercase_hashtags, detect_category_info, hashtags as extract_tags
+            from content import lowercase_hashtags, limit_hashtags, INSTAGRAM_MAX_HASHTAGS, detect_category_info, hashtags as extract_tags
             for field, limit in [
                 ("youtube_title", 100),
                 ("youtube_description", 5000),
@@ -1621,13 +1626,16 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     raise ValueError(
                         f"{field.replace('_', ' ')} must be between 1 and {limit} characters."
                     )
-                if field in ("youtube_title", "youtube_description", "instagram_title", "tiktok_title"):
+                if field == "instagram_title":
+                    value = limit_hashtags(value, INSTAGRAM_MAX_HASHTAGS)
+                elif field in ("youtube_title", "youtube_description", "tiktok_title"):
                     value = lowercase_hashtags(value)
                 m[field] = value
             m["title"] = m["youtube_title"]
             for tfield in ("hashtags", "youtube_hashtags", "instagram_hashtags"):
                 if isinstance(m.get(tfield), list):
-                    m[tfield] = extract_tags(" ".join(str(x).lstrip("#") for x in m[tfield]))
+                    extracted = extract_tags(" ".join(str(x).lstrip("#") for x in m[tfield]))
+                    m[tfield] = extracted[:INSTAGRAM_MAX_HASHTAGS] if tfield == "instagram_hashtags" else extracted
             cat_info = detect_category_info(clip=clip)
             m["youtube_category_id"] = cat_info["id"]
             m["youtube_category_name"] = cat_info["name"]

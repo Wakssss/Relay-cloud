@@ -504,11 +504,11 @@ class DirectPublisher:
                 )
             r.update(state="uploading", stage="creating_container")
             checkpoint()
-            from content import lowercase_hashtags
+            from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
             body = {
                 "media_type": "REELS",
                 "upload_type": "resumable",
-                "caption": lowercase_hashtags(clip["metadata"]["instagram_title"]),
+                "caption": limit_hashtags(clip["metadata"]["instagram_title"], INSTAGRAM_MAX_HASHTAGS),
                 "share_to_feed": True,
                 "thumb_offset": int((clip.get("cover_time") or 1) * 1000),
                 "is_ai_generated": clip.get("ai_generated", False),

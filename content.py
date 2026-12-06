@@ -25,9 +25,32 @@ STOP = set(
 )
 
 
+INSTAGRAM_MAX_HASHTAGS = 3
+
+
 def lowercase_hashtags(text):
     """Normalize every #Hashtag in text to strictly lowercase (#hashtag)."""
     return re.sub(r"(?<!\w)#[\w]+", lambda m: m.group(0).lower(), str(text or ""))
+
+
+def limit_hashtags(text, max_tags=INSTAGRAM_MAX_HASHTAGS):
+    """Lowercase hashtags, deduplicate them, and keep at most max_tags #hashtags in text."""
+    seen = set()
+    kept = 0
+
+    def _repl(match):
+        nonlocal kept
+        tag = match.group(0).lower()
+        if tag in seen or kept >= max_tags:
+            return ""
+        seen.add(tag)
+        kept += 1
+        return tag
+
+    cleaned = re.sub(r"(?<!\w)#[\w]+", _repl, str(text or ""))
+    # Tidy extra spaces on each line without collapsing intentional blank lines
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in cleaned.splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def hashtags(text):
@@ -187,9 +210,12 @@ def metadata(description, topic="", supplied_tags="", supplied_title=""):
     topical = [t.lower() for t in tags if t.casefold() not in
                ("shorts", "viral", "reelsinstagram", "explorepage")]
     youtube_tags = hashtags(" ".join(["shorts", "viral", *topical]))
-    instagram_tags = hashtags(" ".join(["reelsinstagram", "explorepage", *topical[:3]]))
+    instagram_tags = hashtags(" ".join([*topical[:2], "reelsinstagram", "explorepage"]))[:INSTAGRAM_MAX_HASHTAGS]
     yt_desc = " ".join("#" + t.lower() for t in youtube_tags)
-    ig_caption = (title_clean[:1800] + (" " + " ".join("#" + t.lower() for t in instagram_tags) if instagram_tags else "")).strip()
+    ig_caption = limit_hashtags(
+        (title_clean[:1800] + (" " + " ".join("#" + t.lower() for t in instagram_tags) if instagram_tags else "")).strip(),
+        INSTAGRAM_MAX_HASHTAGS,
+    )
     return {
         "title": title,
         "description": description_clean,
