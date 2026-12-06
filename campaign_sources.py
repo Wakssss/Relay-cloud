@@ -14,13 +14,23 @@ VIDEO_EXTS = (".mp4", ".mov", ".m4v")
 
 
 def extract_first_url(raw):
-    """Extract the first https:// URL from pasted text (handles iOS YouTube/TikTok share messages)."""
+    """Extract the first video URL from pasted text (handles iOS YouTube/TikTok share messages, http://, and bare domains)."""
     text = str(raw or "").strip()
     if not text:
         return ""
-    m = re.search(r"https://[^\s)\]\"'<>]+", text, re.IGNORECASE)
+    m = re.search(r"https?://[^\s)\]\"'<>]+", text, re.IGNORECASE)
     if m:
-        return m.group(0).rstrip(".,;:!?")
+        url = m.group(0).rstrip(".,;:!?")
+        if url.lower().startswith("http://"):
+            url = "https://" + url[7:]
+        return url
+    m_bare = re.search(
+        r"(?:(?:www\.|m\.|vm\.|vt\.|music\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|drive\.google\.com|dropbox\.com)/[^\s)\]\"'<>]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_bare:
+        return "https://" + m_bare.group(0).rstrip(".,;:!?")
     return text
 
 
@@ -357,6 +367,10 @@ def preview_source_url(url):
                 canonical = resolved_url
         except Exception:
             canonical = resolved_url
+        if not author:
+            m_handle = re.search(r"/@([A-Za-z0-9_.-]+)/(?:video|photo)/", canonical)
+            if m_handle:
+                author = "@" + m_handle.group(1)
 
     suggested_filename = safe_filename_from_title(
         title,
@@ -537,14 +551,21 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
             proc = subprocess.Popen(
                 yt_cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
+                errors="replace",
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             last_pct = 10
+            tail_lines = []
             try:
                 if proc.stdout:
                     for line in proc.stdout:
+                        stripped = line.strip()
+                        if stripped:
+                            tail_lines.append(stripped)
+                            if len(tail_lines) > 40:
+                                tail_lines.pop(0)
                         m_pct = re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
                         if m_pct and progress_cb:
                             raw_p = float(m_pct.group(1))
@@ -554,14 +575,15 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
                                 progress_cb(mapped, f"Downloading video ({int(raw_p)}%)...")
                         elif "[Merger]" in line and progress_cb:
                             progress_cb(44, "Merging HD video & audio...")
-                _, stderr_text = proc.communicate(timeout=600)
+                proc.wait(timeout=600)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
+                proc.wait()
                 raise ValueError("Download timed out. Try specifying a shorter Start–End timestamp range.")
 
             if proc.returncode != 0 or not dest.is_file():
-                err = (stderr_text or "").strip()[:260] or "unknown error"
+                err_lines = [ln for ln in tail_lines if "ERROR:" in ln or "WARNING:" not in ln]
+                err = (" | ".join(err_lines[-3:]) or " | ".join(tail_lines[-3:]) or "unknown error")[:260]
                 if kind == "youtube_video" and ("429" in err or "not a bot" in err.lower() or "403" in err or "sign in" in err.lower()):
                     raise ValueError(
                         "YouTube rate-limited the cloud IP. Open 'Grab / URL' → tap 'Phone Grab' (CnvMP3 or a-Shell mini) to grab 1080p MP4 from your device IP, then pick the MP4."
