@@ -47,7 +47,7 @@ def limit_hashtags(text, max_tags=INSTAGRAM_MAX_HASHTAGS):
         kept += 1
         return tag
 
-    cleaned = re.sub(r"(?<!\w)#[\w]+", _repl, str(text or ""))
+    cleaned = re.sub(r"(?<!\w)#(?=\w*[A-Za-z])\w+", _repl, str(text or ""))
     # Tidy extra spaces on each line without collapsing intentional blank lines
     lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in cleaned.splitlines()]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
