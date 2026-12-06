@@ -38,6 +38,7 @@ def install_analytics(app,store,vault,provider_factory):
         result=[];seen=set()
         for clip in store.clips():
             receipt=clip.get('results',{}).get(platform,{})
+            if receipt.get('analytics_hidden'):continue
             id=receipt.get('video_id' if platform=='youtube' else 'media_id')
             receipt_acct = receipt.get('account_id') or ''
             if not id or id in seen:continue
@@ -176,6 +177,85 @@ def install_analytics(app,store,vault,provider_factory):
             for item in items:
                 history[item['video_id']]=[json.loads(r['body']) for r in db.execute('SELECT body FROM analytics_history WHERE identity=? ORDER BY observed',(key(platform,account,item['video_id']),))]
         return jsonify(chart_series(items,history,request.args))
+
+    @app.post('/api/analytics/<platform>/delete')
+    def delete_analytics_item(platform):
+        if platform not in ('youtube','instagram'):
+            raise ValueError('Choose YouTube or Instagram.')
+        body=request.get_json(silent=True) or {}
+        clip_id=str(body.get('clip_id') or '').strip()
+        video_id=str(body.get('video_id') or '').strip()
+        reset_for_repost=bool(body.get('reset_for_repost',True))
+        if not clip_id and not video_id:
+            raise ValueError('Provide clip_id or video_id to remove.')
+        account=selection(platform)
+        id_field='video_id' if platform=='youtube' else 'media_id'
+
+        target_clip=store.get(clip_id) if clip_id else None
+        if not target_clip and video_id:
+            for c in store.clips():
+                rec=(c.get('results') or {}).get(platform) or {}
+                if str(rec.get(id_field) or '')==video_id:
+                    target_clip=c
+                    break
+
+        acct_ids=set()
+        if account.get('id'):
+            acct_ids.add(str(account['id']))
+        if target_clip:
+            rec=(target_clip.get('results') or {}).get(platform) or {}
+            if not video_id:
+                video_id=str(rec.get(id_field) or '').strip()
+            if rec.get('account_id'):
+                acct_ids.add(str(rec['account_id']))
+
+        # Delete stored snapshots, history, and automatic-analytics rows for this video
+        if video_id:
+            with store.connect() as db:
+                for aid in (acct_ids or {''}):
+                    if aid:
+                        snap_key=f"{platform}:{aid}:{video_id}"
+                        db.execute('DELETE FROM analytics_snapshots WHERE id=?',(snap_key,))
+                        db.execute('DELETE FROM analytics_history WHERE identity=?',(snap_key,))
+                        try:
+                            db.execute('DELETE FROM auto_videos WHERE channel=? AND video=?',(f"{platform}:{aid}",video_id))
+                        except Exception:
+                            pass
+                # Also sweep any snapshot matching platform:*:video_id in case account switched
+                db.execute('DELETE FROM analytics_snapshots WHERE id LIKE ?',(f"{platform}:%:{video_id}",))
+                db.execute('DELETE FROM analytics_history WHERE identity LIKE ?',(f"{platform}:%:{video_id}",))
+
+        if target_clip:
+            results=dict(target_clip.get('results') or {})
+            if reset_for_repost:
+                results.pop(platform,None)
+                target_clip['results']=results
+                delivery=dict(target_clip.get('delivery') or {})
+                delivery.pop(platform,None)
+                if platform=='instagram':
+                    delivery.pop('auto_ig_fired_at',None)
+                    delivery.pop('auto_ig',None)
+                    delivery.pop('slot_at',None)
+                target_clip['delivery']=delivery
+                other_live=any(
+                    isinstance(v,dict) and str(v.get('state') or '').lower() in ('published','complete','uploaded_private','uploaded_unlisted','processing','uploading','submitting')
+                    for p,v in results.items()
+                )
+                if not other_live:
+                    target_clip['state']='ready'
+                    target_clip['error']=''
+                    target_clip.pop('submitted_at',None)
+            else:
+                rec=dict(results.get(platform) or {})
+                rec['analytics_hidden']=True
+                results[platform]=rec
+                target_clip['results']=results
+            store.save(target_clip)
+            ds=app.config.get('DRIVE_SYNC')
+            if ds:
+                ds.mark_state_dirty()
+
+        return jsonify(ok=True,deleted=True,reset_for_repost=reset_for_repost,clip_id=target_clip['id'] if target_clip else clip_id,video_id=video_id)
 
     @app.get('/analytics')
     def analytics_page():return send_file(Path(__file__).parent/'static'/'analytics.html')
