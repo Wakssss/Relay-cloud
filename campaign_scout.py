@@ -38,8 +38,8 @@ def parse_campaign_financials(item):
     budget = str(item.get("budget_display") or "").strip()
     age = str(item.get("listed_age") or "").strip().lower()
 
-    money_left = budget
-    pay_rate = rate
+    money_left = str(item.get("money_left") or "").strip() or budget
+    pay_rate = str(item.get("pay_rate") or "").strip() or rate
     if not money_left:
         m = re.search(r"(\$[\d.,]+[kKmM]?\s*(?:pool|left|budget)?)", summary, re.I)
         if m:
@@ -70,6 +70,8 @@ def categorize_url(url):
     low = url.lower()
     if "drive.google.com" in low or "dropbox.com" in low or "mega.nz" in low:
         return "drive"
+    if "frame.io" in low or "://f.io/" in low:
+        return "footage"
     if "docs.google.com" in low:
         return "docs"
     if "notion.so" in low or "notion.site" in low:

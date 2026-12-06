@@ -1,5 +1,7 @@
-"""Read-only Content Rewards public listings; no account or submission access."""
+"""Read-only Content Rewards and Vyro public campaign listings; no account or submission access."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timezone
+from html import unescape as html_unescape
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -12,14 +14,35 @@ from flask import abort,jsonify,send_file,request
 
 BASE='https://contentrewards.com'
 DISCOVER=BASE+'/c/discover/clipping'
-ID=re.compile(r'^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
+VYRO_BASE='https://vyro.com'
+VYRO_DISCOVER=VYRO_BASE+'/campaigns'
+CR_ID=re.compile(r'^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$')
+VYRO_SLUG=re.compile(r'^[A-Za-z0-9_-]{3,140}$')
+VYRO_ID=re.compile(r'^vyro_[A-Za-z0-9_-]{3,140}$')
+ID=re.compile(r'^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|vyro_[A-Za-z0-9_-]{3,140})$')
+ALLOWED_THUMB_HOSTS=frozenset({'crusercontent.com','cdn.vyro.com','vyro.com'})
+VYRO_PLATFORM_MAP={
+    'youtube':'YouTube',
+    'instagram':'Instagram',
+    'tiktok':'TikTok',
+    'x':'X',
+    'twitter':'X',
+}
+
+
+def is_vyro_id(campaign_id):
+    return bool(isinstance(campaign_id,str) and VYRO_ID.fullmatch(campaign_id))
+
+
+def vyro_slug(campaign_id):
+    return campaign_id[5:] if is_vyro_id(campaign_id) else None
 
 
 def thumbnail_url(value):
     if not isinstance(value,str):return None
     try:
         u=urlsplit(value)
-        if u.scheme=='https' and u.hostname=='crusercontent.com' and not u.username and not u.password and u.port in (None,443):return value
+        if u.scheme=='https' and (u.hostname or '').lower() in ALLOWED_THUMB_HOSTS and not u.username and not u.password and u.port in (None,443):return value
     except ValueError:pass
     return None
 
@@ -37,7 +60,7 @@ class PublicPage(HTMLParser):
         if tag=='a' and a.get('aria-label','').startswith('Preview '):
             path=a.get('href','').split('?')[0]
             id=path.removeprefix('/c/campaigns/')
-            if path.startswith('/c/campaigns/') and ID.fullmatch(id):
+            if path.startswith('/c/campaigns/') and CR_ID.fullmatch(id):
                 self.card={'id':id,'title':a['aria-label'][8:],'url':BASE+path,'tokens':[],'platforms':[],'thumbnail_url':None}
         if self.card and tag=='img' and not self.card['thumbnail_url']:
             self.card['thumbnail_url']=thumbnail_url(a.get('src'))
@@ -78,6 +101,8 @@ def parse_listing(html):
         c['budget_display']=' / '.join(budget.groups()) if budget else None
         # Keep source wording and unknowns; no inferred earnings or deadline.
         c['listing_summary']=raw
+        c['source']='content_rewards'
+        c['source_label']='Content Rewards'
         found[c['id']]=c
     if not found:raise ValueError('The public listing could not be read. Open Content Rewards to check availability.')
     return list(found.values())
@@ -104,7 +129,8 @@ def parse_detail(html):
     if isinstance(images,str):images=[images]
     return {'thumbnail_url':next((thumbnail_url(v) for v in images if thumbnail_url(v)),None),'title':service.get('name'),'description':service.get('description',''),'status':status,
             'payouts':payouts,'public_details':public,'requirements_locked':'Visible once you join' in public,
-            'deadline':None,'instructions':public_instructions(public,service.get('description',''))}
+            'deadline':None,'instructions':public_instructions(public,service.get('description','')),
+            'source':'content_rewards','source_label':'Content Rewards'}
 
 
 def public_instructions(public,description):
@@ -124,11 +150,318 @@ def public_instructions(public,description):
     return sections
 
 
+def _extract_next_f(html):
+    chunks=re.findall(r'self\.__next_f\.push\(\[1,"((?:\\.|[^"\\])*)"\]\)',html)
+    out=[]
+    for chunk in chunks:
+        try:out.append(json.loads('"'+chunk+'"'))
+        except ValueError:pass
+    return '\n'.join(out)
+
+
+def _format_usd(value,decimals=None):
+    try:num=float(value)
+    except (TypeError,ValueError):return None
+    if decimals is not None:
+        return f'${num:,.{decimals}f}'
+    if abs(num-round(num))<1e-6:
+        return f'${int(round(num)):,}'
+    return f'${num:,.2f}'
+
+
+def _relative_age(iso_str):
+    if not isinstance(iso_str,str) or not iso_str.strip():return None
+    try:
+        dt=datetime.fromisoformat(iso_str.replace('Z','+00:00'))
+        if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+        secs=max(60,int((datetime.now(timezone.utc)-dt).total_seconds()))
+    except ValueError:return None
+    mins=secs//60
+    if mins<60:return f'{mins}m'
+    hours=mins//60
+    if hours<24:return f'{hours}h'
+    days=hours//24
+    if days<14:return f'{days}d'
+    weeks=days//7
+    if weeks<8:return f'{weeks}w'
+    months=max(1,days//30)
+    return f'{months}mo'
+
+
+def _vyro_platforms(raw_platforms):
+    out=[]
+    for p in (raw_platforms or []):
+        key=str(p or '').strip().lower()
+        mapped=VYRO_PLATFORM_MAP.get(key)
+        if mapped and mapped not in out:out.append(mapped)
+    return out
+
+
+def _vyro_rate_text(raw):
+    pm=raw.get('payoutModel') if isinstance(raw.get('payoutModel'),dict) else {}
+    model=str(pm.get('model') or 'CPM').upper()
+    headline=raw.get('headlineRate')
+    pay_rate=pm.get('payRate')
+    plat_rates=pm.get('platformRates') if isinstance(pm.get('platformRates'),dict) else {}
+    numeric_rates=[]
+    for val in plat_rates.values():
+        if isinstance(val,(int,float)):numeric_rates.append(float(val))
+        elif isinstance(val,dict):
+            for k in ('payRate','rate','cpm'):
+                if isinstance(val.get(k),(int,float)):
+                    numeric_rates.append(float(val[k]));break
+    if raw.get('headlineRateIsRange') and len(numeric_rates)>=2:
+        lo,hi=min(numeric_rates),max(numeric_rates)
+        if abs(hi-lo)>1e-6:
+            return f'{_format_usd(lo)}–{_format_usd(hi)} / 1K',float(hi)
+    rate_num=headline if isinstance(headline,(int,float)) else (pay_rate if isinstance(pay_rate,(int,float)) else None)
+    if rate_num is None:return None,None
+    suffix='/ 1K' if model in ('CPM','RPM','PER_VIEW','VIEWS') else f'({model})'
+    return f'{_format_usd(rate_num)} {suffix}'.strip(),float(rate_num)
+
+
+def _vyro_status(raw):
+    status_id=str(((raw.get('status') or {}).get('id') if isinstance(raw.get('status'),dict) else '') or 'active').strip().lower()
+    is_locked=bool(raw.get('isLocked'))
+    bud=raw.get('budget') if isinstance(raw.get('budget'),dict) else {}
+    rem=bud.get('remaining')
+    if status_id in ('ended','completed','closed'):return 'Ended'
+    if status_id=='paused':return 'Paused'
+    if is_locked:return 'Locked'
+    if isinstance(rem,(int,float)) and rem<=0:return 'Budget Full'
+    return 'Accepting clips'
+
+
+def _build_vyro_detail(raw):
+    slug=str(raw.get('slug') or '').strip()
+    title=str(raw.get('name') or slug).strip()
+    ws=raw.get('workspace') if isinstance(raw.get('workspace'),dict) else {}
+    disp=raw.get('displayOption') if isinstance(raw.get('displayOption'),dict) else {}
+    org=str(ws.get('name') or 'Vyro').strip()
+    thumb=thumbnail_url(disp.get('workspaceImage')) or thumbnail_url(ws.get('image'))
+    targeting=raw.get('targeting') if isinstance(raw.get('targeting'),dict) else {}
+    platforms=_vyro_platforms(targeting.get('platforms'))
+    rate_str,rate_num=_vyro_rate_text(raw)
+    bud=raw.get('budget') if isinstance(raw.get('budget'),dict) else {}
+    rem=bud.get('remaining')
+    total=bud.get('value')
+    status=_vyro_status(raw)
+    req=raw.get('requirements') if isinstance(raw.get('requirements'),dict) else {}
+    media=raw.get('media') if isinstance(raw.get('media'),dict) else {}
+
+    req_lines=[]
+    txt=req.get('text') if isinstance(req.get('text'),dict) else {}
+    tags=[str(t).strip() for t in (txt.get('hashtags') or []) if str(t).strip()]
+    ftc_tags=[str(t).strip() for t in (txt.get('ftcDisclosureHashtags') or []) if str(t).strip()]
+    if tags:req_lines.append('Required hashtags: '+' '.join(tags))
+    if ftc_tags:req_lines.append('FTC disclosure hashtags: '+' '.join(ftc_tags))
+    vid=req.get('video') if isinstance(req.get('video'),dict) else {}
+    if isinstance(vid.get('minLength'),(int,float)) and vid['minLength']>0:
+        req_lines.append(f"Minimum length: {vid['minLength']:g} seconds")
+    if isinstance(vid.get('maxLength'),(int,float)) and vid['maxLength']>0:
+        req_lines.append(f"Maximum length: {vid['maxLength']:g} seconds")
+    if isinstance(req.get('minViewsPerClip'),(int,float)) and req['minViewsPerClip']>0:
+        req_lines.append(f"Minimum views per clip: {int(req['minViewsPerClip']):,}")
+    subs=req.get('subtitles') if isinstance(req.get('subtitles'),dict) else {}
+    if subs.get('required') is True:
+        req_lines.append('Subtitles are required')
+    social=req.get('socialAccount') if isinstance(req.get('socialAccount'),dict) else {}
+    if social.get('requireFreshProfile') is True:
+        req_lines.append('Requires fresh creator profile')
+    formats=req.get('formats') if isinstance(req.get('formats'),list) else []
+    fmt_names=[str(f.get('type')).replace('_',' ').title() for f in formats if isinstance(f,dict) and f.get('type')]
+    if fmt_names:req_lines.append('Formats: '+', '.join(dict.fromkeys(fmt_names)))
+    collab=req.get('collaboration') if isinstance(req.get('collaboration'),dict) else {}
+    if collab.get('allowCollabAndTagging') is False:
+        req_lines.append('No collab posts or account tagging')
+    if collab.get('allowStoryPosts') is False:
+        req_lines.append('No Story posts')
+
+    media_urls=[]
+    for item in (media.get('links') or []):
+        u=item.get('url') if isinstance(item,dict) else (item if isinstance(item,str) else '')
+        if isinstance(u,str) and u.startswith(('http://','https://')) and u not in media_urls:
+            media_urls.append(u)
+    audio=req.get('audio') if isinstance(req.get('audio'),dict) else {}
+    for item in (audio.get('links') or []):
+        u=item.get('url') if isinstance(item,dict) else (item if isinstance(item,str) else '')
+        if isinstance(u,str) and u.startswith(('http://','https://')) and u not in media_urls:
+            media_urls.append(u)
+    logo=req.get('logo') if isinstance(req.get('logo'),dict) else {}
+    for u in (logo.get('urls') or []):
+        if isinstance(u,str) and u.startswith(('http://','https://')) and u not in media_urls:
+            media_urls.append(u)
+
+    end_date=raw.get('endDate') if isinstance(raw.get('endDate'),str) else None
+    start_date=raw.get('startDate') or raw.get('createdAt')
+    desc_parts=[f'{org} clipping campaign on Vyro.']
+    if rate_str:desc_parts.append(f'Payout: {rate_str}.')
+    if isinstance(rem,(int,float)) and isinstance(total,(int,float)):
+        desc_parts.append(f'Budget remaining: {_format_usd(rem)} of {_format_usd(total)}.')
+    if end_date:desc_parts.append(f'Ends: {end_date[:10]}.')
+    if raw.get('isLocked'):desc_parts.append('Currently locked on Vyro (invite or cap reached).')
+    description=' '.join(desc_parts)
+
+    instructions=[{'heading':'Campaign brief','lines':[description],'locked':False}]
+    if req_lines:
+        instructions.append({'heading':'Vyro public requirements','lines':req_lines,'locked':False})
+    if media_urls:
+        instructions.append({'heading':'Reference materials','lines':media_urls,'locked':False})
+
+    payouts=[]
+    for plat in platforms:
+        if rate_str:payouts.append({'platform':plat,'fields':{'Per 1K views':rate_str}})
+
+    public_details=[title,org,status]
+    if rate_str:public_details.append(rate_str)
+    public_details.extend(req_lines)
+    public_details.extend(media_urls)
+
+    return {
+        'thumbnail_url':thumb,
+        'title':title,
+        'organizer':org,
+        'description':description,
+        'status':status,
+        'payouts':payouts,
+        'public_details':public_details,
+        'requirements_locked':bool(raw.get('isLocked')),
+        'deadline':end_date,
+        'start_date':start_date,
+        'instructions':instructions,
+        'source':'vyro',
+        'source_label':'Vyro',
+        'vyro_locked':bool(raw.get('isLocked')),
+        'vyro_type':str(raw.get('type') or 'clipping'),
+        'budget_remaining':float(rem) if isinstance(rem,(int,float)) else None,
+        'budget_total':float(total) if isinstance(total,(int,float)) else None,
+        'headline_rate':rate_num,
+    }
+
+
+def parse_vyro_page(html):
+    text=_extract_next_f(html)
+    decoder=json.JSONDecoder()
+    raw_list=None
+    meta={}
+    m=re.search(r'"initialPage"\s*:\s*\{',text)
+    if m:
+        try:
+            page_obj,_=decoder.raw_decode(text,m.end()-1)
+            if isinstance(page_obj,dict) and isinstance(page_obj.get('data'),list):
+                raw_list=page_obj['data']
+                meta=page_obj.get('meta') if isinstance(page_obj.get('meta'),dict) else {}
+        except ValueError:
+            raw_list=None
+    if raw_list is None:
+        hit=text.find('"headlineRate":')
+        if hit!=-1:
+            cur=hit
+            for _ in range(30):
+                cur=text.rfind('[',0,cur)
+                if cur==-1:break
+                try:
+                    cand,_=decoder.raw_decode(text,cur)
+                    if isinstance(cand,list) and cand and isinstance(cand[0],dict) and 'slug' in cand[0]:
+                        raw_list=cand;break
+                except ValueError:continue
+    if raw_list is None:
+        raise ValueError('The public Vyro listing could not be read. Open Vyro to check availability.')
+
+    items=[];raw_by_id={}
+    for raw in raw_list:
+        if not isinstance(raw,dict):continue
+        slug=str(raw.get('slug') or '').strip()
+        if not VYRO_SLUG.fullmatch(slug):continue
+        cid='vyro_'+slug
+        ws=raw.get('workspace') if isinstance(raw.get('workspace'),dict) else {}
+        disp=raw.get('displayOption') if isinstance(raw.get('displayOption'),dict) else {}
+        targeting=raw.get('targeting') if isinstance(raw.get('targeting'),dict) else {}
+        bud=raw.get('budget') if isinstance(raw.get('budget'),dict) else {}
+        rem=bud.get('remaining')
+        total=bud.get('value')
+        rate_str,rate_num=_vyro_rate_text(raw)
+        if isinstance(rem,(int,float)) and isinstance(total,(int,float)):
+            budget_display=f'{_format_usd(rem)} left / {_format_usd(total)}'
+            money_left=f'{_format_usd(rem)} left of {_format_usd(total)}'
+        elif isinstance(total,(int,float)):
+            budget_display=f'{_format_usd(total)} pool'
+            money_left=budget_display
+        else:
+            budget_display=None;money_left=None
+        start_date=raw.get('startDate') or raw.get('createdAt')
+        end_date=raw.get('endDate') if isinstance(raw.get('endDate'),str) else None
+        status=_vyro_status(raw)
+        item={
+            'id':cid,
+            'slug':slug,
+            'title':str(raw.get('name') or slug).strip(),
+            'organizer':str(ws.get('name') or 'Vyro').strip(),
+            'url':VYRO_BASE+'/campaigns/'+slug,
+            'thumbnail_url':thumbnail_url(disp.get('workspaceImage')) or thumbnail_url(ws.get('image')),
+            'platforms':_vyro_platforms(targeting.get('platforms')),
+            'rate':rate_str,
+            'pay_rate':rate_str,
+            'budget_display':budget_display,
+            'money_left':money_left,
+            'budget_remaining':float(rem) if isinstance(rem,(int,float)) else None,
+            'budget_total':float(total) if isinstance(total,(int,float)) else None,
+            'headline_rate':rate_num,
+            'listed_age':_relative_age(start_date),
+            'start_date':start_date,
+            'end_date':end_date,
+            'status':status,
+            'vyro_locked':bool(raw.get('isLocked')),
+            'vyro_type':str(raw.get('type') or 'clipping'),
+            'listing_summary':' · '.join(p for p in (rate_str,money_left,status) if p),
+            'source':'vyro',
+            'source_label':'Vyro',
+        }
+        items.append(item)
+        raw_by_id[cid]=raw
+    return items,raw_by_id,meta
+
+
+def parse_vyro_listing(html):
+    items,_,_=parse_vyro_page(html)
+    return items
+
+
+def parse_vyro_detail_page(html,slug):
+    # Fallback when a Vyro campaign rotated off the active directory page.
+    m_title=re.search(r'<title[^>]*>(.*?)</title>',html,re.S|re.I)
+    raw_title=html_unescape(m_title.group(1)).strip() if m_title else slug
+    title=re.sub(r'^Vyro\s*\|\s*','',raw_title,flags=re.I)
+    title=re.sub(r'\s+Campaign$','',title,flags=re.I).strip() or slug
+    body=re.sub(r'<script.*?</script>',' ',html,flags=re.S|re.I)
+    body=re.sub(r'<style.*?</style>',' ',body,flags=re.S|re.I)
+    lines=[html_unescape(' '.join(line.split())).strip() for line in re.sub(r'<[^>]+>','\n',body).splitlines()]
+    lines=[l for l in lines if l]
+    if 'Back to campaigns' in lines:
+        idx=lines.index('Back to campaigns')
+        lines=lines[idx+1:idx+40]
+    rate=next((l for l in lines if l.startswith('$')),None)
+    desc=f'Vyro campaign ({title}). Open Vyro for the latest payout rate and join requirements.'
+    return {
+        'thumbnail_url':None,
+        'title':title,
+        'description':desc,
+        'status':'Active',
+        'payouts':[{'platform':'All','fields':{'Payout':rate}}] if rate else [],
+        'public_details':lines,
+        'requirements_locked':False,
+        'deadline':None,
+        'instructions':[{'heading':'Campaign brief','lines':[desc],'locked':False}],
+        'source':'vyro',
+        'source_label':'Vyro',
+    }
+
+
 def fetch_public(url):
     # The caller constructs fixed-origin URLs from validated directory IDs.
     with requests.get(url,headers={'User-Agent':'Relay/8 (public campaign reader)'},timeout=(5,20),stream=True,allow_redirects=False) as r:
         r.raise_for_status()
-        if r.status_code!=200 or 'text/html' not in r.headers.get('Content-Type',''):raise ValueError('Content Rewards did not return a public page.')
+        if r.status_code!=200 or 'text/html' not in r.headers.get('Content-Type',''):raise ValueError('The campaign site did not return a public page.')
         chunks=[];size=0
         for chunk in r.iter_content(65536):
             size+=len(chunk)
@@ -149,25 +482,130 @@ class CampaignDirectory:
         with self.store.connect() as db:r=db.execute('SELECT body FROM campaign_cache WHERE id=?',(key,)).fetchone()
         return json.loads(r['body']) if r else None
 
-    def read(self,key,url,parser,ttl,force=False):
+    def _put_cache(self,key,payload):
+        with self.store.connect() as db:
+            db.execute('INSERT OR REPLACE INTO campaign_cache VALUES (?,?)',(key,json.dumps(payload)))
+
+    def read(self,key,url,parser,ttl,force=False,site_label='Content Rewards'):
         with self.lock:
             old=self.cached(key);now=datetime.now(timezone.utc)
             age=(now-datetime.fromisoformat(old['checked_at'])).total_seconds() if old and old.get('schema')==2 else float('inf')
             if old and (age<60 or (not force and age<ttl)):return {**old,'stale':False,'error':None}
             try:
                 result={'data':parser(self.fetch(url)),'checked_at':now.isoformat(),'source_url':url,'schema':2}
-                with self.store.connect() as db:db.execute('INSERT OR REPLACE INTO campaign_cache VALUES (?,?)',(key,json.dumps(result)))
+                self._put_cache(key,result)
                 return {**result,'stale':False,'error':None}
             except Exception:
-                message='Could not refresh Content Rewards. Check the original site; previously saved information may have changed.'
+                message=f'Could not refresh {site_label}. Check the original site; previously saved information may have changed.'
                 if old:return {**old,'stale':True,'error':message}
-                return {'data':[] if key=='listing' else None,'checked_at':None,'source_url':url,'stale':True,'error':message}
+                return {'data':[] if key in ('listing','vyro_listing') else None,'checked_at':None,'source_url':url,'stale':True,'error':message}
 
-    def listing(self,force=False):return self.read('listing',DISCOVER,parse_listing,900,force)
+    def listing_cr(self,force=False):
+        res=self.read('listing',DISCOVER,parse_listing,900,force,site_label='Content Rewards')
+        items=[]
+        for item in (res.get('data') or []):
+            row=dict(item)
+            row.setdefault('source','content_rewards')
+            row.setdefault('source_label','Content Rewards')
+            items.append(row)
+        return {**res,'data':items}
+
+    def listing_vyro(self,force=False):
+        with self.lock:
+            old=self.cached('vyro_listing');now=datetime.now(timezone.utc)
+            age=(now-datetime.fromisoformat(old['checked_at'])).total_seconds() if old and old.get('schema')==2 else float('inf')
+            if old and (age<60 or (not force and age<900)):
+                return {**old,'stale':False,'error':None}
+            try:
+                items,raw_by_id,meta=parse_vyro_page(self.fetch(VYRO_DISCOVER))
+                seen={c['id'] for c in items}
+                total_pages=min(5,int(((meta.get('page') or {}).get('totalPages') or 1)))
+                for page_num in range(2,total_pages+1):
+                    try:
+                        p_items,p_raw,_=parse_vyro_page(self.fetch(f'{VYRO_DISCOVER}?page={page_num}'))
+                        for c in p_items:
+                            if c['id'] not in seen:
+                                seen.add(c['id']);items.append(c)
+                        raw_by_id.update(p_raw)
+                    except Exception:
+                        break
+                checked_at=now.isoformat()
+                result={'data':items,'checked_at':checked_at,'source_url':VYRO_DISCOVER,'schema':2}
+                self._put_cache('vyro_listing',result)
+                # Cache rich Vyro public detail snapshots (hashtags, min length, footage links, budget)
+                for cid,raw in raw_by_id.items():
+                    det={'data':_build_vyro_detail(raw),'checked_at':checked_at,'source_url':VYRO_BASE+'/campaigns/'+raw['slug'],'schema':2}
+                    self._put_cache('detail:'+cid,det)
+                return {**result,'stale':False,'error':None}
+            except Exception:
+                message='Could not refresh Vyro. Check vyro.com/campaigns; previously saved information may have changed.'
+                if old:return {**old,'stale':True,'error':message}
+                return {'data':[],'checked_at':None,'source_url':VYRO_DISCOVER,'stale':True,'error':message}
+
+    def listing(self,force=False,source='all'):
+        src=str(source or 'all').strip().lower()
+        if src=='content_rewards':
+            cr=self.listing_cr(force=force)
+            data=cr.get('data') or []
+            return {
+                **cr,
+                'data':data,
+                'counts':{'all':len(data),'content_rewards':len(data),'vyro':0},
+                'sources':['content_rewards'],
+                'source_errors':{'content_rewards':cr['error']} if cr.get('error') else {},
+            }
+        if src=='vyro':
+            vy=self.listing_vyro(force=force)
+            data=vy.get('data') or []
+            return {
+                **vy,
+                'data':data,
+                'counts':{'all':len(data),'content_rewards':0,'vyro':len(data)},
+                'sources':['vyro'],
+                'source_errors':{'vyro':vy['error']} if vy.get('error') else {},
+            }
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_cr=pool.submit(self.listing_cr,force)
+            f_vy=pool.submit(self.listing_vyro,force)
+            cr=f_cr.result()
+            vy=f_vy.result()
+        cr_items=cr.get('data') or []
+        vy_items=vy.get('data') or []
+        combined=cr_items+vy_items
+        source_errors={}
+        if cr.get('error'):source_errors['content_rewards']=cr['error']
+        if vy.get('error'):source_errors['vyro']=vy['error']
+        checked_candidates=[t for t in (cr.get('checked_at'),vy.get('checked_at')) if t]
+        # Only raise top-level error if ALL sources failed or the combined list is empty; partial errors stay in source_errors.
+        top_error=' '.join(source_errors.values()) if (source_errors and (not combined or len(source_errors)==2)) else None
+        return {
+            'data':combined,
+            'checked_at':max(checked_candidates) if checked_candidates else None,
+            'source_url':DISCOVER,
+            'stale':bool(cr.get('stale') or vy.get('stale')),
+            'error':top_error,
+            'source_errors':source_errors,
+            'sources':['content_rewards','vyro'],
+            'counts':{'all':len(combined),'content_rewards':len(cr_items),'vyro':len(vy_items)},
+        }
 
     def detail(self,id):
         if not ID.fullmatch(id):abort(404)
-        listing=self.cached('listing') or self.listing()
+        if is_vyro_id(id):
+            slug=vyro_slug(id)
+            cached=self.cached('detail:'+id)
+            if not cached:
+                # Refresh Vyro listing first so we get full structured requirements & media links
+                self.listing_vyro(force=False)
+                cached=self.cached('detail:'+id)
+            if cached and cached.get('data'):
+                result={**cached,'stale':False,'error':None}
+            else:
+                result=self.read('detail:'+id,VYRO_BASE+'/campaigns/'+slug,lambda h:parse_vyro_detail_page(h,slug),3600,site_label='Vyro')
+                if not result.get('data'):abort(404)
+            result['saved_instructions']=self.saved_instructions(id)
+            return result
+        listing=self.cached('listing') or self.listing_cr()
         in_listing = bool(listing and id in {c['id'] for c in (listing.get('data') or [])})
         has_saved = bool(self.cached('detail:'+id) or self.saved_instructions(id).get('saved_at'))
         if not in_listing and not has_saved:
@@ -179,6 +617,8 @@ class CampaignDirectory:
         # Derive for existing snapshots too, preserving their original checked_at.
         if result.get('data'):
             result['data']['instructions']=public_instructions(result['data'].get('public_details',[]),result['data'].get('description',''))
+            result['data'].setdefault('source','content_rewards')
+            result['data'].setdefault('source_label','Content Rewards')
         result['saved_instructions']=self.saved_instructions(id)
         return result
 
@@ -188,19 +628,25 @@ class CampaignDirectory:
 
     def save_instructions(self,id,text,complete=False,source_urls=None):
         if not ID.fullmatch(id):abort(404)
-        listing=self.cached('listing') or self.listing()
-        in_listing = bool(listing and id in {c['id'] for c in (listing.get('data') or [])})
-        has_cached = bool(self.cached('detail:'+id) or self.saved_instructions(id).get('saved_at'))
-        if not in_listing and not has_cached:
-            det = self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
+        if is_vyro_id(id):
+            det=self.detail(id)
             if not det.get('data'):abort(404)
+            site_name='Vyro'
+        else:
+            site_name='Content Rewards'
+            listing=self.cached('listing') or self.listing_cr()
+            in_listing = bool(listing and id in {c['id'] for c in (listing.get('data') or [])})
+            has_cached = bool(self.cached('detail:'+id) or self.saved_instructions(id).get('saved_at'))
+            if not in_listing and not has_cached:
+                det = self.read('detail:'+id,BASE+'/c/campaigns/'+id,parse_detail,3600)
+                if not det.get('data'):abort(404)
         if not isinstance(text,str) or len(text)>200000:abort(400,description='Instructions must be text of at most 200,000 characters; nothing is truncated.')
         if type(complete) is not bool:abort(400)
         source_urls=source_urls or []
         from urllib.parse import urlsplit
         if not isinstance(source_urls,list) or len(source_urls)>30 or any(not isinstance(u,str) or len(u)>2000 or urlsplit(u).scheme!='https' or not urlsplit(u).hostname or urlsplit(u).username or urlsplit(u).password for u in source_urls):abort(400,description='Use HTTPS source document links.')
         if complete and not text.strip():abort(400,description='Read and save the complete rules before marking them complete.')
-        body={'text':text.strip(),'saved_at':datetime.now(timezone.utc).isoformat(),'source':'Owner-pasted instructions; not verified against Content Rewards','complete':complete,'source_urls':source_urls}
+        body={'text':text.strip(),'saved_at':datetime.now(timezone.utc).isoformat(),'source':f'Owner-pasted instructions; not verified against {site_name}','complete':complete,'source_urls':source_urls}
         with self.store.connect() as db:
             old=db.execute('SELECT body FROM campaign_instructions WHERE id=?',(id,)).fetchone()
             if old:db.execute('INSERT INTO campaign_instruction_history VALUES (?,?,?)',(id,body['saved_at'],old['body']))
@@ -214,10 +660,8 @@ def install_campaigns(app,store):
     @app.get('/campaigns')
     def campaigns_page():return send_file(Path(__file__).parent/'static'/'campaigns.html')
 
-    @app.get('/api/campaigns')
-    def campaigns_listing():
+    def _enrich_listing(res):
         from campaign_scout import parse_campaign_financials
-        res = directory.listing()
         enriched = []
         for item in (res.get('data') or []):
             row = dict(item)
@@ -225,20 +669,24 @@ def install_campaigns(app,store):
             enriched.append(row)
         out = dict(res)
         out['data'] = enriched
-        return jsonify(out)
+        return out
+
+    @app.get('/api/campaigns')
+    def campaigns_listing():
+        src = (request.args.get('source') or 'all').strip().lower()
+        if src not in ('all', 'content_rewards', 'vyro'):
+            src = 'all'
+        res = directory.listing(force=False, source=src)
+        return jsonify(_enrich_listing(res))
 
     @app.post('/api/campaigns/refresh')
     def campaigns_refresh():
-        from campaign_scout import parse_campaign_financials
-        res = directory.listing(force=True)
-        enriched = []
-        for item in (res.get('data') or []):
-            row = dict(item)
-            row.update(parse_campaign_financials(row))
-            enriched.append(row)
-        out = dict(res)
-        out['data'] = enriched
-        return jsonify(out)
+        body = request.get_json(silent=True) or {}
+        src = str(request.args.get('source') or body.get('source') or 'all').strip().lower()
+        if src not in ('all', 'content_rewards', 'vyro'):
+            src = 'all'
+        res = directory.listing(force=True, source=src)
+        return jsonify(_enrich_listing(res))
 
     @app.get('/api/campaigns/<id>')
     def campaigns_detail(id):return jsonify(directory.detail(id))
