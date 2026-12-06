@@ -66,7 +66,7 @@ def install_analytics(app,store,vault,provider_factory):
 
     def fetch(platform,account,items):
         publisher=provider_factory(vault)
-        headers=publisher.authorization(platform)
+        headers=publisher.authorization(platform,account_id=account.get('id'))
         if platform=='youtube':
             for offset in range(0,len(items),50):
                 batch=items[offset:offset+50]

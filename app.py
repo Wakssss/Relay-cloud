@@ -2298,7 +2298,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 process(clip["id"], scheduled=True)
 
         # Hands-free Deliver Queue Instagram auto-posting (max 1 due Reel per scheduler tick)
-        if not vault.get("instagram"):
+        from publisher import list_platform_accounts
+        if not list_platform_accounts(vault, "instagram"):
             return
         due_candidates = []
         for clip in store.clips():

@@ -639,7 +639,9 @@ class DriveSync:
                                     # Restore any key missing locally, and always let Drive's saved pairing token / social accounts win on boot
                                     if k not in merged_vals or not merged_vals.get(k) or k in (
                                         "instagram",
+                                        "instagram_accounts",
                                         "youtube",
+                                        "youtube_accounts",
                                         "instagram_config",
                                         "youtube_config",
                                         "meta_pages",

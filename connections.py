@@ -73,7 +73,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             safe = {k: google[k] for k in ("client_id", "client_secret")}
             if safe != vault.get("youtube_config"):
                 vault.set("youtube_config", safe)
-                vault.set("youtube", None)
+                remove_platform_account(vault, "youtube", None)
                 disarm()
         current = vault.get("instagram_config", {})
         meta_requested = bool(
@@ -97,7 +97,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 raise ValueError("Use a Meta API version such as v27.0.")
             if current != vault.get("instagram_config"):
                 vault.set("instagram_config", current)
-                vault.set("instagram", None)
+                remove_platform_account(vault, "instagram", None)
                 vault.set("meta_pages", None)
                 disarm()
         return jsonify(ok=True)
