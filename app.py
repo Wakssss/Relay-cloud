@@ -2269,9 +2269,18 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             entry["status"] = status
             if status == "posted":
                 entry["posted_at"] = now_iso
+                if plat in ("youtube", "instagram"):
+                    from publisher import get_platform_account
+                    want_aid = delivery.get("ig_account_id" if plat == "instagram" else "yt_account_id")
+                    acct = get_platform_account(vault, plat, want_aid)
+                    if acct.get("id"):
+                        entry["account_id"] = str(acct["id"])
+                        entry["account_name"] = str(acct.get("username") or acct.get("name") or "")
             elif status == "pending":
                 entry.pop("posted_at", None)
                 entry.pop("url", None)
+                entry.pop("account_id", None)
+                entry.pop("account_name", None)
                 if plat == "youtube":
                     results = dict(clip.get("results") or {})
                     if isinstance(results.get("youtube"), dict) and results["youtube"].get("native_delivery"):
@@ -2295,12 +2304,14 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 if m_yt:
                     vid = m_yt.group(1)
                     results = dict(clip.get("results") or {})
-                    yt_acct = vault.get("youtube") or {}
+                    from publisher import get_platform_account
+                    yt_acct = get_platform_account(vault, "youtube", delivery.get("yt_account_id"))
                     results["youtube"] = {
                         "state": "published",
                         "video_id": vid,
                         "url": yt_url,
                         "account_id": str(yt_acct.get("id") or ""),
+                        "account_name": str(yt_acct.get("name") or yt_acct.get("username") or ""),
                         "published_at": now_iso,
                         "native_delivery": True,
                     }

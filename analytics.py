@@ -6,7 +6,15 @@ from pathlib import Path
 import threading
 
 from flask import jsonify, request, send_file
-from publisher import GOOGLE, META, META_VERSION, decoded, ProviderError
+from publisher import (
+    GOOGLE,
+    META,
+    META_VERSION,
+    decoded,
+    ProviderError,
+    list_platform_accounts,
+    get_platform_account,
+)
 from analytics_charts import chart_series
 
 
@@ -30,24 +38,48 @@ def install_analytics(app,store,vault,provider_factory):
             if body.get('updated_at') and body.get('metrics') is not None:
                 db.execute('INSERT OR IGNORE INTO analytics_history VALUES (?,?,?)',(row['id'],body['updated_at'],row['body']))
 
-    def selection(platform):
+    def account_label(acct):
+        if not isinstance(acct, dict):
+            return ''
+        if acct.get('username'):
+            return f"@{str(acct['username']).lstrip('@')}"
+        return str(acct.get('name') or acct.get('id') or '')
+
+    def connected_accounts(platform):
         if platform not in ('youtube','instagram'):raise ValueError('Choose YouTube or Instagram.')
-        return vault.get(platform) or {}
+        return [a for a in list_platform_accounts(vault, platform) if a.get('id')]
+
+    def selection(platform, account_id=None):
+        if platform not in ('youtube','instagram'):raise ValueError('Choose YouTube or Instagram.')
+        want = str(account_id or '').strip()
+        if want and want.lower() != 'all':
+            found = get_platform_account(vault, platform, want)
+            if str(found.get('id') or '') == want:
+                return found
+            return {}
+        return get_platform_account(vault, platform) or (vault.get(platform) or {})
 
     def rows(platform,account):
         result=[];seen=set()
+        acct_id = str(account.get('id') or '')
+        acct_lbl = account_label(account)
         for clip in store.clips():
             receipt=clip.get('results',{}).get(platform,{})
             if receipt.get('analytics_hidden'):continue
             id=receipt.get('video_id' if platform=='youtube' else 'media_id')
-            receipt_acct = receipt.get('account_id') or ''
+            receipt_acct = str(receipt.get('account_id') or '')
             if not id or id in seen:continue
-            if receipt_acct and receipt_acct != account.get('id'):continue
+            if receipt_acct and receipt_acct != acct_id:continue
             if not receipt_acct and not receipt.get('native_delivery'):continue
             seen.add(id)
+            rec_name = str(receipt.get('account_name') or '').strip()
+            if platform == 'instagram' and rec_name and not rec_name.startswith('@'):
+                rec_name = f"@{rec_name}"
             result.append({'clip_id':clip['id'],'video_id':id,'title':clip['metadata'].get('youtube_title',clip['filename']),
                            'url':receipt.get('url',''),'state':receipt.get('state','unknown'),
-                           'submitted_at':clip.get('submitted_at'),'visibility':None})
+                           'submitted_at':clip.get('submitted_at'),'visibility':None,
+                           'account_id':receipt_acct or acct_id,
+                           'account_name':rec_name or acct_lbl})
         return result
 
     def key(platform,account,id):return f"{platform}:{account['id']}:{id}"
@@ -99,11 +131,9 @@ def install_analytics(app,store,vault,provider_factory):
         finally:
             with guard:running.discard((platform,account['id']))
 
-    @app.get('/api/analytics/<platform>')
-    def analytics_state(platform):
-        account=selection(platform)
-        items=rows(platform,account) if account.get('id') else []
-        auto_views={}
+    def hydrate_items(platform, account):
+        items = rows(platform, account) if account.get('id') else []
+        auto_views = {}
         if account.get('id'):
             try:
                 with store.connect() as db:
@@ -122,13 +152,60 @@ def install_analytics(app,store,vault,provider_factory):
                         m[k]=av[k]
                 if m:
                     item['metrics']=m
+        return items
+
+    @app.get('/api/analytics/<platform>')
+    def analytics_state(platform):
+        req_aid = str(request.args.get('account_id') or '').strip()
+        all_accts = connected_accounts(platform)
+        active_acct = selection(platform)
+        active_id = str(active_acct.get('id') or '')
+        public_accts = [
+            {
+                'id': str(a.get('id') or ''),
+                'name': a.get('name', ''),
+                'username': a.get('username', ''),
+                'connected': bool(a.get('access_token')),
+                'active': str(a.get('id') or '') == active_id,
+            }
+            for a in all_accts
+        ]
+
+        if req_aid.lower() == 'all' and len(all_accts) > 0:
+            items = []
+            seen_ids = set()
+            for a in all_accts:
+                for it in hydrate_items(platform, a):
+                    dedupe_key = (str(it.get('account_id') or a.get('id') or ''), it['video_id'])
+                    if dedupe_key in seen_ids:
+                        continue
+                    seen_ids.add(dedupe_key)
+                    items.append(it)
+            items.sort(key=lambda x: str(x.get('submitted_at') or ''), reverse=True)
+            with guard:
+                refreshing = any((platform, a.get('id')) in running for a in all_accts)
+            connected = any(bool(a.get('access_token')) for a in all_accts)
+            account_out = {
+                'id': 'all',
+                'name': f"All {len(all_accts)} {'Channels' if platform == 'youtube' else 'Accounts'}",
+                'username': '',
+            }
+            selected_account_id = 'all'
+        else:
+            account = selection(platform, req_aid or None)
+            items = hydrate_items(platform, account)
+            with guard:
+                refreshing = (platform, account.get('id')) in running
+            connected = bool(account.get('access_token'))
+            account_out = {k: account.get(k, '') for k in ('id', 'name', 'username')}
+            selected_account_id = str(account.get('id') or '')
+
         metrics={}
         for metric in ('views','likes','comments'):
             available=[i.get('metrics',{}).get(metric) for i in items]
             known=[v for v in available if v is not None]
             metrics[metric]={'value':sum(known) if known else None,'covered':len(known),'total':len(items)}
-        with guard:refreshing=(platform,account.get('id')) in running
-        return jsonify(account={k:account.get(k,'') for k in ('id','name','username')},connected=bool(account.get('access_token')),
+        return jsonify(account=account_out,accounts=public_accts,selected_account_id=selected_account_id,connected=connected,
                        videos=items,totals=metrics,refreshing=refreshing,
                        scope='Only videos posted through Relay to this connected account; figures are cumulative snapshots, not channel totals.',
                        limitations=('Watch time and retention need a separate YouTube Analytics connection. These counts do not supply training labels for Engagement Lab.' if platform=='youtube' else
@@ -140,26 +217,47 @@ def install_analytics(app,store,vault,provider_factory):
         triggered=[]
         for platform in targets:
             if platform not in ('youtube','instagram'):continue
-            account=vault.get(platform) or {}
-            if not account.get('access_token') or not account.get('id'):continue
-            items=rows(platform,account)
-            if not items:continue
-            identity=(platform,account['id'])
-            with guard:
-                if identity in running:continue
-                running.add(identity)
-            try:
-                pool.submit(work,platform,account,items)
-                triggered.append(platform)
-            except Exception:
-                with guard:running.discard(identity)
+            for account in connected_accounts(platform):
+                if not account.get('access_token') or not account.get('id'):continue
+                items=rows(platform,account)
+                if not items:continue
+                identity=(platform,account['id'])
+                with guard:
+                    if identity in running:continue
+                    running.add(identity)
+                try:
+                    pool.submit(work,platform,account,items)
+                    if platform not in triggered:
+                        triggered.append(platform)
+                except Exception:
+                    with guard:running.discard(identity)
         return triggered
 
     app.extensions['refresh_analytics']=trigger_refresh
 
     @app.post('/api/analytics/<platform>/refresh')
     def refresh_analytics(platform):
-        account=selection(platform)
+        body = request.get_json(silent=True) or {}
+        req_aid = str(request.args.get('account_id') or body.get('account_id') or '').strip()
+        if req_aid.lower() == 'all':
+            accts = [a for a in connected_accounts(platform) if a.get('access_token')]
+            if not accts:
+                raise ValueError('Connect this account in Connections first.')
+            queued = 0
+            for account in accts:
+                items = rows(platform, account)
+                if not items:
+                    continue
+                with guard:
+                    identity = (platform, account['id'])
+                    if identity in running:
+                        queued += 1
+                        continue
+                    running.add(identity)
+                pool.submit(work, platform, account, items)
+                queued += 1
+            return jsonify(ok=True), 202 if queued else 200
+        account=selection(platform, req_aid or None)
         if not account.get('access_token'):raise ValueError('Connect this account in Connections first.')
         items=rows(platform,account)
         if not items:return jsonify(ok=True),200
@@ -172,7 +270,8 @@ def install_analytics(app,store,vault,provider_factory):
 
     @app.get('/api/analytics/<platform>/chart')
     def analytics_chart(platform):
-        account=selection(platform);items=rows(platform,account) if account.get('id') else [];history={}
+        req_aid = str(request.args.get('account_id') or '').strip()
+        account=selection(platform, req_aid or None);items=rows(platform,account) if account.get('id') else [];history={}
         with store.connect() as db:
             for item in items:
                 history[item['video_id']]=[json.loads(r['body']) for r in db.execute('SELECT body FROM analytics_history WHERE identity=? ORDER BY observed',(key(platform,account,item['video_id']),))]
