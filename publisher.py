@@ -629,11 +629,11 @@ class DirectPublisher:
                 )
             r.update(state="uploading", stage="creating_container")
             checkpoint()
-            from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
+            from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
             body = {
                 "media_type": "REELS",
                 "upload_type": "resumable",
-                "caption": limit_hashtags(clip["metadata"]["instagram_title"], INSTAGRAM_MAX_HASHTAGS),
+                "caption": sanitize_instagram_caption(clip["metadata"]["instagram_title"], INSTAGRAM_MAX_HASHTAGS),
                 "share_to_feed": True,
                 "thumb_offset": int((clip.get("cover_time") or 1) * 1000),
                 "is_ai_generated": clip.get("ai_generated", False),
@@ -670,7 +670,7 @@ class DirectPublisher:
                     + "/"
                     + r["container_id"],
                     headers={
-                        "Authorization": "OAuth " + self.token("instagram"),
+                        "Authorization": "OAuth " + self.token("instagram", account_id=account.get("id")),
                         "offset": "0",
                         "file_size": str(video.stat().st_size),
                         "Content-Type": "application/octet-stream",

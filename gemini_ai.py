@@ -241,11 +241,11 @@ def suggest_titles_ai(vault, clip, cues, scout_refs=None):
             })
     if not options:
         raise ValueError("Gemini returned empty titles.")
-    from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
+    from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
     return {
         "options": options[:5],
         "youtube_description": str(data.get("youtube_description", "")).strip()[:5000],
-        "instagram_title": limit_hashtags(str(data.get("instagram_title", "")).strip()[:2200], INSTAGRAM_MAX_HASHTAGS),
+        "instagram_title": sanitize_instagram_caption(str(data.get("instagram_title", "")).strip()[:2200], INSTAGRAM_MAX_HASHTAGS),
         "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
         "scout_referenced": len((scout_refs or {}).get("items") or []),
     }

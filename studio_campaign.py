@@ -215,6 +215,9 @@ def apply_campaign_hashtags(meta,plan):
         if tt_h:
             result['tiktok_title'] = _prepend_handle(result.get('tiktok_title', ''), tt_h, 2200)
         result['campaign_handles'] = plat_handles
+    if result.get('instagram_title'):
+        from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
+        result['instagram_title'] = sanitize_instagram_caption(result['instagram_title'], INSTAGRAM_MAX_HASHTAGS)
     result['youtube_title']=yt_title
     result['campaign_hashtags']=tags
     return result

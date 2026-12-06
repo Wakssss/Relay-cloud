@@ -53,6 +53,25 @@ def limit_hashtags(text, max_tags=INSTAGRAM_MAX_HASHTAGS):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+def sanitize_instagram_caption(text, max_tags=INSTAGRAM_MAX_HASHTAGS):
+    """Strip off-platform 'on YouTube'/'on TikTok' promos that Instagram downranks, and cap at max_tags lowercase hashtags."""
+    cleaned = str(text or "")
+    cleaned = re.sub(
+        r"\b(?:subscribe(?:\s+now)?(?:\s+on)?|check out our|follow us on)\s+(?:youtube(?:\s+shorts)?|yt|tiktok)\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b(?:on|via|over on|from)\s+(?:youtube(?:\s+shorts)?|yt|tiktok)\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+([,!?.])", r"\1", cleaned)
+    return limit_hashtags(cleaned, max_tags=max_tags)
+
+
 def hashtags(text):
     result = []
     seen = set()
@@ -212,7 +231,7 @@ def metadata(description, topic="", supplied_tags="", supplied_title=""):
     youtube_tags = hashtags(" ".join(["shorts", "viral", *topical]))
     instagram_tags = hashtags(" ".join([*topical[:2], "reelsinstagram", "explorepage"]))[:INSTAGRAM_MAX_HASHTAGS]
     yt_desc = " ".join("#" + t.lower() for t in youtube_tags)
-    ig_caption = limit_hashtags(
+    ig_caption = sanitize_instagram_caption(
         (title_clean[:1800] + (" " + " ".join("#" + t.lower() for t in instagram_tags) if instagram_tags else "")).strip(),
         INSTAGRAM_MAX_HASHTAGS,
     )

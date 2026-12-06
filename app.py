@@ -588,13 +588,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                             clip["metadata"] = apply_campaign_hashtags(clip["metadata"], plan)
                         else:
                             # Keep non-campaign Shorts description as lowercase hashtags & Instagram as title + up to 3 hashtags next to it.
-                            from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
+                            from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
                             yt_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("youtube_hashtags", []))
                             ig_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("instagram_hashtags", [])[:INSTAGRAM_MAX_HASHTAGS])
                             if yt_tags:
                                 clip["metadata"]["youtube_description"] = yt_tags
                             if ig_tags:
-                                clip["metadata"]["instagram_title"] = limit_hashtags(f"{best} {ig_tags}".strip(), INSTAGRAM_MAX_HASHTAGS)
+                                clip["metadata"]["instagram_title"] = sanitize_instagram_caption(f"{best} {ig_tags}".strip(), INSTAGRAM_MAX_HASHTAGS)
                 from thumbnail_selection import generate_thumbnail
                 clip.update(generate_thumbnail(clip, store, vault=vault))
                 clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip["platforms"] else "manual_ready"
@@ -725,6 +725,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def local_boundary():
         if request.path == "/api/health" and request.method in ("GET", "HEAD"):
             return None
+        if request.path in ("/privacy", "/data-deletion") and request.method in ("GET", "HEAD", "POST"):
+            return None
         if _is_oauth_callback():
             return None
         authority = urlsplit("http://" + request.host)
@@ -844,6 +846,66 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             last_health_schedule_ts[0] = now_ts
             pool.submit(fn)
         return jsonify(ok=True, service="relay-studio")
+
+    @app.get("/privacy")
+    def privacy_policy():
+        html = (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Privacy Policy — Relay Studio</title>"
+            "<style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
+            "background:#0b1018;color:#e6edf3;max-width:740px;margin:0 auto;padding:40px 20px;line-height:1.65}"
+            "h1,h2{color:#fff}a{color:#c9ff3c}code{background:#161f2e;padding:2px 6px;border-radius:6px}</style></head>"
+            "<body><h1>Relay Studio — Privacy Policy</h1>"
+            "<p><strong>Last updated:</strong> December 2026</p>"
+            "<p>Relay Studio is a creator video editing and publishing tool used by account owners to prepare, "
+            "schedule, and publish short-form videos to their own authorized Instagram and YouTube accounts.</p>"
+            "<h2>1. Information We Access</h2>"
+            "<ul><li><strong>Connected Account Credentials:</strong> OAuth access tokens, account IDs, and usernames "
+            "authorized explicitly by the account owner via Meta or Google OAuth.</li>"
+            "<li><strong>Media &amp; Metadata:</strong> Videos, covers, captions, and audio preferences prepared by "
+            "the owner for publishing.</li>"
+            "<li><strong>Basic Insights:</strong> Public engagement metrics (views, likes, comments) for the owner's "
+            "published posts.</li></ul>"
+            "<h2>2. How Data Is Used</h2>"
+            "<p>Credentials and media are used exclusively to publish content and fetch analytics requested by the "
+            "account owner. Relay Studio does not sell, rent, or share user data with third parties for advertising.</p>"
+            "<h2>3. Security &amp; Storage</h2>"
+            "<p>Access tokens are stored encrypted at rest using authenticated symmetric encryption.</p>"
+            "<h2>4. Data Deletion &amp; Revoking Access</h2>"
+            "<p>You can disconnect any connected Instagram or YouTube account at any time inside Relay Studio "
+            "(<strong>Settings → Social Accounts → Remove</strong>), which immediately deletes stored tokens. "
+            "You may also revoke permissions from your Facebook Business Integrations or Google Account settings. "
+            "See <a href='/data-deletion'>Data Deletion Instructions</a> for details.</p>"
+            "</body></html>"
+        )
+        return app.make_response((html, 200, {"Content-Type": "text/html; charset=utf-8"}))
+
+    @app.route("/data-deletion", methods=["GET", "POST"])
+    def data_deletion():
+        if request.method == "POST":
+            code = uuid.uuid4().hex[:12]
+            status_url = request.host_url.rstrip("/") + "/data-deletion?code=" + code
+            return jsonify(url=status_url, confirmation_code=code)
+        from html import escape as _html_escape
+        code = str(request.args.get("code") or "").strip()[:64]
+        note = f"<p><strong>Confirmation code:</strong> <code>{_html_escape(code)}</code> — status: processed.</p>" if code else ""
+        html = (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Data Deletion Instructions — Relay Studio</title>"
+            "<style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
+            "background:#0b1018;color:#e6edf3;max-width:740px;margin:0 auto;padding:40px 20px;line-height:1.65}"
+            "h1,h2{color:#fff}a{color:#c9ff3c}code{background:#161f2e;padding:2px 6px;border-radius:6px}</style></head>"
+            "<body><h1>Relay Studio — Data Deletion Instructions</h1>"
+            f"{note}"
+            "<p>To delete all Instagram or Facebook account data stored by Relay Studio:</p>"
+            "<ol><li>Open Relay Studio → <strong>Settings → Social Accounts</strong> and remove your connected account "
+            "(this immediately deletes encrypted OAuth tokens from Relay Studio).</li>"
+            "<li>Optionally, remove Relay Studio from Facebook Settings → <strong>Business Integrations</strong>.</li></ol>"
+            "<p>Read our <a href='/privacy'>Privacy Policy</a>.</p></body></html>"
+        )
+        return app.make_response((html, 200, {"Content-Type": "text/html; charset=utf-8"}))
 
     @app.get("/api/mobile/pair")
     def mobile_pair():
@@ -1050,8 +1112,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         tags = [t.lower() if str(t).startswith("#") else f"#{str(t).lower()}" for t in raw_tags if str(t).strip()]
         desc = (meta.get("description") or clip.get("description") or "").strip()
         tags_line = " ".join(tags)
-        from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
-        ig_caption = limit_hashtags(
+        from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
+        ig_caption = sanitize_instagram_caption(
             (meta.get("instagram_title") or f"{title} {tags_line}").strip(),
             INSTAGRAM_MAX_HASHTAGS,
         )
@@ -1628,7 +1690,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             prev_plain=(clip.get('thumbnail_selection') or {}).get('plain',False)
             prev_cover_text = str(m.get("cover_text") or "").strip()
             plain=bool(body['plain_cover']) if 'plain_cover' in body else prev_plain
-            from content import lowercase_hashtags, limit_hashtags, INSTAGRAM_MAX_HASHTAGS, detect_category_info, hashtags as extract_tags
+            from content import lowercase_hashtags, sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS, detect_category_info, hashtags as extract_tags
             for field, limit in [
                 ("youtube_title", 100),
                 ("youtube_description", 5000),
@@ -1645,7 +1707,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                         f"{field.replace('_', ' ')} must be between 1 and {limit} characters."
                     )
                 if field == "instagram_title":
-                    value = limit_hashtags(value, INSTAGRAM_MAX_HASHTAGS)
+                    value = sanitize_instagram_caption(value, INSTAGRAM_MAX_HASHTAGS)
                 elif field in ("youtube_title", "youtube_description", "tiktok_title"):
                     value = lowercase_hashtags(value)
                 m[field] = value

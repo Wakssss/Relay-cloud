@@ -702,11 +702,11 @@ class DriveSync:
                                 if clip.get("state") == "preparing":
                                     clip["state"] = "ready"
                                 try:
-                                    from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
+                                    from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
                                     meta = clip.get("metadata")
                                     if isinstance(meta, dict):
                                         if meta.get("instagram_title"):
-                                            meta["instagram_title"] = limit_hashtags(meta["instagram_title"], INSTAGRAM_MAX_HASHTAGS)
+                                            meta["instagram_title"] = sanitize_instagram_caption(meta["instagram_title"], INSTAGRAM_MAX_HASHTAGS)
                                         if isinstance(meta.get("instagram_hashtags"), list):
                                             meta["instagram_hashtags"] = meta["instagram_hashtags"][:INSTAGRAM_MAX_HASHTAGS]
                                 except Exception:
@@ -788,10 +788,10 @@ class DriveSync:
                     cdir.mkdir(parents=True, exist_ok=True)
                     cap = captions_map.get(fname, {})
                     stem_title = stem.replace("_", " ").strip()
-                    from content import limit_hashtags, INSTAGRAM_MAX_HASHTAGS
+                    from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
                     yt_title = cap.get("youtube_title") or stem_title
                     yt_desc = cap.get("description") or yt_title
-                    ig_cap = limit_hashtags(cap.get("instagram_title") or yt_desc, INSTAGRAM_MAX_HASHTAGS)
+                    ig_cap = sanitize_instagram_caption(cap.get("instagram_title") or yt_desc, INSTAGRAM_MAX_HASHTAGS)
                     tt_cap = cap.get("tiktok_title") or yt_desc
                     camp = self._infer_campaign_for_filename(fname)
                     clip = {
