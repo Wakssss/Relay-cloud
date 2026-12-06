@@ -834,8 +834,15 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     DEFAULT_SCHEDULE_PRESET = "us_eu"
     DEFAULT_SCHEDULE_SLOTS = list(SCHEDULE_PRESETS[DEFAULT_SCHEDULE_PRESET]["slots"])
 
+    last_health_schedule_ts = [0.0]
+
     @app.get("/api/health")
     def health_check():
+        now_ts = time.time()
+        fn = app.extensions.get("run_schedules")
+        if fn and now_ts - last_health_schedule_ts[0] >= 20.0:
+            last_health_schedule_ts[0] = now_ts
+            pool.submit(fn)
         return jsonify(ok=True, service="relay-studio")
 
     @app.get("/api/mobile/pair")
@@ -1998,8 +2005,20 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             raw_slot = body.get("slot_at")
             if raw_slot is None or str(raw_slot).strip() == "":
                 delivery.pop("slot_at", None)
+                delivery.pop("auto_ig", None)
+                delivery.pop("auto_ig_fired_at", None)
             else:
-                delivery["slot_at"] = str(raw_slot).strip()
+                new_slot = str(raw_slot).strip()
+                if new_slot != delivery.get("slot_at"):
+                    delivery.pop("auto_ig_fired_at", None)
+                delivery["slot_at"] = new_slot
+        if "auto_ig" in body:
+            enabled = bool(body.get("auto_ig"))
+            if enabled:
+                delivery["auto_ig"] = True
+                delivery.pop("auto_ig_fired_at", None)
+            else:
+                delivery["auto_ig"] = False
         plat = str(body.get("platform") or "").strip().lower()
         if plat in ("youtube", "tiktok", "instagram"):
             status = str(body.get("status") or "posted").strip().lower()
@@ -2222,10 +2241,67 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def run_schedules():
         if not store.settings().get("armed"):
             return
-        now = datetime.now(timezone.utc).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
         for clip in store.clips():
             if clip["state"] == "scheduled" and clip.get("scheduled_at", "") <= now:
                 process(clip["id"], scheduled=True)
+
+        # Hands-free Deliver Queue Instagram auto-posting (max 1 due Reel per scheduler tick)
+        if not vault.get("instagram"):
+            return
+        due_candidates = []
+        for clip in store.clips():
+            delivery = clip.get("delivery") or {}
+            if not delivery.get("auto_ig") or delivery.get("auto_ig_fired_at"):
+                continue
+            raw_slot = str(delivery.get("slot_at") or "").strip()
+            if not raw_slot:
+                continue
+            try:
+                slot_dt = datetime.fromisoformat(raw_slot.replace("Z", "+00:00"))
+                if slot_dt.tzinfo is None:
+                    slot_dt = slot_dt.replace(tzinfo=timezone.utc)
+                else:
+                    slot_dt = slot_dt.astimezone(timezone.utc)
+            except Exception:
+                continue
+            if slot_dt <= now_dt:
+                due_candidates.append((slot_dt, clip["id"]))
+
+        due_candidates.sort(key=lambda pair: pair[0])
+        for _, cid in due_candidates:
+            claimed = False
+            with lock_for(cid):
+                clip = store.get(cid)
+                if not clip or clip.get("state") in ("submitting", "preparing", "invalid"):
+                    continue
+                delivery = dict(clip.get("delivery") or {})
+                if not delivery.get("auto_ig") or delivery.get("auto_ig_fired_at"):
+                    continue
+                ig_res_state = str(((clip.get("results") or {}).get("instagram") or {}).get("state") or "").lower()
+                ig_del_status = str((delivery.get("instagram") or {}).get("status") or "").lower()
+                if ig_res_state in ("published", "complete", "submitting", "processing", "failed", "blocked", "uncertain"):
+                    continue
+                if ig_del_status in ("posted", "queued"):
+                    continue
+                clip["platforms"] = ["instagram"]
+                if clip.get("state") == "blocked":
+                    clip["state"] = "ready"
+                    clip["error"] = ""
+                delivery["instagram"] = {
+                    "status": "queued",
+                    "queued_at": now,
+                    "auto_scheduled": True,
+                }
+                delivery["auto_ig_fired_at"] = now
+                clip["delivery"] = delivery
+                persist(clip)
+                claimed = True
+            if claimed:
+                app.logger.info("Hands-free IG scheduler firing clip %s", cid)
+                pool.submit(process, cid)
+                break
 
     post_upload_analytics_lock = threading.Lock()
     post_upload_analytics_queue = []
