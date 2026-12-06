@@ -155,7 +155,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                     "scope": " ".join(GOOGLE_SCOPES),
                     "state": state,
                     "access_type": "offline",
-                    "prompt": "consent",
+                    "prompt": "select_account consent",
                     "code_challenge": challenge,
                     "code_challenge_method": "S256",
                 }
@@ -427,10 +427,9 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             vault.set("meta_pages", None)
         if not remaining:
             disarm()
-        else:
-            ds = app.config.get("DRIVE_SYNC")
-            if ds:
-                ds.mark_state_dirty()
+        ds = app.config.get("DRIVE_SYNC")
+        if ds:
+            ds.mark_state_dirty()
         return jsonify(ok=True, remaining=len(remaining))
 
     @routes.post('/api/connections/limits')
