@@ -1028,6 +1028,8 @@ def install_studio(app, store, data, import_export, vault=None):
         """Zero-RAM 1 MB chunked binary upload for 2-10GB 4K MP4/MOV source videos."""
         raw_name = request.headers.get("X-Filename") or request.args.get("filename") or f"source-{uuid.uuid4().hex[:8]}.mp4"
         campaign_id = request.headers.get("X-Campaign-Id") or request.args.get("campaign_id") or ""
+        auto_find_raw = str(request.headers.get("X-Auto-Find") or request.args.get("auto_find") or "").strip().lower()
+        auto_find = auto_find_raw in ("1", "true", "yes", "on")
         plan = _safe_campaign_plan(campaign_id)
         ext = Path(raw_name).suffix.lower()
         if ext not in (".mp4", ".mov", ".m4v"):
@@ -1066,21 +1068,42 @@ def install_studio(app, store, data, import_export, vault=None):
                     "exports": [],
                     "cues": [],
                     "transcript_count": 0,
+                    "auto_find": auto_find,
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 }
                 if plan:
                     source["campaign"] = plan
                 save(source)
-            executor.submit(task, id, lambda: inspect(id))
+
+            def prepare_streamed():
+                inspect(id)
+                if auto_find:
+                    auto_find_and_keep_work(id)
+
+            executor.submit(task, id, prepare_streamed)
             return jsonify(id=id, bytes=total), 202
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
             raise
 
+    @app.post("/api/studio/sources/preview-url")
+    def preview_source_from_url():
+        """Fast oEmbed preview (title, thumbnail, author, canonical URL) before grabbing a YouTube/TikTok link."""
+        from campaign_sources import preview_source_url
+        body = request.get_json(silent=True) or {}
+        url = str(body.get("url") or "").strip()
+        return jsonify(preview_source_url(url))
+
     @app.post("/api/studio/sources/import-url")
     def import_source_from_url():
-        """Download a public YouTube, YouTube Shorts, TikTok, Google Drive, Dropbox, or HTTPS MP4 URL into Clip Studio."""
-        from campaign_sources import resolve_source_url, download_campaign_source
+        """Download a public YouTube, YouTube Shorts, TikTok, Instagram, Drive, Dropbox, or HTTPS MP4 URL into Clip Studio."""
+        from campaign_sources import (
+            resolve_source_url,
+            preview_source_url,
+            download_campaign_source,
+            parse_timestamp_seconds,
+            format_timestamp,
+        )
         body = request.get_json(silent=True) or {}
         url = str(body.get("url") or "").strip()
         item = resolve_source_url(url)
@@ -1088,28 +1111,60 @@ def install_studio(app, store, data, import_export, vault=None):
             raise ValueError(item.get("note") or "This video link cannot be downloaded automatically on this server.")
         if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
             raise ValueError("Free at least 250 MB before downloading a source video.")
+
+        start_sec = parse_timestamp_seconds(body.get("start_time"))
+        end_sec = parse_timestamp_seconds(body.get("end_time"))
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            raise ValueError("End time must be after Start time.")
+
+        # Try fast oEmbed preview to grab real title & canonical short-link URL when filename wasn't supplied
+        custom_name = str(body.get("filename") or "").strip()
+        real_title = ""
+        if not custom_name and item.get("kind") in ("youtube_video", "tiktok_video"):
+            try:
+                prev = preview_source_url(url)
+                real_title = prev.get("title") or ""
+                if prev.get("suggested_filename"):
+                    custom_name = prev["suggested_filename"]
+                if prev.get("url"):
+                    item["url"] = prev["url"]
+            except Exception:
+                pass
+        filename = custom_name or item.get("filename") or "imported-source.mp4"
+        if start_sec is not None or end_sec is not None:
+            stem = Path(filename).stem
+            s_tag = format_timestamp(start_sec or 0).replace(":", "-")
+            e_tag = format_timestamp(end_sec).replace(":", "-") if end_sec is not None else "end"
+            filename = f"{stem}_{s_tag}_to_{e_tag}.mp4"
+
         campaign_id = str(body.get("campaign_id") or "").strip()
         plan = _safe_campaign_plan(campaign_id)
-        auto_find = bool(body.get("auto_find"))
+        auto_find = bool(body.get("auto_find", True))
         cid = uuid.uuid4().hex
         folder = root / cid
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "source.mp4"
+        range_label = (
+            f" ({format_timestamp(start_sec or 0)} – {format_timestamp(end_sec) if end_sec is not None else 'end'})"
+            if (start_sec is not None or end_sec is not None)
+            else ""
+        )
         with lock:
             source = {
                 "id": cid,
-                "filename": str(body.get("filename") or item.get("filename") or "imported-source.mp4").strip(),
+                "filename": filename,
                 "video": str(path),
                 "hash": "pending-" + cid,
                 "state": "downloading",
                 "progress_pct": 10,
-                "progress_stage": "Downloading video from link...",
+                "progress_stage": f"Downloading video{range_label}...",
                 "error": "",
                 "moments": [],
                 "exports": [],
                 "cues": [],
                 "transcript_count": 0,
                 "source_url": item.get("url"),
+                "source_title": real_title,
                 "auto_find": auto_find,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
@@ -1119,8 +1174,22 @@ def install_studio(app, store, data, import_export, vault=None):
                     source["editing_approach"] = "campaign"
             save(source)
 
+        def on_progress(pct, stage):
+            with lock:
+                latest = get(cid)
+                if latest and latest.get("state") == "downloading":
+                    latest.update(progress_pct=pct, progress_stage=stage)
+                    save(latest)
+
         def download_and_prepare():
-            download_campaign_source(item, path, max_bytes=SOURCE_UPLOAD_BYTES)
+            download_campaign_source(
+                item,
+                path,
+                max_bytes=SOURCE_UPLOAD_BYTES,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                progress_cb=on_progress,
+            )
             digest = _fast_file_hash(path)
             with lock:
                 latest = get(cid)
@@ -1130,15 +1199,11 @@ def install_studio(app, store, data, import_export, vault=None):
                 latest.update(hash=digest, state="inspecting", progress_pct=45, progress_stage="Inspecting downloaded video...")
                 save(latest)
             inspect(cid)
-            if auto_find and get(cid).get("info", {}).get("audio"):
-                with lock:
-                    latest = get(cid)
-                    latest.update(state="transcribing", progress_pct=55, progress_stage="Transcribing audio...")
-                    save(latest)
-                transcribe_work(cid)
+            if auto_find:
+                auto_find_and_keep_work(cid)
 
         executor.submit(task, cid, download_and_prepare)
-        return jsonify(ok=True, id=cid), 202
+        return jsonify(ok=True, id=cid, filename=filename), 202
 
     def _fast_file_hash(file_path):
         """Fast SHA-256 fingerprint using file size + first/last 4 MB (instant even on 10 GB MP4s)."""
@@ -1377,6 +1442,127 @@ def install_studio(app, store, data, import_export, vault=None):
         cues=normalized_cues(transcript,source['info']['duration'],keep_word_times=True)
         origin_label = 'Groq Whisper Turbo (fast cloud transcription)' if used_groq else 'Local transcription (distil-large-v3 · review the words)'
         with lock:apply_cues(id,cues,origin_label)
+
+    def auto_find_and_keep_work(id):
+        """End-to-end auto-clip prep: Transcribe (if needed) -> AI + Scout hooks -> Auto-Keep top picks -> Short-clip fallback."""
+        source = get(id)
+        if not source or not source.get("info"):
+            return
+        duration = float((source.get("info") or {}).get("duration") or 0.0)
+        has_audio = bool((source.get("info") or {}).get("audio"))
+
+        # 1. Transcribe if not already transcribed
+        if has_audio and not source.get("cues"):
+            with lock:
+                latest = get(id)
+                latest.update(state="transcribing", progress_pct=55, progress_stage="Transcribing audio via Groq Whisper...")
+                save(latest)
+            try:
+                transcribe_work(id)
+            except Exception as exc:
+                app.logger.warning("Auto-transcribe skipped for %s: %s", id, exc)
+
+        # 2. Run AI + Scout moment discovery if AI is configured and we have transcript cues
+        source = get(id)
+        cues = list(source.get("cues") or [])
+        used_ai = False
+        if vault is not None and cues:
+            try:
+                from groq_ai import suggest_moments_unified, get_ai_settings
+                ai_st = get_ai_settings(vault)
+                if ai_st.get("groq_configured") or ai_st.get("gemini_configured"):
+                    with lock:
+                        latest = get(id)
+                        latest.update(state="transcribing", progress_pct=82, progress_stage="AI + Scout finding best viral hooks...")
+                        save(latest)
+                    campaign = source.get("campaign")
+                    if campaign:
+                        try:
+                            campaign = campaign_plan(app.config["CAMPAIGNS"], campaign["id"])
+                        except Exception:
+                            pass
+                    filename = source.get("filename", "")
+                    try:
+                        from campaign_scout import scout_viral_references
+                        scout_refs = scout_viral_references(campaign=campaign, filename=filename)
+                    except Exception:
+                        scout_refs = {"query": "", "items": [], "prompt_block": ""}
+                    automatic_ids = {e["moment"]["id"] for e in source.get("exports", []) if e.get("automatic")}
+                    reviewed = [m for m in source.get("moments", []) if m.get("feedback") in ("keep", "reject") or m["id"] in automatic_ids]
+                    excluded = reviewed + source.get("removed_rejected_moments", [])
+                    fresh = suggest_moments_unified(
+                        vault,
+                        cues,
+                        duration,
+                        campaign=campaign,
+                        excluded=excluded,
+                        filename=filename,
+                        scout_refs=scout_refs,
+                    )
+                    if fresh:
+                        bank = sound_catalog()
+                        for m in fresh:
+                            m["sfx"] = suggest_events(cues, m, bank, campaign)
+                        ref_summary = {
+                            "query": scout_refs.get("query", ""),
+                            "count": len(scout_refs.get("items") or []),
+                            "items": (scout_refs.get("items") or [])[:8],
+                        }
+                        with lock:
+                            latest = get(id)
+                            latest["moments"] = reviewed + fresh
+                            latest["scout_references"] = ref_summary
+                            save(latest)
+                        used_ai = True
+            except Exception as exc:
+                app.logger.warning("Auto AI+Scout fallback to local hooks for %s: %s", id, exc)
+
+        # 3. Auto-keep top discovered moments (and create a kept Full-Clip moment for short action/music clips with sparse speech)
+        with lock:
+            latest = get(id)
+            moments = list(latest.get("moments") or [])
+            if not moments and duration >= 3.0:
+                clip_end = min(duration, 60.0) if duration > 65.0 else duration
+                clean_hook = (
+                    str(latest.get("source_title") or "").strip()
+                    or Path(str(latest.get("filename") or "Full clip")).stem.replace("_", " ").strip()
+                )[:80] or "Full highlight clip"
+                fallback_m = validate_moment(
+                    {"start": 0.0, "end": clip_end, "hook": clean_hook, "crop_x": 50, "feedback": "keep"},
+                    duration,
+                )
+                fallback_m.update(id=uuid.uuid4().hex, reason="Auto full-clip cut (short / action video)", rank=1, score=85)
+                moments = [fallback_m]
+            else:
+                kept_count = sum(1 for m in moments if m.get("feedback") == "keep")
+                target_keep = 5 if used_ai else 3
+                for m in moments:
+                    if kept_count >= target_keep:
+                        break
+                    if m.get("feedback") not in ("keep", "reject"):
+                        m["feedback"] = "keep"
+                        kept_count += 1
+            latest.update(
+                moments=moments,
+                state="ready",
+                error="",
+                progress_pct=100,
+                progress_stage=f"Ready · {sum(1 for m in moments if m.get('feedback') == 'keep')} hook(s) ready for 1-tap Render",
+            )
+            save(latest)
+
+    @app.post("/api/studio/<id>/auto-prepare")
+    def auto_prepare_source(id):
+        """1-Tap Auto-Find & Keep: Transcribe -> AI + Scout -> Auto-Keep top hooks."""
+        with lock:
+            source = get(id)
+            require_idle(source)
+            if not source.get("info"):
+                raise ValueError("Inspect the video first.")
+            source.update(state="transcribing", progress_pct=45, progress_stage="Auto-preparing viral hooks...")
+            save(source)
+        executor.submit(task, id, lambda: auto_find_and_keep_work(id))
+        return jsonify(ok=True), 202
 
     @app.post("/api/studio/<id>/transcript")
     def import_transcript(id):

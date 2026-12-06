@@ -1,4 +1,4 @@
-"""Discover and download approved public source videos linked in campaign rules."""
+"""Discover, preview, and download approved public source videos (YouTube, TikTok, Drive, Dropbox, direct MP4)."""
 
 from html import unescape
 import os
@@ -6,11 +6,69 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 import requests
 
-UA = "Relay/12 (campaign source fetcher)"
+UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 VIDEO_EXTS = (".mp4", ".mov", ".m4v")
+
+
+def extract_first_url(raw):
+    """Extract the first https:// URL from pasted text (handles iOS YouTube/TikTok share messages)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    m = re.search(r"https://[^\s)\]\"'<>]+", text, re.IGNORECASE)
+    if m:
+        return m.group(0).rstrip(".,;:!?")
+    return text
+
+
+def parse_timestamp_seconds(raw):
+    """Parse 'MM:SS', 'HH:MM:SS', '16m14s', or raw seconds into a non-negative float, or None if blank."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    # Pure number (seconds)
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return float(text)
+    # YouTube style: 1h2m3s, 16m14s, 95s
+    m_yt = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s?)?", text, re.IGNORECASE)
+    if m_yt and any(m_yt.groups()) and re.search(r"[hms]", text, re.IGNORECASE):
+        h = float(m_yt.group(1) or 0)
+        m = float(m_yt.group(2) or 0)
+        s = float(m_yt.group(3) or 0)
+        return h * 3600 + m * 60 + s
+    # Clock style: MM:SS or HH:MM:SS
+    parts = text.split(":")
+    if len(parts) in (2, 3) and all(re.fullmatch(r"\d+(?:\.\d+)?", p.strip()) for p in parts):
+        nums = [float(p.strip()) for p in parts]
+        if len(nums) == 2:
+            return nums[0] * 60 + nums[1]
+        return nums[0] * 3600 + nums[1] * 60 + nums[2]
+    raise ValueError(f"Invalid timestamp '{text}'. Use MM:SS (e.g. 16:14), HH:MM:SS, or seconds.")
+
+
+def format_timestamp(seconds):
+    """Format seconds as HH:MM:SS (or HH:MM:SS.d) for yt-dlp --download-sections and ffmpeg."""
+    sec = max(0.0, float(seconds))
+    whole = int(sec)
+    frac = sec - whole
+    h = whole // 3600
+    m = (whole % 3600) // 60
+    s = whole % 60
+    if frac >= 0.05:
+        return f"{h:02d}:{m:02d}:{s + frac:04.1f}"
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def safe_filename_from_title(title, fallback="video", suffix=".mp4"):
+    cleaned = re.sub(r"[^\w\s-]", "", str(title or ""), flags=re.ASCII)
+    cleaned = re.sub(r"[\s-]+", "_", cleaned).strip("_")[:64]
+    base = cleaned or fallback
+    return base if base.lower().endswith(suffix) else base + suffix
 
 
 def _extract_urls(plan):
@@ -137,39 +195,61 @@ def discover_campaign_sources(plan):
             })
             continue
 
-        # 5. YouTube video, Shorts, or Live link (not channel handles)
+        # 5. YouTube video, Shorts, Live, or Embed link (not channel handles)
         yt_id = None
         if host == "youtu.be":
-            m_yt = re.fullmatch(r"/([A-Za-z0-9_-]{11})/?", path)
+            m_yt = re.match(r"^/([A-Za-z0-9_-]{11})(?:/|$)", path)
             if m_yt:
                 yt_id = m_yt.group(1)
-        elif host in ("www.youtube.com", "youtube.com", "m.youtube.com"):
+        elif host in ("www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com"):
             if path == "/watch":
                 v = (parse_qs(p.query).get("v") or [None])[0]
                 if v and re.fullmatch(r"[A-Za-z0-9_-]{11}", v):
                     yt_id = v
             else:
-                m_sh = re.match(r"^/(?:shorts|live)/([A-Za-z0-9_-]{11})(?:/|$)", path)
+                m_sh = re.match(r"^/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})(?:/|$)", path)
                 if m_sh:
                     yt_id = m_sh.group(1)
         if yt_id:
+            qs = parse_qs(p.query)
+            raw_t = (qs.get("t") or qs.get("start") or [None])[0]
+            url_start = None
+            if raw_t:
+                try:
+                    url_start = parse_timestamp_seconds(raw_t)
+                except ValueError:
+                    url_start = None
             add({
                 "id": f"youtube:{yt_id}",
+                "video_id": yt_id,
                 "title": f"YouTube video ({yt_id})",
                 "filename": f"youtube-{yt_id}.mp4",
                 "kind": "youtube_video",
                 "url": f"https://www.youtube.com/watch?v={yt_id}",
+                "url_start_seconds": url_start,
                 "downloadable": yt_dlp_ok,
                 "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH to download directly, or open link",
             })
             continue
 
-        # 6. TikTok video link
+        # 6. TikTok video link (full URL, /t/ share link, vm/vt short link, m.tiktok.com/v/ link)
         if host.endswith("tiktok.com"):
-            m_tt = re.search(r"/@([A-Za-z0-9_.-]+)/video/(\d+)", path)
-            if m_tt or host in ("vm.tiktok.com", "vt.tiktok.com"):
-                tt_id = m_tt.group(2) if m_tt else re.sub(r"[^A-Za-z0-9_-]", "", path)[:16] or "clip"
-                handle = f"@{m_tt.group(1)}" if m_tt else "TikTok"
+            m_tt = re.search(r"/@([A-Za-z0-9_.-]+)/(?:video|photo)/(\d+)", path)
+            m_short = re.match(r"^/t/([A-Za-z0-9_-]+)", path)
+            m_mobile = re.match(r"^/v/(\d+)", path)
+            if m_tt or m_short or m_mobile or host in ("vm.tiktok.com", "vt.tiktok.com"):
+                if m_tt:
+                    tt_id = m_tt.group(2)
+                    handle = f"@{m_tt.group(1)}"
+                elif m_mobile:
+                    tt_id = m_mobile.group(1)
+                    handle = "TikTok"
+                elif m_short:
+                    tt_id = m_short.group(1)[:18]
+                    handle = "TikTok"
+                else:
+                    tt_id = re.sub(r"[^A-Za-z0-9_-]", "", path)[:18] or "clip"
+                    handle = "TikTok"
                 add({
                     "id": f"tiktok:{tt_id}",
                     "title": f"TikTok video ({handle})",
@@ -179,28 +259,132 @@ def discover_campaign_sources(plan):
                     "downloadable": yt_dlp_ok,
                     "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH to download directly, or open link",
                 })
+                continue
+
+        # 7. Instagram Reel / post link
+        if host.endswith("instagram.com"):
+            m_ig = re.match(r"^/(?:reel|reels|p)/([A-Za-z0-9_-]+)", path)
+            if m_ig:
+                code = m_ig.group(1)
+                add({
+                    "id": f"instagram:{code}",
+                    "title": f"Instagram Reel ({code})",
+                    "filename": f"instagram-{code}.mp4",
+                    "kind": "instagram_video",
+                    "url": f"https://www.instagram.com/reel/{code}/",
+                    "downloadable": yt_dlp_ok,
+                    "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH",
+                })
 
     return items
 
 
 def resolve_source_url(url):
-    """Turn a single public HTTPS URL (YouTube, TikTok, Drive, Dropbox, direct MP4) into a downloadable source item."""
-    raw = str(url or "").strip()
+    """Turn a single public HTTPS URL (or share text containing one) into a downloadable source item."""
+    raw = extract_first_url(url)
     if not raw.lower().startswith("https://"):
-        raise ValueError("Enter a public HTTPS video URL (YouTube, TikTok, Google Drive, Dropbox, or direct MP4).")
+        raise ValueError("Enter a public HTTPS video URL (YouTube, Shorts, TikTok, Instagram, Google Drive, Dropbox, or direct MP4).")
     items = discover_campaign_sources({"description": raw, "rules": [], "rule_sources": []})
     if not items:
-        raise ValueError("Unsupported video link. Paste a YouTube, YouTube Shorts, TikTok, Google Drive, Dropbox, or direct MP4 URL.")
+        raise ValueError("Unsupported video link. Paste a YouTube, YouTube Shorts, TikTok, Instagram Reel, Google Drive, Dropbox, or direct MP4 URL.")
     return items[0]
 
 
-def _stream_download(url, dest_path, max_bytes):
+def preview_source_url(url):
+    """Fast metadata preview (title, author, thumbnail, canonical URL) using official oEmbed endpoints."""
+    item = resolve_source_url(url)
+    kind = item.get("kind")
+    canonical = item.get("url", "")
+    title = item.get("title") or ""
+    author = ""
+    thumbnail_url = ""
+    platform = (
+        "youtube" if kind == "youtube_video"
+        else "tiktok" if kind == "tiktok_video"
+        else "instagram" if kind == "instagram_video"
+        else "gdrive" if kind == "gdrive_file"
+        else "dropbox" if kind == "dropbox_file"
+        else "direct"
+    )
+
+    if kind == "youtube_video":
+        vid = item.get("video_id") or ""
+        if vid:
+            thumbnail_url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        try:
+            r = requests.get(
+                f"https://www.youtube.com/oembed?url={quote(canonical, safe='')}&format=json",
+                headers={"User-Agent": UA},
+                timeout=(5, 8),
+            )
+            if r.ok:
+                data = r.json()
+                title = str(data.get("title") or title).strip()
+                author = str(data.get("author_name") or "").strip()
+                thumbnail_url = str(data.get("thumbnail_url") or thumbnail_url).strip()
+        except Exception:
+            pass
+    elif kind == "tiktok_video":
+        # Resolve vm.tiktok.com / vt.tiktok.com / tiktok.com/t/... short links to canonical URL for oEmbed
+        resolved_url = canonical
+        if any(seg in canonical for seg in ("/t/", "vm.tiktok.com", "vt.tiktok.com")):
+            try:
+                rr = requests.get(
+                    canonical,
+                    headers={"User-Agent": UA},
+                    allow_redirects=True,
+                    stream=True,
+                    timeout=(5, 10),
+                )
+                if rr.url and "tiktok.com" in rr.url:
+                    resolved_url = rr.url.split("?")[0]
+                rr.close()
+            except Exception:
+                pass
+        try:
+            r = requests.get(
+                f"https://www.tiktok.com/oembed?url={quote(resolved_url, safe='')}",
+                headers={"User-Agent": UA},
+                timeout=(5, 8),
+            )
+            if r.ok:
+                data = r.json()
+                title = str(data.get("title") or title).strip()
+                author = str(data.get("author_unique_id") or data.get("author_name") or "").strip()
+                if author and not author.startswith("@"):
+                    author = "@" + author
+                thumbnail_url = str(data.get("thumbnail_url") or "").strip()
+                canonical = resolved_url
+        except Exception:
+            canonical = resolved_url
+
+    suggested_filename = safe_filename_from_title(
+        title,
+        fallback=Path(item.get("filename") or "source.mp4").stem,
+    )
+    return {
+        "ok": True,
+        "kind": kind,
+        "platform": platform,
+        "url": canonical,
+        "title": title,
+        "author": author,
+        "thumbnail_url": thumbnail_url,
+        "suggested_filename": suggested_filename,
+        "url_start_seconds": item.get("url_start_seconds"),
+        "downloadable": bool(item.get("downloadable")),
+    }
+
+
+def _stream_download(url, dest_path, max_bytes, progress_cb=None):
     with requests.get(url, headers={"User-Agent": UA}, stream=True, timeout=(10, 60), allow_redirects=True) as r:
         r.raise_for_status()
         ctype = (r.headers.get("Content-Type") or "").lower()
         if "text/html" in ctype:
             raise ValueError("This link returned a webpage instead of a video (it may be private or require sign-in).")
+        content_len = int(r.headers.get("Content-Length") or 0)
         total = 0
+        last_pct = -1
         with Path(dest_path).open("wb") as out:
             for chunk in r.iter_content(1024 * 256):
                 if not chunk:
@@ -209,39 +393,96 @@ def _stream_download(url, dest_path, max_bytes):
                 if total > max_bytes:
                     raise ValueError(f"Source video exceeds the {max_bytes // (1024**3)} GB limit.")
                 out.write(chunk)
+                if progress_cb and content_len > 0:
+                    pct = min(44, 10 + int(34 * total / content_len))
+                    if pct != last_pct:
+                        last_pct = pct
+                        progress_cb(pct, f"Downloading video ({int(100 * total / content_len)}%)...")
         if total < 4096:
             raise ValueError("Downloaded file is too small to be a valid video.")
         return total
 
 
-def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
-    """Download a discovered campaign source video to *dest_path*."""
+def _trim_downloaded_file(path, start_sec, end_sec):
+    """Trim a downloaded video file in-place using ffmpeg when start/end timestamps were requested."""
+    if start_sec is None and end_sec is None:
+        return
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return
+    src = Path(path)
+    tmp = src.with_suffix(".trim.mp4")
+    cmd = [ffmpeg, "-y", "-nostdin"]
+    if start_sec is not None and start_sec > 0:
+        cmd += ["-ss", format_timestamp(start_sec)]
+    cmd += ["-i", str(src)]
+    if end_sec is not None:
+        dur = max(1.0, float(end_sec) - float(start_sec or 0.0))
+        cmd += ["-t", f"{dur:.3f}"]
+    cmd += [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(tmp),
+    ]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 4096:
+        os.replace(tmp, src)
+    else:
+        tmp.unlink(missing_ok=True)
+
+
+def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=None, end_sec=None, progress_cb=None):
+    """Download a discovered source video to *dest_path*, optionally cutting a [start_sec, end_sec] section."""
     dest = Path(dest_path)
     kind = item.get("kind")
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise ValueError("End time must be after Start time.")
     try:
         if kind == "gdrive_file":
             fid = item.get("file_id")
             if not fid or not re.fullmatch(r"[A-Za-z0-9_-]{15,}", fid):
                 raise ValueError("Invalid Google Drive file ID.")
             dl_url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-            return _stream_download(dl_url, dest, max_bytes)
+            _stream_download(dl_url, dest, max_bytes, progress_cb=progress_cb)
+            if start_sec is not None or end_sec is not None:
+                if progress_cb:
+                    progress_cb(42, "Trimming requested timestamp range...")
+                _trim_downloaded_file(dest, start_sec, end_sec)
+            return dest.stat().st_size
 
         if kind == "dropbox_file":
             p = urlsplit(item["url"])
             qs = parse_qs(p.query)
             qs["dl"] = ["1"]
             dl_url = urlunsplit((p.scheme, p.netloc, p.path, urlencode(qs, doseq=True), ""))
-            return _stream_download(dl_url, dest, max_bytes)
+            _stream_download(dl_url, dest, max_bytes, progress_cb=progress_cb)
+            if start_sec is not None or end_sec is not None:
+                if progress_cb:
+                    progress_cb(42, "Trimming requested timestamp range...")
+                _trim_downloaded_file(dest, start_sec, end_sec)
+            return dest.stat().st_size
 
         if kind == "direct_mp4":
             p = urlsplit(item["url"])
             if p.scheme != "https" or not p.hostname:
                 raise ValueError("Only HTTPS video URLs can be downloaded.")
-            return _stream_download(item["url"], dest, max_bytes)
+            _stream_download(item["url"], dest, max_bytes, progress_cb=progress_cb)
+            if start_sec is not None or end_sec is not None:
+                if progress_cb:
+                    progress_cb(42, "Trimming requested timestamp range...")
+                _trim_downloaded_file(dest, start_sec, end_sec)
+            return dest.stat().st_size
 
-        if kind in ("youtube_video", "tiktok_video"):
+        if kind in ("youtube_video", "tiktok_video", "instagram_video"):
             cobalt_url = (os.environ.get("COBALT_API_URL") or "").strip().rstrip("/")
-            if cobalt_url:
+            if cobalt_url and start_sec is None and end_sec is None:
                 try:
                     c_headers = {
                         "Accept": "application/json",
@@ -266,34 +507,70 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3):
                         payload = resp.json()
                         dl = payload.get("url") if payload.get("status") in ("tunnel", "redirect") else None
                         if dl and str(dl).startswith("https://"):
-                            return _stream_download(dl, dest, max_bytes)
+                            return _stream_download(dl, dest, max_bytes, progress_cb=progress_cb)
                 except Exception:
                     pass
 
             yt_dlp = shutil.which("yt-dlp")
             if not yt_dlp:
                 raise ValueError("Install yt-dlp on PATH to download YouTube/TikTok videos automatically.")
-            yt_cmd = [yt_dlp, "--no-playlist"]
+            yt_cmd = [yt_dlp, "--no-playlist", "--newline", "--progress"]
             if shutil.which("node"):
                 yt_cmd += ["--js-runtimes", "node"]
-            yt_cmd += [
-                "-f", "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best",
-                "--merge-output-format", "mp4",
-                "-o", str(dest),
-                item["url"],
-            ]
-            proc = subprocess.run(
+
+            if kind == "tiktok_video":
+                fmt = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+            elif kind == "instagram_video":
+                fmt = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+            else:
+                fmt = "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best"
+
+            yt_cmd += ["-f", fmt, "--merge-output-format", "mp4"]
+
+            if start_sec is not None or end_sec is not None:
+                s_lbl = format_timestamp(start_sec or 0.0)
+                e_lbl = format_timestamp(end_sec) if end_sec is not None else "inf"
+                yt_cmd += ["--download-sections", f"*{s_lbl}-{e_lbl}", "--force-keyframes-at-cuts"]
+
+            yt_cmd += ["-o", str(dest), item["url"]]
+
+            proc = subprocess.Popen(
                 yt_cmd,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=600,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
+            last_pct = 10
+            try:
+                if proc.stdout:
+                    for line in proc.stdout:
+                        m_pct = re.search(r"\[download\]\s+(\d+(?:\.\d+)?)%", line)
+                        if m_pct and progress_cb:
+                            raw_p = float(m_pct.group(1))
+                            mapped = min(43, 10 + int(raw_p * 0.33))
+                            if mapped != last_pct:
+                                last_pct = mapped
+                                progress_cb(mapped, f"Downloading video ({int(raw_p)}%)...")
+                        elif "[Merger]" in line and progress_cb:
+                            progress_cb(44, "Merging HD video & audio...")
+                _, stderr_text = proc.communicate(timeout=600)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise ValueError("Download timed out. Try specifying a shorter Start–End timestamp range.")
+
             if proc.returncode != 0 or not dest.is_file():
-                err = proc.stderr.strip()[:220] or "unknown error"
-                if "429" in err or "not a bot" in err.lower() or "403" in err:
-                    raise ValueError("YouTube blocked the cloud server IP. Tap 'Grab / URL' → '1. Open CnvMP3' on your phone to grab 1080p MP4, then tap '2. Pick MP4'.")
-                raise ValueError("yt-dlp download failed: " + err)
+                err = (stderr_text or "").strip()[:260] or "unknown error"
+                if kind == "youtube_video" and ("429" in err or "not a bot" in err.lower() or "403" in err or "sign in" in err.lower()):
+                    raise ValueError(
+                        "YouTube rate-limited the cloud IP. Open 'Grab / URL' → tap 'Phone Grab' (CnvMP3 or a-Shell mini) to grab 1080p MP4 from your device IP, then pick the MP4."
+                    )
+                if kind == "tiktok_video" and ("403" in err or "login" in err.lower() or "unavailable" in err.lower()):
+                    raise ValueError(
+                        "TikTok blocked this link from the cloud server. Open 'Grab / URL' → tap 'Phone Grab (Cobalt)' to save the MP4 on your iPhone, then tap '2. Pick MP4'."
+                    )
+                raise ValueError("Video grab failed: " + err)
             size = dest.stat().st_size
             if size > max_bytes:
                 raise ValueError(f"Downloaded video exceeds the {max_bytes // (1024**3)} GB limit.")
