@@ -77,34 +77,149 @@ def summarize(clip):
     return "partial" if "ready" in states else "failed"
 
 
+def list_platform_accounts(vault, platform):
+    """Return all connected accounts for *platform*, merging legacy single-account key seamlessly."""
+    if platform not in PLATFORMS:
+        return []
+    raw_list = vault.get(platform + "_accounts")
+    items = [dict(a) for a in raw_list if isinstance(a, dict) and a.get("id")] if isinstance(raw_list, list) else []
+    active = vault.get(platform)
+    if isinstance(active, dict) and active.get("id"):
+        if not any(str(x.get("id")) == str(active["id"]) for x in items):
+            items.insert(0, dict(active))
+    # Deduplicate by id while preserving order
+    seen = set()
+    deduped = []
+    for item in items:
+        aid = str(item.get("id") or "").strip()
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        deduped.append(item)
+    return deduped
+
+
+def get_platform_account(vault, platform, account_id=None):
+    """Resolve a specific connected account by *account_id*, or fall back to the active default."""
+    if platform not in PLATFORMS:
+        return {}
+    if account_id:
+        want = str(account_id).strip()
+        for item in list_platform_accounts(vault, platform):
+            if str(item.get("id")) == want:
+                return item
+    active = vault.get(platform)
+    if isinstance(active, dict) and active.get("id"):
+        return dict(active)
+    items = list_platform_accounts(vault, platform)
+    return items[0] if items else {}
+
+
+def upsert_platform_account(vault, platform, account, set_active=True):
+    """Add or update an account in {platform}_accounts while preserving all other connected accounts."""
+    if platform not in PLATFORMS or not isinstance(account, dict) or not account.get("id"):
+        return
+    aid = str(account["id"]).strip()
+    clean = dict(account)
+    clean["id"] = aid
+    items = list_platform_accounts(vault, platform)
+    updated = False
+    for idx, existing in enumerate(items):
+        if str(existing.get("id")) == aid:
+            items[idx] = clean
+            updated = True
+            break
+    if not updated:
+        items.append(clean)
+    vault.set(platform + "_accounts", items)
+    current = vault.get(platform)
+    if set_active or not isinstance(current, dict) or not current.get("id") or str(current.get("id")) == aid:
+        vault.set(platform, clean)
+
+
+def select_platform_account(vault, platform, account_id):
+    """Switch the active default account for *platform* without disconnecting other saved accounts."""
+    want = str(account_id or "").strip()
+    items = list_platform_accounts(vault, platform)
+    match = next((x for x in items if str(x.get("id")) == want), None)
+    if not match:
+        return None
+    vault.set(platform + "_accounts", items)
+    vault.set(platform, match)
+    return match
+
+
+def remove_platform_account(vault, platform, account_id=None):
+    """Remove a single account by *account_id* (or all accounts if *account_id* is None)."""
+    if platform not in PLATFORMS:
+        return []
+    if not account_id:
+        vault.set(platform, None)
+        vault.set(platform + "_accounts", [])
+        return []
+    want = str(account_id).strip()
+    remaining = [x for x in list_platform_accounts(vault, platform) if str(x.get("id")) != want]
+    vault.set(platform + "_accounts", remaining)
+    current = vault.get(platform)
+    if not isinstance(current, dict) or str(current.get("id") or "") == want:
+        vault.set(platform, remaining[0] if remaining else None)
+    return remaining
+
+
 class DirectPublisher:
     def __init__(self, vault, session=None, wait=None):
         self.vault = vault
         self.session = session or requests.Session()
         self.wait = wait or threading.Event().wait
 
+    def _public_account_summary(self, platform, a, active_id=""):
+        info = {k: a.get(k, "") for k in ("id", "name", "username")}
+        expired = (
+            any(a.get(k, 0) and a[k] <= time.time() for k in ("refresh_token_expires_at",))
+            if platform == "youtube"
+            else any(a.get(k, 0) and a[k] <= time.time() for k in ("expires_at", "data_access_expires_at"))
+        )
+        needs = bool(a.get("auth_error")) or bool(expired)
+        info["connected"] = bool(a.get("access_token")) and not needs
+        info["needs_reconnect"] = needs
+        info["active"] = bool(a.get("id")) and str(a.get("id")) == str(active_id)
+        limit = self.active_limit(platform, a.get("id", ""))
+        if limit:
+            info["publishing_limit"] = limit
+        if needs:
+            info["connection_note"] = "Permission expired or revoked. Reconnect this account in Connections."
+        return info
+
     def accounts(self):
         output = {}
         for platform in PLATFORMS:
-            a = self.vault.get(platform, {})
-            output[platform] = {k: a.get(k, "") for k in ("id", "name", "username")}
-            expired=any(a.get(k,0) and a[k]<=time.time() for k in ('refresh_token_expires_at',)) if platform=='youtube' else any(a.get(k,0) and a[k]<=time.time() for k in ('expires_at','data_access_expires_at'))
-            needs=bool(a.get('auth_error')) or bool(expired)
-            output[platform]['connected']=bool(a.get('access_token')) and not needs
-            output[platform]['needs_reconnect']=needs
-            limit=self.active_limit(platform,a.get('id',''))
-            if limit:output[platform]['publishing_limit']=limit
-            if needs:output[platform]['connection_note']='Permission expired or revoked. Reconnect this account in Connections.' 
+            a = get_platform_account(self.vault, platform)
+            output[platform] = self._public_account_summary(platform, a, active_id=a.get("id", ""))
         return output
 
-    def token(self, platform):
+    def accounts_list(self):
+        output = {}
+        for platform in PLATFORMS:
+            active = get_platform_account(self.vault, platform)
+            active_id = str(active.get("id") or "")
+            items = list_platform_accounts(self.vault, platform)
+            output[platform] = [self._public_account_summary(platform, a, active_id=active_id) for a in items]
+        return output
+
+    def token(self, platform, account_id=None):
         if platform not in PLATFORMS:raise ProviderError('Unsupported publishing platform.')
         # Shared across publisher instances: re-read encrypted storage after acquiring it.
         with TOKEN_LOCK:
-            a=self.vault.get(platform,{})
+            a=get_platform_account(self.vault,platform,account_id)
+            active=self.vault.get(platform,{}) or {}
+            is_active=bool(a.get('id')) and str(active.get('id') or '')==str(a.get('id'))
             name=a.get('name') or a.get('username') or platform.title()
             def reconnect():
-                a['auth_error']='reconnect_required';self.vault.set(platform,a)
+                a['auth_error']='reconnect_required'
+                if a.get('id'):
+                    upsert_platform_account(self.vault,platform,a,set_active=is_active)
+                else:
+                    self.vault.set(platform,a)
                 raise ProviderError(f'Reconnect {platform.title()} account {name} in Connections: permission expired or was revoked.')
             if not a.get('access_token'):raise ProviderError(f'Connect {platform.title()} in Connections first.')
             if a.get('auth_error'):reconnect()
@@ -128,11 +243,11 @@ class DirectPublisher:
             a.update(access_token=token['access_token'],expires_at=time.time()+lifetime)
             if token.get('refresh_token'):a['refresh_token']=token['refresh_token']
             if token.get('refresh_token_expires_in'):a['refresh_token_expires_at']=time.time()+float(token['refresh_token_expires_in'])
-            self.vault.set(platform,a)
+            upsert_platform_account(self.vault,platform,a,set_active=is_active)
             return a['access_token']
 
-    def authorization(self, platform):
-        return {"Authorization": "Bearer " + self.token(platform)}
+    def authorization(self, platform, account_id=None):
+        return {"Authorization": "Bearer " + self.token(platform, account_id=account_id)}
 
     def limit_key(self,platform,account,project=False):
         identity=str(account)
@@ -157,14 +272,24 @@ class DirectPublisher:
             try:validate_metadata(clip,platform)
             except ValueError as exc:raise ProviderError(str(exc)) from None
         r = clip.setdefault("results", {}).setdefault(platform, {"state": "ready"})
-        a = self.vault.get(platform, {})
+        target_id = (
+            r.get("account_id")
+            or (clip.get("target_accounts") or {}).get(platform)
+            or (clip.get("delivery") or {}).get("ig_account_id" if platform == "instagram" else "yt_account_id")
+            or None
+        )
+        a = get_platform_account(self.vault, platform, target_id)
         if not a.get("id"):
             raise ProviderError(f"Connect {platform.title()} first.")
-        if r.get("account_id") and r["account_id"] != a["id"]:
+        if target_id and str(a["id"]) != str(target_id):
+            raise ProviderError(
+                f"Selected {platform.title()} account is no longer connected. Choose another account or reconnect it."
+            )
+        if r.get("account_id") and str(r["account_id"]) != str(a["id"]):
             raise ProviderError(
                 f"Reconnect the original {platform.title()} account for this video."
             )
-        r.update(account_id=a["id"], account_name=a.get("name", ""))
+        r.update(account_id=a["id"], account_name=a.get("username") or a.get("name", ""))
         limited=self.active_limit(platform,a['id'])
         if limited:
             raise ProviderLimitError(limited['kind'],limited['check_after']-time.time(),f"{platform.title()} account {a.get('name',a['id'])}: publishing paused by provider limits. Check again after "+time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(limited['check_after'])))
@@ -224,7 +349,7 @@ class DirectPublisher:
         private = self.vault.get(private_name, {})
         video = Path(clip["video"])
         size = video.stat().st_size
-        headers = self.authorization("youtube")
+        headers = self.authorization("youtube", account_id=r.get("account_id"))
         if not r.get("video_id"):
             uri = private.get("session_url")
             if not uri:
@@ -380,9 +505,9 @@ class DirectPublisher:
             r["state"] = "processing"
         checkpoint()
 
-    def instagram_quota(self):
-        account=self.vault.get('instagram',{});config=self.vault.get('instagram_config',{})
-        data=decoded(self.session.get(META+'/'+config.get('version',META_VERSION)+'/'+account['id']+'/content_publishing_limit',params={'fields':'quota_usage,config'},headers=self.authorization('instagram'),timeout=(15,40)),'Instagram publishing limit')
+    def instagram_quota(self, account_id=None):
+        account=get_platform_account(self.vault,'instagram',account_id);config=self.vault.get('instagram_config',{})
+        data=decoded(self.session.get(META+'/'+config.get('version',META_VERSION)+'/'+account['id']+'/content_publishing_limit',params={'fields':'quota_usage,config'},headers=self.authorization('instagram',account_id=account['id']),timeout=(15,40)),'Instagram publishing limit')
         rows=data.get('data',[])
         if not rows or not isinstance(rows[0],dict):raise ProviderError('Instagram did not return publishing quota information; remaining quota is unknown.')
         row=rows[0];configuration=row.get('config',{})
@@ -393,7 +518,7 @@ class DirectPublisher:
         self.vault.set('instagram_publishing_quota',status)
         return status
 
-    def instagram_trending_audio(self, audio_type="music", query=""):
+    def instagram_trending_audio(self, audio_type="music", query="", account_id=None):
         """Fetch live trending or searched Instagram Reels audio tracks via Meta's official /ig_audio API."""
         if audio_type not in ("music", "original_sound"):
             audio_type = "music"
@@ -401,11 +526,11 @@ class DirectPublisher:
         version = config.get("version", META_VERSION)
         if not re.fullmatch(r"v\d+\.\d+", version):
             raise ProviderError("Invalid Meta API version.")
-        account = self.vault.get("instagram", {})
+        account = get_platform_account(self.vault, "instagram", account_id)
         if not account.get("id") or not account.get("access_token"):
             raise ProviderError("Connect Instagram in Connections first.")
         base = META + "/" + version
-        headers = self.authorization("instagram")
+        headers = self.authorization("instagram", account_id=account["id"])
         params = {"audio_type": audio_type, "user_id": account["id"]}
         q = str(query or "").strip()
         if q:
@@ -483,9 +608,9 @@ class DirectPublisher:
         version = config.get("version", META_VERSION)
         if not re.fullmatch(r"v\d+\.\d+", version):
             raise ProviderError("Invalid Meta API version.")
-        account = self.vault.get("instagram", {})
+        account = get_platform_account(self.vault, "instagram", r.get("account_id"))
         base = META + "/" + version
-        headers = self.authorization("instagram")
+        headers = self.authorization("instagram", account_id=account.get("id"))
         if r.get("media_id"):
             self.instagram_link(base, r, headers, checkpoint)
             return
@@ -495,7 +620,7 @@ class DirectPublisher:
                 if warning not in r.setdefault('warnings',[]):r['warnings'].append(warning)
             saved_quota=self.vault.get('instagram_publishing_quota',{})
             if saved_quota.get('account_id')==account['id']:
-                quota=self.instagram_quota()
+                quota=self.instagram_quota(account_id=account['id'])
                 if quota['quota_usage']>=quota['quota_total']:
                     raise ProviderLimitError('channel_publish_limit',900,'Instagram account '+account.get('name',account['id'])+': current publishing quota is full. Check again later; no new container was created.')
             if not allow_new or r.get("stage"):

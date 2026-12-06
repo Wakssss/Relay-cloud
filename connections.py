@@ -13,7 +13,18 @@ from urllib.parse import urlencode
 from flask import Blueprint, request, jsonify, redirect
 import requests
 
-from publisher import decoded, ProviderError, META, META_VERSION, GOOGLE, PLATFORMS
+from publisher import (
+    decoded,
+    ProviderError,
+    META,
+    META_VERSION,
+    GOOGLE,
+    PLATFORMS,
+    list_platform_accounts,
+    upsert_platform_account,
+    select_platform_account,
+    remove_platform_account,
+)
 
 GOOGLE_SCOPES = (
     "https://www.googleapis.com/auth/youtube.upload",
@@ -242,7 +253,8 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                         "Choose one YouTube channel during sign-in and connect again."
                     )
                 channel = channels[0]
-                vault.set(
+                upsert_platform_account(
+                    vault,
                     "youtube",
                     {
                         "id": channel["id"],
@@ -253,6 +265,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                         "refresh_token_expires_at": time.time()+float(tokens["refresh_token_expires_in"]) if tokens.get("refresh_token_expires_in") else 0,
                         "expires_at": time.time() + tokens.get("expires_in", 3600),
                     },
+                    set_active=True,
                 )
             else:
                 base = META + "/" + config.get("version", META_VERSION)
@@ -352,11 +365,11 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                         "No eligible Instagram account found. Link a professional Instagram account to a Facebook Page you manage, then reconnect."
                     )
                 vault.set("meta_pages", pages)
-                if len(pages) == 1:
-                    vault.set("instagram", pages[0])
-                else:
-                    vault.set("instagram", None)
-            disarm()
+                for idx, page_acc in enumerate(pages):
+                    upsert_platform_account(vault, "instagram", page_acc, set_active=(idx == 0 and not vault.get("instagram")))
+            ds = app.config.get("DRIVE_SYNC")
+            if ds:
+                ds.mark_state_dirty()
         except ProviderError as error:
             return (escape(str(error)) + " Return to Relay and reconnect. No post was made.", 400)
         except (KeyError, requests.RequestException):
@@ -385,26 +398,40 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         response.delete_cookie("relay_oauth_" + state[:12], path="/auth/")
         return response
 
-    @routes.post("/api/connections/instagram/select")
-    def select_instagram():
-        id = str((request.get_json(silent=True) or {}).get("id", ""))
-        choices = vault.get("meta_pages", [])
-        account = next((p for p in choices if p["id"] == id), None)
+    @routes.post("/api/connections/<platform>/select")
+    def select_platform(platform):
+        if platform not in PLATFORMS:
+            raise ValueError("Unsupported connection.")
+        aid = str((request.get_json(silent=True) or {}).get("id", "")).strip()
+        account = select_platform_account(vault, platform, aid)
+        if not account and platform == "instagram":
+            choices = vault.get("meta_pages", [])
+            account = next((p for p in choices if str(p.get("id")) == aid), None)
+            if account:
+                upsert_platform_account(vault, "instagram", account, set_active=True)
         if not account:
-            raise ValueError("Choose one of your authorized Instagram accounts.")
-        vault.set("instagram", account)
-        disarm()
-        return jsonify(ok=True)
+            raise ValueError(f"Choose one of your connected {platform.title()} accounts.")
+        ds = app.config.get("DRIVE_SYNC")
+        if ds:
+            ds.mark_state_dirty()
+        return jsonify(ok=True, active={k: account.get(k, "") for k in ("id", "name", "username")})
 
     @routes.post("/api/connections/<platform>/disconnect")
     def disconnect(platform):
         if platform not in PLATFORMS:
             raise ValueError("Unsupported connection.")
-        vault.set(platform, None)
-        if platform == "instagram":
+        body = request.get_json(silent=True) or {}
+        aid = str(body.get("id") or "").strip() or None
+        remaining = remove_platform_account(vault, platform, aid)
+        if platform == "instagram" and not remaining:
             vault.set("meta_pages", None)
-        disarm()
-        return jsonify(ok=True)
+        if not remaining:
+            disarm()
+        else:
+            ds = app.config.get("DRIVE_SYNC")
+            if ds:
+                ds.mark_state_dirty()
+        return jsonify(ok=True, remaining=len(remaining))
 
     @routes.post('/api/connections/limits')
     def check_limits():

@@ -870,7 +870,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.get("/api/state")
     def state():
-        accounts = provider_factory(vault).accounts()
+        pub_provider = provider_factory(vault)
+        accounts = pub_provider.accounts()
+        accounts_list = pub_provider.accounts_list()
         meta = vault.get("instagram_config", {})
         choices = [
             {k: a.get(k, "") for k in ("id", "name", "username")}
@@ -891,6 +893,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             csrf=csrf,
             settings=saved_settings,
             accounts=accounts,
+            accounts_list=accounts_list,
             ai=get_ai_settings(vault),
             drive=drive_sync.status(),
             setup={
@@ -989,23 +992,24 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             raise ValueError("Paste a valid Meta Instagram access token first.")
         base = f"https://graph.facebook.com/{version}"
         headers_req = {"Authorization": f"Bearer {token}"}
-        account = None
+        from publisher import upsert_platform_account
+        found_accounts = []
         if ig_id:
             r = _req.get(f"{base}/{ig_id}", params={"fields": "id,username,name"}, headers=headers_req, timeout=(10, 25))
             if not r.ok:
                 raise ValueError(f"Meta rejected token or Account ID (HTTP {r.status_code}).")
             info = r.json()
-            account = {
+            found_accounts.append({
                 "id": str(info.get("id") or ig_id),
                 "name": info.get("username") or info.get("name") or ig_id,
                 "username": info.get("username") or "",
                 "page_id": "",
                 "access_token": token,
-            }
+            })
         else:
             r = _req.get(
                 f"{base}/me/accounts",
-                params={"fields": "id,name,access_token,instagram_business_account{id,username,name}"},
+                params={"fields": "id,name,access_token,instagram_business_account{id,username,name}", "limit": 100},
                 headers=headers_req,
                 timeout=(10, 25),
             )
@@ -1014,19 +1018,26 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             for page in (r.json().get("data") or []):
                 ig = page.get("instagram_business_account")
                 if ig and ig.get("id"):
-                    account = {
+                    found_accounts.append({
                         "id": str(ig["id"]),
                         "name": ig.get("username") or ig.get("name") or page.get("name") or str(ig["id"]),
                         "username": ig.get("username") or "",
                         "page_id": str(page.get("id") or ""),
                         "access_token": page.get("access_token") or token,
-                    }
-                    break
-            if not account:
+                    })
+            if not found_accounts:
                 raise ValueError("No linked Instagram Professional account found on this token. Enter your IG Account ID manually.")
-        vault.set("instagram", account)
+        make_default = bool(body.get("set_active", True))
+        for idx, acc in enumerate(found_accounts):
+            upsert_platform_account(vault, "instagram", acc, set_active=(make_default and idx == 0))
+        primary = found_accounts[0]
         drive_sync.mark_state_dirty()
-        return jsonify(ok=True, account={k: account.get(k, "") for k in ("id", "name", "username")})
+        return jsonify(
+            ok=True,
+            added=len(found_accounts),
+            account={k: primary.get(k, "") for k in ("id", "name", "username")},
+            accounts=[{k: a.get(k, "") for k in ("id", "name", "username")} for a in found_accounts],
+        )
 
     @app.get("/api/clips/<id>/post-pack")
     def clip_post_pack(id):
@@ -1995,6 +2006,25 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     if (delivery.get(p) or {}).get("status") != "posted":
                         delivery[p] = {"status": "queued"}
                 clip["delivery"] = delivery
+            req_accounts = body.get("account_ids") if isinstance(body.get("account_ids"), dict) else {}
+            if body.get("ig_account_id"):
+                req_accounts = {**req_accounts, "instagram": str(body["ig_account_id"]).strip()}
+            if body.get("yt_account_id"):
+                req_accounts = {**req_accounts, "youtube": str(body["yt_account_id"]).strip()}
+            if req_accounts:
+                targets = dict(clip.get("target_accounts") or {})
+                delivery = dict(clip.get("delivery") or {})
+                for plat, aid in req_accounts.items():
+                    if plat in PLATFORMS and str(aid or "").strip():
+                        clean_id = str(aid).strip()
+                        targets[plat] = clean_id
+                        if plat == "instagram":
+                            delivery["ig_account_id"] = clean_id
+                        elif plat == "youtube":
+                            delivery["yt_account_id"] = clean_id
+                clip["target_accounts"] = targets
+                clip["delivery"] = delivery
+            if (isinstance(req_platforms, list) and req_platforms) or req_accounts:
                 persist(clip)
         pool.submit(submit, id)
         return jsonify(ok=True), 202
@@ -2019,6 +2049,26 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 delivery.pop("auto_ig_fired_at", None)
             else:
                 delivery["auto_ig"] = False
+        if "ig_account_id" in body:
+            raw_aid = str(body.get("ig_account_id") or "").strip()
+            targets = dict(clip.get("target_accounts") or {})
+            if raw_aid:
+                delivery["ig_account_id"] = raw_aid
+                targets["instagram"] = raw_aid
+            else:
+                delivery.pop("ig_account_id", None)
+                targets.pop("instagram", None)
+            clip["target_accounts"] = targets
+        if "yt_account_id" in body:
+            raw_yid = str(body.get("yt_account_id") or "").strip()
+            targets = dict(clip.get("target_accounts") or {})
+            if raw_yid:
+                delivery["yt_account_id"] = raw_yid
+                targets["youtube"] = raw_yid
+            else:
+                delivery.pop("yt_account_id", None)
+                targets.pop("youtube", None)
+            clip["target_accounts"] = targets
         plat = str(body.get("platform") or "").strip().lower()
         if plat in ("youtube", "tiktok", "instagram"):
             status = str(body.get("status") or "posted").strip().lower()
