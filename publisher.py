@@ -27,8 +27,10 @@ class ProviderLimitError(ProviderError):
 
 def decoded(response, label):
     if not 200 <= response.status_code < 300:
-        try:error=response.json().get('error',{})
-        except (ValueError,AttributeError):error={}
+        try:payload=response.json()
+        except ValueError:payload={}
+        error=payload.get('error',{}) if isinstance(payload,dict) else {}
+        debug_info=payload.get('debug_info',{}) if isinstance(payload,dict) else {}
         from publishing_limits import classify_limit
         limited=classify_limit(response,error)
         if limited:
@@ -36,8 +38,14 @@ def decoded(response, label):
             raise ProviderLimitError(kind,delay,f'{label}: provider '+kind.replace('_',' ')+'. Publishing is paused; saved uploads are preserved.')
         if isinstance(error,dict) and error.get('code')==190:
             raise ProviderError(f'{label}: Meta permission expired or was revoked. Reconnect the affected Instagram account in Connections.')
+        detail=''
+        if isinstance(error,dict) and error.get('message'):
+            detail=str(error.get('error_user_msg') or error.get('message')).strip()[:220]
+        elif isinstance(debug_info,dict) and debug_info.get('message'):
+            detail=str(debug_info.get('message')).strip()[:220]
+        suffix=f" ({detail})" if detail else ""
         raise ProviderError(
-            f"{label} returned HTTP {response.status_code}. Check permissions, account limits and connection settings."
+            f"{label} returned HTTP {response.status_code}{suffix}. Check permissions, account limits and connection settings."
         )
     try:
         data = response.json()
@@ -656,28 +664,42 @@ class DirectPublisher:
                 json=body,
                 timeout=(20, 60),
             )
-            r["container_id"] = decoded(response, "Instagram container")["id"]
+            created = decoded(response, "Instagram container")
+            r["container_id"] = created["id"]
+            if isinstance(created.get("uri"), str) and created["uri"].startswith("https://rupload.facebook.com/"):
+                r["upload_uri"] = created["uri"]
             r["stage"] = "container_saved"
             checkpoint()
         if r.get("stage") in ("container_saved", "uploading_bytes"):
             video = Path(clip["video"])
             r["stage"] = "uploading_bytes"
             checkpoint()
-            with video.open("rb") as source:
-                response = self.session.post(
-                    "https://rupload.facebook.com/ig-api-upload/"
-                    + version
-                    + "/"
-                    + r["container_id"],
-                    headers={
-                        "Authorization": "OAuth " + self.token("instagram", account_id=account.get("id")),
-                        "offset": "0",
-                        "file_size": str(video.stat().st_size),
-                        "Content-Type": "application/octet-stream",
-                    },
-                    data=source,
-                    timeout=(20, 600),
-                )
+            upload_url = (
+                r.get("upload_uri")
+                if isinstance(r.get("upload_uri"), str) and r["upload_uri"].startswith("https://rupload.facebook.com/")
+                else ("https://rupload.facebook.com/ig-api-upload/" + version + "/" + r["container_id"])
+            )
+            file_size = str(video.stat().st_size)
+            response = None
+            for up_try in range(2):
+                with video.open("rb") as source:
+                    response = self.session.post(
+                        upload_url,
+                        headers={
+                            "Authorization": "OAuth " + self.token("instagram", account_id=account.get("id")),
+                            "offset": "0",
+                            "file_size": file_size,
+                            "Content-Type": "application/octet-stream",
+                        },
+                        data=source,
+                        timeout=(20, 600),
+                    )
+                if 200 <= response.status_code < 300:
+                    break
+                if up_try == 0 and response.status_code in (400, 408, 429, 500, 502, 503, 504):
+                    time.sleep(2.5)
+                    continue
+                break
             if decoded(response, "Instagram video upload").get("success") is not True:
                 raise ProviderError(
                     "Instagram did not confirm the bytes. Check this container."
