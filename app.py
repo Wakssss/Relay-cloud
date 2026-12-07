@@ -2174,7 +2174,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             req_platforms = body.get("platforms")
             allowed_states = ("ready", "blocked", "manual_ready")
             if isinstance(req_platforms, list) and req_platforms:
-                allowed_states = ("ready", "blocked", "manual_ready", "failed", "partial")
+                allowed_states = ("ready", "blocked", "manual_ready", "failed", "partial", "uncertain")
             if clip.get("backend") != "direct" or clip["state"] not in allowed_states:
                 raise ValueError(
                     "Already submitted or not ready. Use Continue for an existing direct submission."
@@ -2183,15 +2183,27 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 filtered = [p for p in req_platforms if p in PLATFORMS]
                 if not filtered:
                     raise ValueError("Choose a valid platform (instagram or youtube).")
+                # Guard against duplicate publish if a platform already reached the final publish call.
+                for p in filtered:
+                    pr = (clip.get("results") or {}).get(p)
+                    if isinstance(pr, dict) and pr.get("state") == "uncertain" and pr.get("stage") in ("publishing", "uploaded"):
+                        raise ValueError(
+                            f"{p.title()} upload already reached publishing. Check your profile or use Continue instead of retrying."
+                        )
                 clip["platforms"] = filtered
-                if clip["state"] in ("failed", "partial", "blocked"):
+                if clip["state"] in ("failed", "partial", "blocked", "uncertain"):
                     clip["state"] = "ready"
                     clip["error"] = ""
                     for p in filtered:
                         pr = (clip.get("results") or {}).get(p)
-                        if isinstance(pr, dict) and pr.get("state") in ("failed", "blocked") and not pr.get("stage"):
-                            pr["state"] = "ready"
-                            pr.pop("error", None)
+                        if isinstance(pr, dict) and pr.get("state") in ("failed", "blocked", "uncertain"):
+                            if pr.get("stage") in (None, "", "creating_container", "container_saved", "uploading_bytes"):
+                                pr["state"] = "ready"
+                                pr.pop("error", None)
+                                pr.pop("stage", None)
+                                pr.pop("container_id", None)
+                                pr.pop("upload_uri", None)
+                                pr.pop("container_status", None)
                 delivery = dict(clip.get("delivery") or {})
                 for p in filtered:
                     if (delivery.get(p) or {}).get("status") != "posted":
