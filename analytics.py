@@ -115,10 +115,38 @@ def install_analytics(app,store,vault,provider_factory):
         else:
             config=vault.get('instagram_config',{})
             base=META+'/'+config.get('version',META_VERSION)
+            auto_tok = (vault.get(f"auto:instagram:{account.get('id')}") or {}).get('access_token')
+            insight_headers = {'Authorization': 'Bearer ' + auto_tok} if auto_tok else headers
             for item in items:
                 try:
                     data=decoded(publisher.session.get(base+'/'+item['video_id'],params={'fields':'id,like_count,comments_count,timestamp'},headers=headers,timeout=(10,30)),'Instagram analytics')
-                    save(platform,account,item['video_id'],{'views':None,'likes':count(data.get('like_count')),
+                    views_val = None
+                    for metric_name in ('views', 'plays'):
+                        try:
+                            ins = decoded(
+                                publisher.session.get(
+                                    base + '/' + item['video_id'] + '/insights',
+                                    params={'metric': metric_name},
+                                    headers=insight_headers,
+                                    timeout=(10, 20),
+                                ),
+                                'Instagram Insights',
+                            )
+                            rows_ins = ins.get('data') or []
+                            if rows_ins:
+                                first = rows_ins[0]
+                                raw_v = (
+                                    first.get('total_value', {}).get('value')
+                                    if isinstance(first.get('total_value'), dict) and 'value' in first.get('total_value', {})
+                                    else (first.get('values') or [{}])[0].get('value')
+                                )
+                                parsed_v = count(raw_v)
+                                if parsed_v is not None:
+                                    views_val = parsed_v
+                                    break
+                        except Exception:
+                            continue
+                    save(platform,account,item['video_id'],{'views':views_val,'likes':count(data.get('like_count')),
                          'comments':count(data.get('comments_count')),'published_at':data.get('timestamp')})
                 except Exception as exc:
                     save(platform,account,item['video_id'],error=str(exc) if isinstance(exc,ProviderError) else 'Instagram connection interrupted. Refresh to try again.')

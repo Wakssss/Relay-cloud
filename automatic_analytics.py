@@ -129,7 +129,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
         current=vault.get(c['platform']) or {}
         if str(current.get('id',''))!=c['account_id'] or not current.get('access_token'):
             raise ProviderError('Authorize this analytics channel. A different publishing account is currently connected.')
-        return dict(current,scopes=[],fallback=True)
+        return dict(current,scopes=list(current.get('scopes') or []),fallback=True)
 
     def authorization(c,publisher):
         p=profile(c)
@@ -210,6 +210,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                     id=v['id'];videos[id]={'id':id,'title':(v.get('caption') or id)[:150],'url':v.get('permalink',''),'published_at':v.get('timestamp'),'media_product_type':v.get('media_product_type'),'thumbnail_url':safe_thumbnail(v.get('thumbnail_url') or (v.get('media_url') if v.get('media_type')=='IMAGE' else None))}
                     metrics[id]={'likes':count(v.get('like_count')),'comments':count(v.get('comments_count'))};observed_ids.add(id)
             except Exception:notes.append('Recent-media discovery failed; saved and Relay-posted media are still checked.')
+            insights_ok = False
             for id,video in videos.items():
                 checkpoint()
                 if id not in observed_ids:
@@ -219,19 +220,29 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                         video['media_product_type']=v.get('media_product_type')
                         video['thumbnail_url']=safe_thumbnail(v.get('thumbnail_url')) or video.get('thumbnail_url')
                     except Exception:continue
-                if 'instagram_manage_insights' in p.get('scopes',[]):
-                    names=['views','reach','saved','shares']
-                    if video.get('media_product_type')=='REELS':names.append('ig_reels_avg_watch_time')
+                names=['views','reach','saved','shares']
+                if video.get('media_product_type')=='REELS':names.append('ig_reels_avg_watch_time')
+                try:
+                    report=decoded(publisher.session.get(base+'/'+id+'/insights',params={'metric':','.join(names)},headers=headers,timeout=(10,25)),'Instagram Insights')
+                    values={r['name']:(r.get('values') or [{}])[0].get('value') for r in report.get('data',[])}
+                    values.update({r['name']:r['total_value']['value'] for r in report.get('data',[]) if isinstance(r.get('total_value'),dict) and 'value' in r['total_value']})
+                    metrics[id].update({k:count(values.get(k)) for k in ('views','reach','saved','shares')})
+                    ms=number(values.get('ig_reels_avg_watch_time'))
+                    metrics[id].update(average_watch_seconds=ms/1000 if ms is not None else None,average_watch_ms_raw=ms,
+                                       watch_scope='Instagram lifetime media insight at this observation time; not an exact first-24-hour result.',watch_updated_at=now)
+                    insights_ok = True
+                except Exception:
                     try:
-                        report=decoded(publisher.session.get(base+'/'+id+'/insights',params={'metric':','.join(names)},headers=headers,timeout=(10,25)),'Instagram Insights')
+                        report=decoded(publisher.session.get(base+'/'+id+'/insights',params={'metric':'views'},headers=headers,timeout=(10,20)),'Instagram Insights')
                         values={r['name']:(r.get('values') or [{}])[0].get('value') for r in report.get('data',[])}
                         values.update({r['name']:r['total_value']['value'] for r in report.get('data',[]) if isinstance(r.get('total_value'),dict) and 'value' in r['total_value']})
-                        metrics[id].update({k:count(values.get(k)) for k in ('views','reach','saved','shares')})
-                        ms=number(values.get('ig_reels_avg_watch_time'))
-                        metrics[id].update(average_watch_seconds=ms/1000 if ms is not None else None,average_watch_ms_raw=ms,
-                                           watch_scope='Instagram lifetime media insight at this observation time; not an exact first-24-hour result.',watch_updated_at=now)
-                    except Exception:notes.append('Some Instagram Insights are unavailable. Check granted permissions and metric eligibility; previous values are retained.')
-            if 'instagram_manage_insights' not in p.get('scopes',[]):notes.append('Authorize Instagram Insights to collect views, reach and watch time. Basic likes/comments can still update.')
+                        if count(values.get('views')) is not None:
+                            metrics[id]['views'] = count(values.get('views'))
+                            insights_ok = True
+                    except Exception:
+                        pass
+            if not insights_ok and 'instagram_manage_insights' not in p.get('scopes',[]):
+                notes.append('Authorize Instagram Insights to collect views, reach and watch time. Basic likes/comments can still update.')
         for id in observed_ids:db.save_video(c['key'],videos[id],metrics.get(id,{}),now)
         try:
             app.config['POST_LAB'].sync(c,db.videos(c['key']))
@@ -401,6 +412,10 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                     account={'id':ig['id'],'username':ig.get('username'),'name':ig.get('username') or page['name']}
                     c=db.register(platform,account,True);vault.set('auto:'+c['key'],dict(account,access_token=page['access_token'],scopes=scopes,config={'version':config.get('version',META_VERSION)}));added+=1
                 if not added:raise ProviderError('No authorized professional Instagram accounts were returned.')
+            ds = app.config.get('DRIVE_SYNC')
+            if ds:
+                ds.mark_state_dirty()
+            enqueue()
         except (ProviderError,KeyError):
             return 'Analytics authorization could not finish. Check the required permissions and developer-app callback configuration, then return to Automatic Analytics. Publishing connections are unchanged.',400
         if item.get('mobile'):
