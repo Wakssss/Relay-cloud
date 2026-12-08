@@ -2555,12 +2555,43 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if clip["state"] == "scheduled" and clip.get("scheduled_at", "") <= now:
                 process(clip["id"], scheduled=True)
 
-        # Hands-free Deliver Queue Instagram auto-posting (max 1 due Reel per scheduler tick)
-        from publisher import list_platform_accounts
+        # Hands-free Deliver Queue Instagram auto-posting (max 1 due Reel per scheduler tick, min 3h gap per IG account)
+        from publisher import list_platform_accounts, get_platform_account
         if not list_platform_accounts(vault, "instagram"):
             return
+        default_ig_id = str((get_platform_account(vault, "instagram") or {}).get("id") or "")
+        all_clips = store.clips()
+        last_ig_post_by_acct = {}
+        for clip in all_clips:
+            ig_res = (clip.get("results") or {}).get("instagram") or {}
+            ig_del = (clip.get("delivery") or {}).get("instagram") or {}
+            if ig_res.get("state") in ("published", "complete", "submitting", "processing") or ig_del.get("status") in ("posted", "queued"):
+                raw_ts = (
+                    ig_del.get("posted_at")
+                    or (clip.get("delivery") or {}).get("auto_ig_fired_at")
+                    or ig_del.get("queued_at")
+                    or ""
+                )
+                if not raw_ts:
+                    continue
+                try:
+                    ts_dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                    if ts_dt.tzinfo is None:
+                        ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+                    else:
+                        ts_dt = ts_dt.astimezone(timezone.utc)
+                except Exception:
+                    continue
+                aid = str(
+                    ig_res.get("account_id")
+                    or (clip.get("delivery") or {}).get("ig_account_id")
+                    or default_ig_id
+                )
+                if aid and (aid not in last_ig_post_by_acct or ts_dt > last_ig_post_by_acct[aid]):
+                    last_ig_post_by_acct[aid] = ts_dt
+
         due_candidates = []
-        for clip in store.clips():
+        for clip in all_clips:
             delivery = clip.get("delivery") or {}
             if not delivery.get("auto_ig") or delivery.get("auto_ig_fired_at"):
                 continue
@@ -2576,6 +2607,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             except Exception:
                 continue
             if slot_dt <= now_dt:
+                target_aid = str(delivery.get("ig_account_id") or default_ig_id)
+                last_dt = last_ig_post_by_acct.get(target_aid)
+                if last_dt and (now_dt - last_dt).total_seconds() < 3 * 3600:
+                    continue
                 due_candidates.append((slot_dt, clip["id"]))
 
         due_candidates.sort(key=lambda pair: pair[0])

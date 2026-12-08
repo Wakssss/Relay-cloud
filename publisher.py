@@ -542,7 +542,7 @@ class DirectPublisher:
         params = {"audio_type": audio_type, "user_id": account["id"]}
         q = str(query or "").strip()
         if q:
-            params["q"] = q[:100]
+            params["search_query"] = q[:100]
         data = decoded(
             self.session.get(base + "/ig_audio", params=params, headers=headers, timeout=(10, 30)),
             "Instagram trending audio",
@@ -587,13 +587,43 @@ class DirectPublisher:
             "video_volume": video_vol,
         }
         if not audio_id and ig_audio.get("mode") == "auto_trending":
+            audio_type = ig_audio.get("audio_type", "music")
+            blob = " ".join([
+                str((clip.get("metadata") or {}).get("youtube_title", "")),
+                str((clip.get("metadata") or {}).get("instagram_title", "")),
+                str((plan or {}).get("title", "")),
+                str(clip.get("filename", "")),
+            ]).lower()
+            theme_query = ""
+            if any(w in blob for w in ("christmas", "holiday", "santa", "xmas", "gift", "walmart", "target")):
+                theme_query = "christmas"
+            pool = []
+            seen_ids = set()
+            if theme_query:
+                try:
+                    for tr in self.instagram_trending_audio(audio_type=audio_type, query=theme_query, account_id=account_id)[:12]:
+                        dur = tr.get("duration_in_ms")
+                        if dur is not None and dur < 15000:
+                            continue
+                        if tr["audio_id"] not in seen_ids:
+                            seen_ids.add(tr["audio_id"])
+                            pool.append(tr)
+                except Exception:
+                    pass
             tracks = self.instagram_trending_audio(
-                audio_type=ig_audio.get("audio_type", "music"),
+                audio_type=audio_type,
                 account_id=account_id,
             )
-            if not tracks:
+            for tr in tracks[:15]:
+                dur = tr.get("duration_in_ms")
+                if dur is not None and dur < 15000:
+                    continue
+                if tr["audio_id"] not in seen_ids:
+                    seen_ids.add(tr["audio_id"])
+                    pool.append(tr)
+            if not pool:
                 return None, "no_trending_audio_returned"
-            pool = tracks[:15]
+            pool = pool[:16]
             # Combine vault history + recent published clip receipts so consecutive Reels rotate cleanly
             vault_recent = [str(x) for x in (self.vault.get("instagram_recent_audio_ids") or []) if x]
             clip_recent = [str(x) for x in (getattr(self, "recent_instagram_audio_ids", None) or []) if x]
@@ -609,12 +639,7 @@ class DirectPublisher:
                 last_used = recent[-1] if recent else ""
                 candidates = [tr for tr in pool if tr["audio_id"] != last_used] or pool
             # Prefer a fresh trending sound matching clip keywords; otherwise take highest-ranked fresh track
-            blob = " ".join([
-                str((clip.get("metadata") or {}).get("youtube_title", "")),
-                str((plan or {}).get("title", "")),
-                str(clip.get("filename", "")),
-            ]).lower()
-            keywords = [w for w in re.findall(r"[a-z0-9]{3,}", blob) if w not in ("the", "and", "for", "with", "this", "that", "from", "clip", "video", "short", "shorts")]
+            keywords = [w for w in re.findall(r"[a-z0-9]{3,}", blob) if w not in ("the", "and", "for", "with", "this", "that", "from", "clip", "video", "short", "shorts", "grab", "yours", "now")]
             best = candidates[0]
             best_hits = 0
             for tr in candidates:
