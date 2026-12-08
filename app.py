@@ -442,6 +442,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             persist(clip)
             publisher = provider_factory(vault)
             publisher.permit = lambda: bool(store.settings().get("armed"))
+            recent_ig_rows = []
+            for existing_clip in store.clips():
+                ig_rec = (existing_clip.get("results") or {}).get("instagram") or {}
+                aid = str((ig_rec.get("instagram_audio") or {}).get("audio_id") or "").strip()
+                if aid and ig_rec.get("state") in ("published", "complete"):
+                    ts = str(
+                        ((existing_clip.get("delivery") or {}).get("instagram") or {}).get("posted_at")
+                        or existing_clip.get("submitted_at")
+                        or ""
+                    )
+                    recent_ig_rows.append((ts, aid))
+            recent_ig_rows.sort(key=lambda pair: pair[0])
+            publisher.recent_instagram_audio_ids = [aid for _, aid in recent_ig_rows[-15:]]
             def campaign_permit(platform,active_clip):
                 from campaign_preflight import require as require_campaign
                 try:require_campaign(store,app.config['CAMPAIGNS'],active_clip,platform)

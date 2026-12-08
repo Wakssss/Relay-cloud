@@ -563,7 +563,7 @@ class DirectPublisher:
             })
         return tracks
 
-    def _resolve_instagram_audio_config(self, clip):
+    def _resolve_instagram_audio_config(self, clip, account_id=None):
         """Return Meta audio_configuration dict (video_volume=100, audio_volume=20) unless overruled by campaign rules."""
         ig_audio = clip.get("instagram_audio")
         if not isinstance(ig_audio, dict) or not ig_audio.get("enabled"):
@@ -587,19 +587,37 @@ class DirectPublisher:
             "video_volume": video_vol,
         }
         if not audio_id and ig_audio.get("mode") == "auto_trending":
-            tracks = self.instagram_trending_audio(audio_type=ig_audio.get("audio_type", "music"))
+            tracks = self.instagram_trending_audio(
+                audio_type=ig_audio.get("audio_type", "music"),
+                account_id=account_id,
+            )
             if not tracks:
                 return None, "no_trending_audio_returned"
-            # Prefer a trending sound matching clip keywords (e.g. GTA / game name), otherwise take #1 trending.
+            pool = tracks[:15]
+            # Combine vault history + recent published clip receipts so consecutive Reels rotate cleanly
+            vault_recent = [str(x) for x in (self.vault.get("instagram_recent_audio_ids") or []) if x]
+            clip_recent = [str(x) for x in (getattr(self, "recent_instagram_audio_ids", None) or []) if x]
+            recent = list(clip_recent)
+            for aid in vault_recent:
+                if aid in recent:
+                    recent.remove(aid)
+                recent.append(aid)
+            window = min(12, max(1, len(pool) - 1))
+            recent_set = set(recent[-window:]) if recent else set()
+            candidates = [tr for tr in pool if tr["audio_id"] not in recent_set]
+            if not candidates:
+                last_used = recent[-1] if recent else ""
+                candidates = [tr for tr in pool if tr["audio_id"] != last_used] or pool
+            # Prefer a fresh trending sound matching clip keywords; otherwise take highest-ranked fresh track
             blob = " ".join([
                 str((clip.get("metadata") or {}).get("youtube_title", "")),
                 str((plan or {}).get("title", "")),
                 str(clip.get("filename", "")),
             ]).lower()
             keywords = [w for w in re.findall(r"[a-z0-9]{3,}", blob) if w not in ("the", "and", "for", "with", "this", "that", "from", "clip", "video", "short", "shorts")]
-            best = tracks[0]
-            best_hits = -1
-            for tr in tracks[:20]:
+            best = candidates[0]
+            best_hits = 0
+            for tr in candidates:
                 t_blob = (tr["title"] + " " + tr["display_artist"]).lower()
                 hits = sum(1 for kw in keywords if kw in t_blob)
                 if hits > best_hits:
@@ -607,6 +625,8 @@ class DirectPublisher:
                     best = tr
             audio_id = best["audio_id"]
             chosen_meta.update(audio_id=audio_id, title=best["title"], display_artist=best["display_artist"])
+            next_recent = [x for x in recent if x != audio_id] + [audio_id]
+            self.vault.set("instagram_recent_audio_ids", next_recent[-20:])
         if not audio_id:
             return None, None
         return {"audio_id": audio_id, "audio_volume": audio_vol, "video_volume": video_vol}, chosen_meta
@@ -648,7 +668,7 @@ class DirectPublisher:
                 "is_paid_partnership": clip.get("paid_promotion", False),
             }
             try:
-                audio_cfg, audio_info = self._resolve_instagram_audio_config(clip)
+                audio_cfg, audio_info = self._resolve_instagram_audio_config(clip, account_id=account.get("id"))
                 if audio_cfg:
                     body["audio_configuration"] = audio_cfg
                     r["instagram_audio"] = audio_info
