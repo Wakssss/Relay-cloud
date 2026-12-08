@@ -230,6 +230,10 @@ def install_analytics(app,store,vault,provider_factory):
             account_out = {k: account.get(k, '') for k in ('id', 'name', 'username')}
             selected_account_id = str(account.get('id') or '')
 
+        if connected and items and not refreshing and all(not i.get('last_attempt') for i in items):
+            if trigger_refresh([platform]):
+                refreshing = True
+
         metrics={}
         for metric in ('views','likes','comments'):
             available=[i.get('metrics',{}).get(metric) for i in items]
