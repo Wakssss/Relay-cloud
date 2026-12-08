@@ -785,7 +785,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src " + image_sources + "; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
-        if request.path.startswith("/api/"):
+        if request.path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -1546,12 +1546,43 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.get("/api/clips/<id>/cover")
     def cover(id):
         clip = require_clip(id)
-        if not Path(clip["cover"]).exists() and clip.get("drive_file_id"):
+        cover_path = Path(clip["cover"])
+        if not cover_path.exists() and clip.get("drive_file_id"):
             clip = drive_sync.ensure_cover_local(clip)
-        if not Path(clip["cover"]).exists():
+            cover_path = Path(clip["cover"])
+        if not cover_path.exists():
             abort(404)
-        resp = send_file(clip["cover"], mimetype="image/jpeg",as_attachment=request.args.get("download")=="1",download_name="cover-"+id[:8]+".jpg")
-        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        as_dl = request.args.get("download") == "1"
+        serve_path = cover_path
+        if request.args.get("thumb") == "1" and not as_dl:
+            thumb_path = cover_path.with_name(f"{cover_path.stem}.thumb.jpg")
+            try:
+                src_mtime = cover_path.stat().st_mtime
+                if not thumb_path.exists() or thumb_path.stat().st_mtime < src_mtime:
+                    from PIL import Image
+                    with Image.open(cover_path) as im:
+                        im = im.convert("RGB")
+                        im.thumbnail((240, 426), Image.Resampling.LANCZOS)
+                        tmp_thumb = thumb_path.with_name(f"{cover_path.stem}.thumb.tmp.jpg")
+                        im.save(tmp_thumb, format="JPEG", quality=72, optimize=True)
+                        tmp_thumb.replace(thumb_path)
+                if thumb_path.exists():
+                    serve_path = thumb_path
+            except Exception:
+                serve_path = cover_path
+        resp = send_file(
+            serve_path,
+            mimetype="image/jpeg",
+            as_attachment=as_dl,
+            download_name="cover-" + id[:8] + ".jpg",
+            conditional=True,
+        )
+        if as_dl:
+            resp.headers["Cache-Control"] = "no-store, max-age=0"
+        elif request.args.get("v"):
+            resp.headers["Cache-Control"] = "private, max-age=604800, immutable"
+        else:
+            resp.headers["Cache-Control"] = "private, max-age=3600"
         return resp
 
     @app.get("/api/clips/<id>/video")
@@ -1564,7 +1595,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         resp = send_file(
             clip["video"], mimetype="video/mp4", conditional=True
         )
-        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        resp.headers["Cache-Control"] = "private, max-age=86400"
         return resp
 
     @app.get("/api/music-library")
