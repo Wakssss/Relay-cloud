@@ -115,6 +115,7 @@ class DriveSync:
         self.last_error = ""
         self.restoring = False
         self._worker_started = False
+        self.campaign_alerts = None
 
     def _log(self, msg: str):
         if self.logger:
@@ -538,6 +539,11 @@ class DriveSync:
                 "deleted_drive_ids": deleted_ids,
                 "deleted_filenames": deleted_names,
             }
+            if self.campaign_alerts is not None:
+                try:
+                    snapshot["campaign_alerts"] = self.campaign_alerts.export_snapshot()
+                except Exception as exc:
+                    self._log(f"Campaign alerts snapshot skipped: {exc}")
             payload = json.dumps(snapshot, indent=2, ensure_ascii=False).encode("utf-8")
             self._upload_small(
                 STATE_FILENAME,
@@ -680,6 +686,11 @@ class DriveSync:
                             deleted_names_snapshot = set(self._deleted_filenames)
                         if not local_clips and isinstance(snap.get("settings"), dict):
                             self.store.save_settings(snap["settings"])
+                        if self.campaign_alerts is not None and isinstance(snap.get("campaign_alerts"), dict):
+                            try:
+                                self.campaign_alerts.import_snapshot(snap["campaign_alerts"], overwrite=False)
+                            except Exception as exc:
+                                self._log(f"Campaign alerts restore skipped: {exc}")
                         for clip in snap.get("clips") or []:
                             cid = clip.get("id")
                             if not cid or cid in local_by_id:

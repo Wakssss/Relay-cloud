@@ -2542,7 +2542,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     install_studio(app, store, data, import_studio_export, vault=vault)
     install_analytics(app, store, vault, provider_factory)
     install_automatic_analytics(app, store, vault, provider_factory)
-    install_campaigns(app, store)
+    install_campaigns(app, store, vault=vault, drive_sync=drive_sync)
+    drive_sync.campaign_alerts = app.config.get("CAMPAIGN_ALERTS")
     install_post_lab(app, post_lab)
     app.extensions["submit_clip"] = submit
     app.extensions["refresh_clip"] = refresh
@@ -2838,9 +2839,11 @@ if __name__ == "__main__":
     app = create_app(directory=args.data or os.environ.get("RELAY_DATA_DIR") or None)
     def scheduler_loop():
         while True:
-            for name in ("run_schedules", "refresh_processing", "run_analytics_schedule", "scan_inbox"):
+            for name in ("run_schedules", "refresh_processing", "run_analytics_schedule", "scan_inbox", "run_campaign_alerts"):
                 try:
-                    app.extensions[name]()
+                    fn = app.extensions.get(name)
+                    if fn:
+                        fn()
                 except Exception:
                     app.logger.exception("Background check %s failed", name)
             threading.Event().wait(15)

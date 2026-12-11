@@ -95,12 +95,13 @@ def parse_listing(html):
         c['listed_age']=next((s for s in before if re.fullmatch(r'\d+[a-z]+',s)),None)
         c['platforms']=list(dict.fromkeys(c['platforms']))
         raw=' '.join(after)
-        rate=re.search(r'\$[\d.,]+\s*(?:[–-]\s*\$?[\d.,]+\s*)?/\s*1[Kk]|\$[\d.,]+[KkMm]?\s+pool',raw)
+        raw_clean=re.sub(r'[\u2066-\u2069]','',raw)
+        rate=re.search(r'\$[\d.,]+\s*(?:[–-]\s*\$?[\d.,]+\s*)?/\s*1[Kk]|\$[\d.,]+[KkMm]?\s+pool',raw_clean)
         c['rate']=rate.group(0) if rate else None
-        budget=re.search(r'(\$[\d.,]+[KkMm]?)\s*/\s*(\$[\d.,]+[KkMm]?)',raw)
+        budget=re.search(r'(\$[\d.,]+[KkMm]?)\s*/\s*(\$[\d.,]+[KkMm]?)',raw_clean)
         c['budget_display']=' / '.join(budget.groups()) if budget else None
         # Keep source wording and unknowns; no inferred earnings or deadline.
-        c['listing_summary']=raw
+        c['listing_summary']=raw_clean
         c['source']='content_rewards'
         c['source_label']='Content Rewards'
         found[c['id']]=c
@@ -654,8 +655,12 @@ class CampaignDirectory:
         return body
 
 
-def install_campaigns(app,store):
+def install_campaigns(app,store,vault=None,drive_sync=None):
+    from campaign_alerts import CampaignAlertMonitor
     directory=CampaignDirectory(store);app.config['CAMPAIGNS']=directory
+    monitor=CampaignAlertMonitor(store,vault,directory,drive_sync=drive_sync,logger=app.logger)
+    app.config['CAMPAIGN_ALERTS']=monitor
+    app.extensions['run_campaign_alerts']=monitor.poll_if_due
 
     @app.get('/campaigns')
     def campaigns_page():return send_file(Path(__file__).parent/'static'/'campaigns.html')
@@ -686,7 +691,50 @@ def install_campaigns(app,store):
         if src not in ('all', 'content_rewards', 'vyro'):
             src = 'all'
         res = directory.listing(force=True, source=src)
+        if src == 'all' and not res.get('stale'):
+            try:
+                monitor.process_listing(res, send_alerts=True)
+            except Exception:
+                app.logger.exception('Campaign alert check on refresh failed')
         return jsonify(_enrich_listing(res))
+
+    @app.get('/api/campaigns/alerts')
+    def campaigns_alerts_get():
+        return jsonify(monitor.get_state())
+
+    @app.post('/api/campaigns/alerts')
+    def campaigns_alerts_save():
+        body = request.get_json(silent=True) or {}
+        return jsonify(ok=True, **monitor.save_config(body))
+
+    @app.post('/api/campaigns/alerts/register-push')
+    def campaigns_alerts_register_push():
+        body = request.get_json(silent=True) or {}
+        state = monitor.register_push_token(
+            token=body.get('token', ''),
+            platform=body.get('platform', 'ios'),
+            device_name=body.get('device_name', ''),
+        )
+        return jsonify(ok=True, **state)
+
+    @app.post('/api/campaigns/alerts/unregister-push')
+    def campaigns_alerts_unregister_push():
+        body = request.get_json(silent=True) or {}
+        state = monitor.unregister_push_token(token=body.get('token', ''))
+        return jsonify(ok=True, **state)
+
+    @app.post('/api/campaigns/alerts/check')
+    def campaigns_alerts_check():
+        result = monitor.check_now(force_refresh=True)
+        return jsonify(**result, state=monitor.get_state())
+
+    @app.post('/api/campaigns/alerts/test')
+    def campaigns_alerts_test():
+        return jsonify(monitor.send_test_alert())
+
+    @app.post('/api/campaigns/alerts/read')
+    def campaigns_alerts_read():
+        return jsonify(ok=True, **monitor.mark_read())
 
     @app.get('/api/campaigns/<id>')
     def campaigns_detail(id):return jsonify(directory.detail(id))
