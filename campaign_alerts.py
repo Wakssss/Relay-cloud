@@ -772,7 +772,7 @@ class CampaignAlertMonitor:
                 }
 
         # 2. Email (Resend HTTPS or SMTP)
-        if cfg.get("email_enabled") or (is_test and cfg.get("email_to")):
+        if cfg.get("email_enabled"):
             if cfg.get("email_to"):
                 results["email"] = self._send_email(items, cfg, sec, is_test=is_test)
             elif is_test:
@@ -783,7 +783,7 @@ class CampaignAlertMonitor:
                 }
 
         # 3. Optional Webhook (ntfy.sh / Discord / Custom)
-        if cfg.get("webhook_enabled") or (is_test and sec.get("webhook_url")):
+        if cfg.get("webhook_enabled"):
             if sec.get("webhook_url"):
                 results["webhook"] = self._send_webhook(items, sec["webhook_url"], is_test=is_test)
             elif is_test:
@@ -792,6 +792,13 @@ class CampaignAlertMonitor:
                     "skipped": True,
                     "detail": "No webhook URL configured.",
                 }
+
+        if is_test and not results:
+            results["alerts"] = {
+                "ok": False,
+                "skipped": True,
+                "detail": "Turn on Phone Push, Email Alerts, or Webhook above before sending a test ping.",
+            }
 
         return results
 
@@ -1071,11 +1078,17 @@ class CampaignAlertMonitor:
                 "provider": "smtp",
                 "detail": "SMTP login rejected. For Gmail, use a 16-char Google App Password (not your regular Gmail password).",
             }
+        except (OSError, TimeoutError) as exc:
+            return {
+                "ok": False,
+                "provider": "smtp",
+                "detail": f"Outbound SMTP port {smtp_port} is blocked on Render's free tier ({exc}). Switch Email Sender to Resend API (Free · HTTPS) — it works reliably on Relay Cloud.",
+            }
         except Exception as exc:
             return {
                 "ok": False,
                 "provider": "smtp",
-                "detail": f"SMTP failed ({exc}). Tip: Resend API works over HTTPS even if SMTP is blocked.",
+                "detail": f"SMTP failed ({exc}). Switch Email Sender to Resend API (Free · HTTPS) for Relay Cloud.",
             }
 
     def _send_webhook(self, items: list[dict], webhook_url: str, is_test: bool = False) -> dict:
