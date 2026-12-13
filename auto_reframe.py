@@ -1,12 +1,12 @@
-"""Lightweight local subject/speaker auto-reframe using FFmpeg + NumPy."""
+"""Lightweight local scene-cut-aware hybrid (tight 9:16 + wide-action punch-out) reframing using FFmpeg + NumPy."""
 
 import os
 import subprocess
 import numpy as np
 
 
-def _frame_subject_x(rgb, prev_gray=None):
-    """Estimate horizontal subject center (0..100%) using skin, edge, and motion cues."""
+def _frame_profile(rgb, prev_gray=None):
+    """Compute horizontal salience profile, subject center (0..100%), active spread (0..1), and gray frame."""
     h, w, _ = rgb.shape
     r = rgb[:, :, 0].astype(np.float32)
     g = rgb[:, :, 1].astype(np.float32)
@@ -18,11 +18,11 @@ def _frame_subject_x(rgb, prev_gray=None):
     gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
     edges = gx + gy
 
-    # 2. YCbCr skin-tone prior (weighted toward upper 75% where faces/speakers sit)
+    # 2. YCbCr skin-tone prior weighted toward upper 75% where faces/speakers sit
     cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
     cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
     skin = ((cb >= 77) & (cb <= 127) & (cr >= 133) & (cr <= 173)).astype(np.float32)
-    y_weight = np.linspace(1.3, 0.45, h, dtype=np.float32)[:, None]
+    y_weight = np.linspace(1.35, 0.40, h, dtype=np.float32)[:, None]
     skin_score = (skin * y_weight).mean(axis=0)
 
     # 3. Frame-to-frame motion energy
@@ -32,16 +32,24 @@ def _frame_subject_x(rgb, prev_gray=None):
         motion_score = np.zeros(w, dtype=np.float32)
 
     edge_score = edges.mean(axis=0) / 255.0
-
-    # Gentle center bias so flat/empty frames stay centered
     xs = np.linspace(0.0, 100.0, w, dtype=np.float32)
     center_bias = 0.05 * np.exp(-0.5 * ((xs - 50.0) / 28.0) ** 2)
 
-    profile = skin_score * 2.5 + motion_score * 2.0 + edge_score * 0.9 + center_bias
+    profile = skin_score * 2.6 + motion_score * 2.1 + edge_score * 0.85 + center_bias
+    active = skin_score * 2.6 + motion_score * 2.1
+
+    # Estimate horizontal spread of significant subject/action peaks (0..1 of frame width)
+    act_peak = float(active.max()) if active.size else 0.0
+    if act_peak > 0.04:
+        strong = np.where(active >= act_peak * 0.42)[0]
+        spread = float((strong[-1] - strong[0]) / max(1, w - 1)) if strong.size >= 2 else 0.0
+    else:
+        spread = 0.0
+
     total = float(profile.sum())
     if total <= 1e-6:
-        return 50.0, gray
-    # Focus around the peak region so two distant background objects don't pull to dead center
+        return 50.0, spread, gray, profile
+
     win = max(5, w // 5)
     kernel = np.ones(win, dtype=np.float32) / win
     smooth = np.convolve(profile, kernel, mode="same")
@@ -53,16 +61,33 @@ def _frame_subject_x(rgb, prev_gray=None):
         cx = float((xs[lo:hi] * profile[lo:hi]).sum() / local_sum)
     else:
         cx = float((xs * profile).sum() / total)
-    return max(5.0, min(95.0, cx)), gray
+    return max(8.0, min(92.0, cx)), spread, gray, profile
 
 
-def analyze_crop(video_path, start, end, sample_interval=1.0):
-    """Sample frames in [start, end] and return smoothed crop_x + keyframes."""
+def _frame_subject_x(rgb, prev_gray=None):
+    """Backwards-compatible helper returning (cx_percent, gray)."""
+    cx, _, gray, _ = _frame_profile(rgb, prev_gray)
+    return cx, gray
+
+
+def _color_hist(rgb):
+    """Lightweight 4x4x4 RGB histogram normalized to unit length for fast cut detection."""
+    q = (rgb >> 6).astype(np.int32)
+    bins = q[:, :, 0] * 16 + q[:, :, 1] * 4 + q[:, :, 2]
+    h = np.bincount(bins.ravel(), minlength=64).astype(np.float32)
+    norm = float(np.linalg.norm(h))
+    return h / norm if norm > 1e-6 else h
+
+
+def analyze_crop(video_path, start, end, sample_interval=0.25):
+    """Sample frames in [start, end], detect hard camera cuts, and return shot-snapped crop + wide-action tags."""
     duration = max(0.5, float(end) - float(start))
     w, h = 160, 90
-    fps = max(0.25, min(2.0, 1.0 / max(0.5, sample_interval)))
-    if duration > 45:
-        fps = min(fps, 0.5)
+    # Cap sample count <= 220 frames to keep Render 512MB RAM & CPU fast even on 60s clips
+    fps = max(1.0, min(4.0, 1.0 / max(0.25, float(sample_interval))))
+    if duration * fps > 220:
+        fps = max(1.0, 220.0 / duration)
+
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
         "-ss", f"{float(start):.3f}", "-i", str(video_path),
@@ -73,60 +98,183 @@ def analyze_crop(video_path, start, end, sample_interval=1.0):
     proc = subprocess.run(
         cmd,
         capture_output=True,
-        timeout=30,
+        timeout=35,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
     frame_bytes = w * h * 3
     raw = proc.stdout
     count = len(raw) // frame_bytes if proc.returncode == 0 else 0
     if count == 0:
-        return {"crop_x": 50.0, "keyframes": [{"t": 0.0, "x": 50.0}]}
+        default_shot = {"t0": 0.0, "t1": round(duration, 3), "x": 50.0, "mode": "tight"}
+        return {"crop_x": 50.0, "keyframes": [{"t": 0.0, "x": 50.0}], "shots": [default_shot]}
 
     samples = []
     prev_gray = None
+    prev_hist = None
     for i in range(count):
         buf = raw[i * frame_bytes : (i + 1) * frame_bytes]
         rgb = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3))
-        cx, prev_gray = _frame_subject_x(rgb, prev_gray)
+        hist = _color_hist(rgb)
+        cx, spread, gray, profile = _frame_profile(rgb, prev_gray)
+
+        is_cut = False
+        if prev_gray is not None and prev_hist is not None:
+            mad = float(np.abs(gray - prev_gray).mean())
+            sim = float(np.dot(hist, prev_hist))
+            if sim < 0.80 or (sim < 0.90 and mad > 28.0) or mad > 44.0:
+                is_cut = True
+
         t = min(duration, i / fps)
-        samples.append((t, cx))
+        samples.append({
+            "t": t,
+            "x": cx,
+            "spread": spread,
+            "profile": profile,
+            "is_cut": is_cut,
+        })
+        prev_gray = gray
+        prev_hist = hist
 
-    # Smooth with a 3-point moving average + pan-speed damping (max ~18% per second)
-    xs = [x for _, x in samples]
-    smoothed = []
-    for i, (t, _) in enumerate(samples):
-        lo = max(0, i - 1)
-        hi = min(len(xs), i + 2)
-        val = sum(xs[lo:hi]) / (hi - lo)
-        if smoothed:
-            dt = max(0.25, t - smoothed[-1][0])
-            max_step = 18.0 * dt
-            prev_x = smoothed[-1][1]
-            val = max(prev_x - max_step, min(prev_x + max_step, val))
-        smoothed.append((round(t, 2), round(val, 1)))
+    # Group samples into discrete continuous camera shots (avoid splitting micro-flashes < 0.4s)
+    groups = []
+    cur = [samples[0]]
+    for s in samples[1:]:
+        if s["is_cut"] and (s["t"] - cur[0]["t"]) >= 0.40:
+            groups.append(cur)
+            cur = [s]
+        else:
+            cur.append(s)
+    if cur:
+        groups.append(cur)
 
-    # Reduce to clean keyframes (keep start, end, and points moving >= 3%)
-    keyframes = [smoothed[0]]
-    for pt in smoothed[1:-1]:
-        if abs(pt[1] - keyframes[-1][1]) >= 3.0:
-            keyframes.append(pt)
-    if len(smoothed) > 1 and smoothed[-1][0] > keyframes[-1][0]:
-        keyframes.append(smoothed[-1])
-    if len(keyframes) > 20:
-        step = max(1, len(keyframes) // 20)
-        keyframes = keyframes[::step]
-        if keyframes[-1] != smoothed[-1]:
-            keyframes.append(smoothed[-1])
+    xs_grid = np.linspace(0.0, 100.0, w, dtype=np.float32)
+    shots = []
+    for idx, grp in enumerate(groups):
+        t0 = 0.0 if idx == 0 else round(grp[0]["t"], 3)
+        t1 = round(groups[idx + 1][0]["t"], 3) if idx + 1 < len(groups) else round(duration, 3)
 
-    median_x = round(float(np.median([x for _, x in smoothed])), 1)
+        # Average salience profile across the shot for rock-steady framing inside each continuous camera angle
+        avg_prof = np.mean([s["profile"] for s in grp], axis=0)
+        win = max(5, w // 4)
+        smooth = np.convolve(avg_prof, np.ones(win, dtype=np.float32) / win, mode="same")
+        peak_idx = int(np.argmax(smooth))
+        lo, hi = max(0, peak_idx - win), min(w, peak_idx + win + 1)
+        local_sum = float(avg_prof[lo:hi].sum())
+        if local_sum > 1e-6:
+            shot_x = float((xs_grid[lo:hi] * avg_prof[lo:hi]).sum() / local_sum)
+        else:
+            shot_x = float(np.median([s["x"] for s in grp]))
+        shot_x = round(max(12.0, min(88.0, shot_x)), 1)
+
+        # Wide-action detection: when active subjects/motion span >= 54% of the 16:9 width across the shot,
+        # tag as wide-action punch-out so swings/2-sided reveals/group reactions are never cropped off while
+        # tight closeups stay full-bleed 9:16.
+        med_spread = float(np.median([s["spread"] for s in grp]))
+        p75_spread = float(np.percentile([s["spread"] for s in grp], 75))
+        is_wide = (t1 - t0) >= 0.75 and (med_spread >= 0.54 or p75_spread >= 0.62)
+        if is_wide:
+            # Center wide window between leftmost & rightmost strong activity
+            strong = np.where(avg_prof >= float(avg_prof.max()) * 0.45)[0]
+            if strong.size >= 2:
+                mid = float((xs_grid[strong[0]] + xs_grid[strong[-1]]) * 0.5)
+                shot_x = round(max(25.0, min(75.0, mid)), 1)
+
+        shots.append({
+            "t0": t0,
+            "t1": t1,
+            "x": shot_x,
+            "mode": "wide" if is_wide else "tight",
+        })
+
+    # Merge adjacent shots with the same mode and nearly identical X (< 4%)
+    merged = [shots[0]]
+    for sh in shots[1:]:
+        if sh["mode"] == merged[-1]["mode"] and abs(sh["x"] - merged[-1]["x"]) < 4.0:
+            merged[-1]["t1"] = sh["t1"]
+        else:
+            merged.append(sh)
+
+    # Cap total shot expressions cleanly (<= 24) to keep FFmpeg filter expressions compact
+    while len(merged) > 24:
+        # Merge shortest adjacent pair
+        best_i = min(range(len(merged) - 1), key=lambda k: (merged[k]["t1"] - merged[k]["t0"]) + (merged[k + 1]["t1"] - merged[k + 1]["t0"]))
+        merged[best_i]["t1"] = merged[best_i + 1]["t1"]
+        merged.pop(best_i + 1)
+
+    keyframes = [{"t": sh["t0"], "x": sh["x"]} for sh in merged]
+    median_x = round(float(np.median([sh["x"] for sh in merged])), 1)
     return {
         "crop_x": median_x,
-        "keyframes": [{"t": t, "x": x} for t, x in keyframes],
+        "keyframes": keyframes,
+        "shots": merged,
     }
 
 
-def dynamic_crop_filter(width, height, keyframes, default_crop_x=50):
-    """Build an FFmpeg scale+crop filter that smoothly pans along keyframes."""
+def _x_pct_to_frac(x_pct, window_ratio):
+    """Map desired frame center X (0..100%) into FFmpeg (iw-ow)*frac in [0, 1]."""
+    half = window_ratio * 50.0
+    clamped = max(half, min(100.0 - half, float(x_pct)))
+    denom = max(1e-6, 100.0 - 2.0 * half)
+    return max(0.0, min(1.0, (clamped - half) / denom))
+
+
+def _shot_step_expr(shots, window_ratio):
+    """Frame-accurate cut-snapping piecewise step expression (zero slow pan lag across hard cuts)."""
+    if len(shots) <= 1:
+        x_val = shots[0]["x"] if shots else 50.0
+        return f"{_x_pct_to_frac(x_val, window_ratio):.4f}"
+    expr = f"{_x_pct_to_frac(shots[-1]['x'], window_ratio):.4f}"
+    for sh in reversed(shots[:-1]):
+        frac = _x_pct_to_frac(sh["x"], window_ratio)
+        expr = f"if(lt(t,{float(sh['t1']):.3f}),{frac:.4f},{expr})"
+    return expr
+
+
+def dynamic_crop_filter(width, height, keyframes, default_crop_x=50, shots=None):
+    """
+    Build an FFmpeg scale+crop filtergraph.
+    - When shot-cut metadata (`shots`) is supplied: snaps cleanly on camera cuts, and uses a sleek
+      hybrid wide-action punch-out (74% width crisp window over fast dark-blurred bokeh fill) on
+      wide multi-subject action shots so nothing important is ever cropped out.
+    - Falls back cleanly to legacy keyframe panning when called without `shots`.
+    """
+    shot_list = [
+        sh for sh in (shots or [])
+        if isinstance(sh, dict) and "t0" in sh and "t1" in sh and "x" in sh
+    ]
+    if shot_list:
+        tight_ratio = (width / float(max(1, height))) / (16.0 / 9.0)
+        tight_expr = _shot_step_expr(shot_list, tight_ratio)
+        wide_shots = [sh for sh in shot_list if sh.get("mode") == "wide"]
+
+        if not wide_shots:
+            if len(shot_list) <= 1:
+                return f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{tight_expr}:(ih-oh)/2,setsar=1"
+            return f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:'(iw-ow)*({tight_expr})':(ih-oh)/2,setsar=1"
+
+        # Hybrid tight 9:16 + cinematic wide-action punch-out (74% of 16:9 width -> crisp window at y=22.9%)
+        wide_ratio = 0.74
+        wide_expr = _shot_step_expr(shot_list, wide_ratio)
+        wide_h = max(2, int(round((width * (9.0 / 16.0) / wide_ratio) / 2.0)) * 2)  # ~822px on 1080w
+        wide_y = round(height * 0.229)  # ~440px on 1920h: cleanly below y=280 banner & above y=1305 captions
+        blur_w = max(90, round(width / 6) * 2 // 2)
+        blur_h = max(160, round(height / 6) * 2 // 2)
+        wide_enable = "+".join(f"between(t,{float(sh['t0']):.3f},{float(sh['t1']):.3f})" for sh in wide_shots)
+
+        return (
+            f"[0:v]split=3[ar_t][ar_wb][ar_wf];"
+            f"[ar_t]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height}:'(iw-ow)*({tight_expr})':(ih-oh)/2,setsar=1[ar_tight];"
+            f"[ar_wb]scale={blur_w}:{blur_h}:force_original_aspect_ratio=increase:flags=bilinear,"
+            f"crop={blur_w}:{blur_h}:(iw-ow)/2:(ih-oh)/2,gblur=sigma=8,"
+            f"eq=brightness=-0.14:saturation=0.95,scale={width}:{height}:flags=bilinear,setsar=1[ar_bg];"
+            f"[ar_wf]crop=trunc(iw*{wide_ratio}/2)*2:ih:'(iw-ow)*({wide_expr})':0,"
+            f"scale={width}:{wide_h}:flags=lanczos,setsar=1[ar_fg];"
+            f"[ar_bg][ar_fg]overlay=0:{wide_y}[ar_wide];"
+            f"[ar_tight][ar_wide]overlay=0:0:enable='{wide_enable}',setsar=1"
+        )
+
+    # Legacy keyframe-only fallback
     pts = [
         (float(k["t"]), max(0.0, min(100.0, float(k["x"]))))
         for k in (keyframes or [])
@@ -137,7 +285,6 @@ def dynamic_crop_filter(width, height, keyframes, default_crop_x=50):
         x_val = pts[0][1] if pts else float(default_crop_x)
         return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}:(iw-ow)*{x_val/100:.4f}:(ih-oh)/2,setsar=1"
 
-    # Nested piecewise-linear interpolation expression over t (in seconds)
     expr = f"{pts[-1][1]/100:.4f}"
     for (t0, x0), (t1, x1) in reversed(list(zip(pts, pts[1:]))):
         dt = max(0.05, t1 - t0)

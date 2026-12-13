@@ -124,15 +124,16 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, file
     prompt = (
         "You are an expert short-form video editor (YouTube Shorts, Instagram Reels, TikTok).\n"
         f"Analyze the timestamped transcript below (total duration {duration:.1f}s) and pick up to 5 distinct, "
-        f"self-contained moments between {minimum:.0f}s and {maximum:.0f}s long.\n"
-        "Prioritize: strong opening hook in the first 1.5 seconds, zero filler intros, emotional/funny/surprising payoff, clean sentence boundaries.\n"
-        "HOOK REQUIREMENT: Each hook is burned onto the video seam banner (3-7 words, ALL CAPS). Write it like a top viral Shorts/TikTok clipper talking naturally in 3rd-person (HE / BRO / creator name — NEVER 'WE' / 'OUR' / 'I') "
-        "(e.g. 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'TRAPPED IN A STOLEN FERRARI', 'BRO RAN OUT OF GAS MID CHASE', 'IS THIS ACTUALLY A SUPERCAR?!'). "
-        "NEVER write 1st-person ('WE SPOTTED...'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), colons, broken grammar, or generic filler ('INSANE MOMENT').\n"
+        f"self-contained moments between {minimum:.0f}s and {maximum:.0f}s long (strongly prefer the punchy 12–24s sweet spot).\n"
+        "Prioritize: instant opening hook in the first 1.0 second (cut out slow narrator lead-ins like 'now that we...', 'first we need to...'), emotional/funny/surprising payoff, clean sentence boundaries.\n"
+        "ENDING RULE (STRICT): NEVER cut a clip on an unfinished cliffhanger or right before a reaction/taste-test/rating/verdict (e.g. never stop on 'Now onto the next dish' or 'Thumbs up or thumbs down?'). Always land on a real reaction, verdict, or punchline — or cut cleanly BEFORE the next setup begins.\n"
+        "HOOK REQUIREMENT: Each hook flashes once at the start on the top banner (3-7 words, ALL CAPS, pure ASCII text, zero emojis). Write it like a top viral Shorts/TikTok clipper talking naturally in 3rd-person (HE / BRO / creator name — NEVER 'WE' / 'OUR' / 'I') "
+        "(e.g. 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'MRBEAST CUTS SALMON WITH A KATANA', 'MRBEAST RATES THE GIANT COOKIE', 'IS THIS ACTUALLY A SUPERCAR?!'). "
+        "NEVER write 1st-person ('WE SPOTTED...'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), colons, emojis, broken grammar, or generic filler ('INSANE MOMENT').\n"
         "Never invent timestamps outside the transcript. Do not overlap chosen moments.\n"
         f"{campaign_text}{scout_block}{excluded_text}\n"
         "Return strict JSON matching:\n"
-        '{"moments": [{"start": 12.4, "end": 41.8, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why this hook + payoff works (max 200 chars)"}]}\n\n'
+        '{"moments": [{"start": 12.4, "end": 28.8, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why this hook + complete payoff works (max 200 chars)"}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     data = _call_gemini(cfg["api_key"], cfg["model"], prompt, timeout=60)
@@ -140,16 +141,18 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, file
     if not isinstance(raw_moments, list) or not raw_moments:
         raise ValueError("Gemini did not return any moments. Try Relay's local suggestions.")
 
+    from studio import trim_cliffhanger_tail
     scout_count = len((scout_refs or {}).get("items") or [])
     chosen = []
     for item in raw_moments:
         if not isinstance(item, dict):
             continue
         try:
-            start = max(0.0, min(duration, float(item["start"])))
-            end = max(0.0, min(duration, float(item["end"])))
+            start = max(0.0, min(float(duration), float(item["start"])))
+            end = max(0.0, min(float(duration), float(item["end"])))
         except (KeyError, TypeError, ValueError):
             continue
+        start, end = trim_cliffhanger_tail(cues, start, end, duration, minimum=minimum, maximum=min(maximum + 2.0, 180.0))
         if end - start < max(3.0, minimum - 2.0) or end - start > min(maximum + 2.0, 180.0):
             continue
         # Avoid overlapping already-excluded or already-picked moments

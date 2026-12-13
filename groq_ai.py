@@ -23,12 +23,12 @@ GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
 VIRAL_BASELINE_PROMPT = (
     "VIRAL SHORTS STYLE BASELINE:\n"
-    "- Hook in the first 1.5 seconds: immediate tension, surprise, bold claim, or visual action.\n"
-    "- Zero filler intros ('hey guys', 'so basically', 'welcome back').\n"
-    "- Crisp spoken rhythm, escalating curiosity, clean punchy ending/loop.\n"
-    "- On-video seam hooks (3-7 words, ALL CAPS) MUST read like a top viral Shorts/TikTok clipper talking naturally in 3rd-person (HE / BRO / creator name — NEVER 1st-person 'WE' / 'OUR' / 'I').\n"
-    "  GOOD hooks: 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'TRAPPED IN A STOLEN FERRARI', 'HE STOLE THE WRONG STASH BAG', 'BRO RAN OUT OF GAS MID CHASE', 'IS THIS ACTUALLY A SUPERCAR?!'.\n"
-    "  BAD hooks (FORBIDDEN): 1st-person ('WE SPOTTED...', 'ON OUR TAIL'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), broken grammar, colons, or generic filler ('INSANE MOMENT').\n"
+    "- Hook in the first 1.0 second: cut straight into action, tension, surprise, or a bold claim — NEVER start on slow narrator setup ('now that we...', 'first we need to...', 'hey guys', 'so basically', 'welcome back').\n"
+    "- Sweet spot length: 12–24 seconds for maximum full-watch completion rate (only go longer if the payoff genuinely requires it).\n"
+    "- PROPER COMPLETE ENDINGS (MANDATORY): NEVER cut off a clip on an unfinished cliffhanger, tease, or right before a reaction/taste-test/rating/verdict (e.g. NEVER end on 'Now onto the next dish', 'Thumbs up or thumbs down?', 'Let's try it', or a hanging question whose answer comes seconds later). Always either include the actual reaction/verdict/punchline OR end cleanly right BEFORE the next setup starts.\n"
+    "- On-video opening hook banners (3-7 words, ALL CAPS, pure ASCII text, zero emojis) flash once at the start and MUST read naturally in 3rd-person (HE / BRO / creator name — NEVER 1st-person 'WE' / 'OUR' / 'I').\n"
+    "  GOOD hooks: 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'MRBEAST CUTS SALMON WITH A KATANA', 'MRBEAST RATES THE GIANT COOKIE', 'IS THIS ACTUALLY A SUPERCAR?!'.\n"
+    "  BAD hooks (FORBIDDEN): 1st-person ('WE SPOTTED...', 'ON OUR TAIL'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), broken grammar, colons, emojis, or generic filler ('INSANE MOMENT').\n"
     "- Titles under 58 chars, punchy curiosity gap, natural conversational sentence case, zero cringe clickbait or all-caps spam.\n"
 )
 
@@ -323,14 +323,16 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
     prompt = (
         f"{baseline}"
         f"Analyze this timestamped transcript (total {duration:.1f}s) and choose up to 5 distinct high-retention Shorts moments "
-        f"({minimum:.0f}s to {maximum:.0f}s each).{camp}{scout_block}{excluded_text}\n"
-        "HOOK REQUIREMENT: Write each hook as a single natural conversational 3-7 word ALL CAPS reaction/curiosity line (no commas, no colons, clean English grammar, no generic words like 'INSANE CLIP').\n"
-        'Return JSON: {"moments": [{"start": 12.0, "end": 44.5, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why it hooks + differs from scouted clips in 1 sentence", "score": 92}]}\n\n'
+        f"({minimum:.0f}s to {maximum:.0f}s each, strongly preferring the punchy 12–24s sweet spot).{camp}{scout_block}{excluded_text}\n"
+        "HOOK REQUIREMENT: Write each hook as a single natural conversational 3-7 word ALL CAPS reaction/curiosity line (no commas, no colons, no emojis, clean English grammar, no generic words like 'INSANE CLIP').\n"
+        "ENDING REQUIREMENT: NEVER stop a clip right before a reaction, taste-test, rating, or verdict (no cliffhanger cut-offs like 'Now onto...' or 'Thumbs up or thumbs down?'). Always land on a real reaction/punchline or cut right before the next setup begins.\n"
+        'Return JSON: {"moments": [{"start": 12.0, "end": 28.5, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why it hooks + complete payoff + differs from scouted clips in 1 sentence", "score": 92}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     cfg = get_groq_config(vault)
     result = _call_groq_json(cfg["api_key"], cfg["model"], prompt, timeout=50)
     raw = result.get("moments") or []
+    from studio import trim_cliffhanger_tail
     scout_count = len((scout_refs or {}).get("items") or [])
     cleaned = []
     for m in raw:
@@ -339,6 +341,7 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
         try:
             s = max(0.0, min(float(duration), float(m["start"])))
             e = max(0.0, min(float(duration), float(m["end"])))
+            s, e = trim_cliffhanger_tail(cues, s, e, duration, minimum=minimum, maximum=min(maximum + 2.0, 180.0))
             if e - s < max(3.0, minimum - 2.0) or e - s > min(maximum + 2.0, 180.0):
                 continue
             if any(

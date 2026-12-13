@@ -230,16 +230,77 @@ def normalized_cues(data, duration, keep_word_times=False):
     return cues
 
 
+_SLOW_OPENING_RE = re.compile(
+    r"^(?:now that we|first[,]? we need|next[,]? we need|now onto|moving onto|up until now|so basically|alright guys|today we(?:'re| are) going to)\b",
+    re.I,
+)
+
+_CLIFFHANGER_END_RE = re.compile(
+    r"\b(?:now onto|onto the|let'?s try|let'?s test|let'?s see|about to (?:try|taste|rate|eat|cut|open|reveal)|"
+    r"thumbs up[,]? thumbs down|would you have|what do you think|here we go|watch this|watch what happens|"
+    r"ready to (?:try|taste|rate)|it all comes down to|time to (?:try|taste|rate|impress)|drumroll|moment of truth)\b",
+    re.I,
+)
+
+_PAYOFF_END_RE = re.compile(
+    r"\b(?:finally|turns out|that'?s why|never again|actually worked|won|lost|boom|crazy|insane|worth it|"
+    r"lesson|twist|thumbs up|really good|very good|let'?s go|hot take|just wrong|didn'?t work|he likes it|"
+    r"she likes it|now we'?re talking|that'?s sick|incredible|start eating|go to waste|take notes|10 out of 10)\b",
+    re.I,
+)
+
+
+def trim_cliffhanger_tail(cues, start, end, duration, minimum=10.0, maximum=58.0):
+    """Ensure a selected clip never stops on an unfinished setup/rating tease (extend to reaction or trim prior cue)."""
+    if not cues:
+        return round(start, 3), round(end, 3)
+    ordered = sorted(cues, key=lambda c: float(c.get("start", 0.0)))
+    inside = [idx for idx, c in enumerate(ordered) if float(c.get("end", 0.0)) > start + 0.15 and float(c.get("start", 0.0)) < end - 0.15]
+    if not inside:
+        return round(start, 3), round(end, 3)
+    first_i, last_i = inside[0], inside[-1]
+
+    def _is_cliff(idx):
+        txt = str(ordered[idx].get("text") or "").strip()
+        if _CLIFFHANGER_END_RE.search(txt):
+            return True
+        if txt.endswith("?") and idx + 1 < len(ordered) and float(ordered[idx + 1].get("start", 0.0)) - float(ordered[idx].get("end", 0.0)) <= 6.0:
+            return True
+        return False
+
+    if not _is_cliff(last_i):
+        return round(start, 3), round(end, 3)
+
+    # First check if a crisp reaction/verdict lands within 8 seconds after last_i (and stays inside maximum)
+    for k in range(last_i + 1, min(len(ordered), last_i + 5)):
+        cand_end = min(float(duration), float(ordered[k].get("end", end)) + 0.25)
+        if cand_end - start > maximum or cand_end - end > 8.5:
+            break
+        txt_k = str(ordered[k].get("text") or "").strip()
+        if not _is_cliff(k) and (_PAYOFF_END_RE.search(txt_k) or re.search(r"[.!][\"'\u201d\u2019)]*$", txt_k)):
+            return round(start, 3), round(cand_end, 3)
+
+    # Otherwise trim back off the trailing cliffhanger setup onto the prior completed beat
+    for k in range(last_i - 1, first_i - 1, -1):
+        cand_end = min(float(duration), float(ordered[k].get("end", end)) + 0.22)
+        if cand_end - start < max(6.0, minimum - 2.0):
+            break
+        if not _is_cliff(k):
+            return round(start, 3), round(cand_end, 3)
+
+    return round(start, 3), round(end, 3)
+
+
 def suggest(cues, duration, campaign=None, approach='tight', excluded=None, source_context='', audio_energy=None):
-    """Hook-first lexical + audio-energy suggestions with whole-cue, sentence/pause boundaries."""
+    """Hook-first lexical + audio-energy suggestions with whole-cue, sentence/pause boundaries and anti-cliffhanger endings."""
     candidates=[]
     minimum=max(min(12,duration),(campaign or {}).get('min_seconds',3))
     maximum=(campaign or {}).get('max_seconds',60)
     if approach=='tight' and not campaign:
-        maximum=min(maximum,28)
+        maximum=min(maximum,26)
     if approach not in ('tight','balanced','loop','campaign'):raise ValueError('Choose a valid clipping approach.')
     if approach=='campaign' and (not campaign or not campaign.get('rules_complete')):raise ValueError('Campaign-guided clipping needs an attached campaign with its complete rules saved in Campaigns.')
-    target=max(minimum,min(maximum,18 if approach in ('tight','campaign') else 36 if approach=='balanced' else 14))
+    target=max(minimum,min(maximum,16 if approach in ('tight','campaign') else 32 if approach=='balanced' else 13))
     punctuation=lambda text:bool(re.search(r'[.!?][\\"\'”’)]*$',text.strip())) and not text.rstrip().endswith(('...','…'))
     for i,cue in enumerate(cues):
         previous=cues[i-1] if i else None
@@ -268,10 +329,14 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
             speech_end=last_word.get('end',last['end'])
             end=min(limit,speech_end+(.04 if approach=='loop' else .22),following['start'] if following else duration)
             if not minimum<=end-start<=maximum:continue
+            last_txt=last['text'].strip()
+            cliff_end=bool(_CLIFFHANGER_END_RE.search(last_txt)) or (last_txt.endswith('?') and bool(following) and (following['start']-last['end'])<=6.0)
+            payoff_end=bool(_PAYOFF_END_RE.search(last_txt))
             confidence=2*int(sentence)+int(pause)
-            endings.append((confidence*8-abs((end-start)-target)*.65,j,end,sentence,pause))
+            end_score=confidence*8 - abs((end-start)-target)*0.65 - (24.0 if cliff_end else 0.0) + (8.0 if payoff_end and not cliff_end else 0.0)
+            endings.append((end_score,j,end,sentence,pause,cliff_end))
         if not endings:continue
-        _,j,end,sentence,pause=max(endings,key=lambda x:x[0])
+        _,j,end,sentence,pause,cliff_end=max(endings,key=lambda x:x[0])
         text=' '.join(c['text'] for c in cues[i:j+1])
         opening=cue['text'].strip();reasons=[];hook=0
         if cue.get('words'):
@@ -291,7 +356,9 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         if re.search(r'\d|\b(percent|million|billion)\b',hook_text,re.I):
             hook+=1;reasons.append('Specific figure in opening; check context')
         intro=bool(re.match(r'^(?:hello|hi everyone|hey guys|welcome|my name is|thanks for watching)\b',opening,re.I))
+        slow_setup=bool(_SLOW_OPENING_RE.search(opening))
         if intro:hook=max(0,hook-5);reasons.append('Greeting or introduction; weaker feed opening')
+        if slow_setup:hook=max(0,hook-3);reasons.append('Slow narrator setup opening; trim closer to action')
         if len(opening.split())<3 or re.match(r'^(?:um|uh|huh|yeah|okay|ok|well)\b',opening,re.I):
             hook=max(0,hook-3);reasons.append('Weak or context-dependent opening; review hook')
         if hook==0:reasons.append('No strong opening signal; review hook')
@@ -299,6 +366,7 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         if campaign:reasons.append('Campaign topic words: '+', '.join(matches) if matches else 'No campaign topic words found; check relevance')
         if sentence:reasons.append('Sentence-ending cut')
         if pause:reasons.append('Speech pause after ending')
+        if cliff_end:reasons.append('Possible unfinished cliffhanger ending; review payoff')
         reasons.append('Whole speech cues preserved; word-timed boundaries used where available. Review the final thought and visual action')
         if approach=='loop':reasons.append('Loop-friendly tail: short hold after complete speech; check the replay transition')
         gaps=[{'start':a['end'],'end':b['start']} for a,b in zip(cues[i:j+1],cues[i+1:j+1]) if b['start']-a['end']>=.45]
@@ -313,8 +381,9 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         pacing_bonus=2 if 2.0<=wps<=4.5 else 0
         tail_cues=cues[max(i,j-max(0,(j-i)//4)):j+1]
         tail_text=' '.join(c['text'] for c in tail_cues)
-        payoff_score=min(4,int('!' in tail_text)*2+int('?' in tail_text)+int(bool(re.search(r'\b(finally|turns out|that.s why|never again|actually worked|won|lost|boom|bro|crazy|insane|worth it|lesson|twist)\b',tail_text,re.I)))*2)
+        payoff_score=min(4,int('!' in tail_text)*2+int('?' in tail_text)+int(bool(_PAYOFF_END_RE.search(tail_text)))*2)
         outro_penalty=6 if re.search(r'\b(like and subscribe|link in bio|moving on|anyway|so yeah|thanks for watching)\b',tail_text,re.I) else 0
+        cliff_penalty=16 if cliff_end else 0
         if payoff_score>=2:reasons.append('Stronger closing payoff wording')
         if outro_penalty:reasons.append('Weak or outro-style ending; check where to trim')
         story_signals=sum(bool(re.search(p,text,re.I)) for p in (
@@ -324,8 +393,8 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         story_score=min(6,story_signals*2)
         interest_score=min(4,int(curiosity)*2+int('!' in text)+int('?' in text))
         repetition_penalty=round(max(0,.48-unique_ratio)*10)
-        duration_fit_penalty=abs(clip_len-target)*0.18+(max(0.0,clip_len-25.0)*0.35 if approach in ('tight','campaign') else 0.0)
-        sweet_spot_bonus=4.0 if (approach in ('tight','campaign') and 12.0<=clip_len<=25.0) else 0.0
+        duration_fit_penalty=abs(clip_len-target)*0.18+(max(0.0,clip_len-23.0)*0.40 if approach in ('tight','campaign') else 0.0)
+        sweet_spot_bonus=5.0 if (approach in ('tight','campaign') and 12.0<=clip_len<=22.0) else 0.0
         energy_bonus=0.0;energy_quiet=0.0;energy_info=None
         if audio_energy:
             from audio_energy import window_energy_score
@@ -334,7 +403,7 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
             energy_quiet=energy_info['quiet_penalty']
             if energy_info['spikes'] or energy_info['opening_hot']:
                 reasons.append(f"Audio energy: {energy_info['spikes']} reaction spike(s), +{energy_info['peak_above_db']:.1f} dB peak" + (', strong 1-2s opening' if energy_info['opening_hot'] else ''))
-        score=hook*9+min(4,len(matches))+story_score+interest_score+payoff_score*1.5+pacing_bonus+energy_bonus+sweet_spot_bonus+2*int(sentence)+int(pause)-min(6,gap_seconds/clip_len*20)-20*intro-repetition_penalty-outro_penalty-duration_fit_penalty-energy_quiet
+        score=hook*9+min(4,len(matches))+story_score+interest_score+payoff_score*1.5+pacing_bonus+energy_bonus+sweet_spot_bonus+2*int(sentence)+int(pause)-min(6,gap_seconds/clip_len*20)-20*intro-6*slow_setup-repetition_penalty-outro_penalty-cliff_penalty-duration_fit_penalty-energy_quiet
         reasons.append(f'Transcript signals: story {story_score}/6, interest {interest_score}/4, payoff {payoff_score}/4, pace {wps:.1f} w/s, repetition penalty {repetition_penalty}; visual/audio quality still needs review')
         creative_format=None
         if approach=='campaign':
@@ -515,7 +584,7 @@ def render_pair(source, moment, folder, with_captions=True):
                 (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
                 size=moment.get('caption_size',48)*canvas_scale;color=moment.get('caption_color','white');y=height*moment.get('caption_y',72 if use_split_screen else 58.33)/100
                 appearance=f'fontsize={size}:fontcolor={color}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}'
-                dyn_y=f'{height*(0.72 if use_split_screen else 0.60)}-(text_h/2)'
+                dyn_y=f'{height*(0.72 if use_split_screen else 0.68)}-(text_h/2)'
                 if style in DYNAMIC_STYLES:
                     size=min(62,900/max(1,len(cue['text']))/0.64)*canvas_scale
                     border_w=max(2,round(5*canvas_scale))
@@ -553,13 +622,22 @@ def render_pair(source, moment, folder, with_captions=True):
             warnings.append(silence_note)
         crop_x = float(moment.get('crop_x', 50))
         crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
-        if moment.get('auto_reframe') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+        has_wide_shots = False
+        auto_reframe_on = moment.get('auto_reframe') is True or (
+            moment.get('auto_reframe') is not False and src_w > src_h and src_w >= 640 and not use_split_screen
+        )
+        if auto_reframe_on and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
             from auto_reframe import analyze_crop, dynamic_crop_filter
             reframe = analyze_crop(source['video'], moment['start'], moment['end'])
             keyframes = reframe.get('keyframes') or []
-            crop = dynamic_crop_filter(width, height, keyframes, crop_x)
+            shots = reframe.get('shots') or []
+            has_wide_shots = any(sh.get('mode') == 'wide' for sh in shots)
+            crop = dynamic_crop_filter(width, height, keyframes, crop_x, shots=shots)
             (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
-            warnings.append(f"Auto-reframe tracking applied to crop version ({len(keyframes)} keyframe(s), median X={reframe['crop_x']}%). Review subject framing.")
+            wide_cnt = sum(1 for sh in shots if sh.get('mode') == 'wide')
+            warnings.append(
+                f"Scene-cut auto-reframe applied ({len(shots) or len(keyframes)} shot(s), {wide_cnt} wide-action punch-out(s), median X={reframe['crop_x']}%)."
+            )
         fitted = "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25:steps=2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
         fitted=fitted.replace("1080:1920",f"{width}:{height}")
         if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
@@ -578,7 +656,7 @@ def render_pair(source, moment, folder, with_captions=True):
         if voyager and source["info"]["audio"]:
             original_audio = folder / "original-cut.wav"
             run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y","-ss",str(moment["start"]),"-i",source["video"],"-t",str(moment["end"]-moment["start"]),"-vn","-c:a","pcm_s16le",str(original_audio)],timeout=90)
-        zooms=moment.get('zoom_cuts',[]) if (zoom_allowed(plan) and not use_split_screen) else []
+        zooms=moment.get('zoom_cuts',[]) if (zoom_allowed(plan) and not use_split_screen and not has_wide_shots) else []
         if zooms:
             (folder/'zoom-cuts.json').write_text(json.dumps(zooms,indent=2),encoding='utf-8')
             warnings.append('Crop version uses 10% punch-ins. Check faces, text and logos near the frame edge. Full-frame version stays unzoomed.')
@@ -597,32 +675,50 @@ def render_pair(source, moment, folder, with_captions=True):
 
         hook_banner_filter = ""
         crop_base = crop_graph(crop, zooms, width, height)
+        split_seam_y = None
         if use_split_screen and facecam:
-            from streamer_cover import split_screen_filter, render_hook_banner_png
+            from streamer_cover import split_screen_filter
             crop_base, split_seam_y = split_screen_filter(src_w, src_h, facecam, width=width, height=height)
             warnings.append(f"Streamer split-screen framing applied ({facecam.get('corner', 'facecam')} on top + gameplay below).")
-            rules_blob = '\n'.join((plan or {}).get('rules', []))
-            no_extra_text = bool(re.search(r"\b(?:no|without|do not add) (?:text|overlays|graphics|filters)\b", rules_blob, re.I))
-            if moment.get('hook_banner', True) is not False and not no_extra_text:
-                try:
-                    from title_suggestions import best_title, short_video_hook
-                    explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
-                    if explicit_hook and len(explicit_hook) >= 4:
-                        banner_text = short_video_hook(explicit_hook)
-                    else:
-                        pseudo_clip = {
-                            'filename': source.get('filename', ''),
-                            'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
-                            'studio_provenance': {'campaign': plan or {}},
-                        }
-                        rec_title, _, _ = best_title(pseudo_clip, cues)
-                        banner_text = short_video_hook(rec_title)
-                    banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
-                    if banner_info:
+        rules_blob = '\n'.join((plan or {}).get('rules', []))
+        no_extra_text = bool(re.search(r"\b(?:no|without|do not add) (?:text|overlays|graphics|filters)\b", rules_blob, re.I))
+        if moment.get('hook_banner', True) is not False and not no_extra_text:
+            try:
+                from streamer_cover import render_hook_banner_png
+                from title_suggestions import best_title, short_video_hook
+                explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
+                if explicit_hook and len(explicit_hook) >= 4:
+                    banner_text = short_video_hook(explicit_hook)
+                else:
+                    pseudo_clip = {
+                        'filename': source.get('filename', ''),
+                        'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
+                        'studio_provenance': {'campaign': plan or {}},
+                    }
+                    rec_title, _, _ = best_title(pseudo_clip, cues)
+                    banner_text = short_video_hook(rec_title)
+                # Strip any non-ASCII glyphs/emojis so Linux fonts never render missing-glyph boxes
+                banner_text = re.sub(r"[^\x20-\x7E]", "", str(banner_text or "")).strip()
+                banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
+                if banner_info:
+                    if split_seam_y is not None:
                         banner_y = max(round(height * 0.25), split_seam_y - banner_info['height'] // 2)
-                        hook_banner_filter = f"[pre_hb];movie=hook-banner.png[hb];[pre_hb][hb]overlay=0:{banner_y}"
-                except Exception:
-                    hook_banner_filter = ""
+                    else:
+                        # TikTok-safe top zone (y=280 on 1920h): cleanly below top tabs and above wide-action window
+                        banner_y = round(height * 0.146)
+                    clip_dur = max(0.5, float(moment['end']) - float(moment['start']))
+                    hook_dur = float(moment.get('hook_banner_duration', 2.9))
+                    if not moment.get('hook_banner_persist') and clip_dur > hook_dur + 1.2:
+                        fade_st = max(0.8, hook_dur - 0.30)
+                        hook_banner_filter = (
+                            f"[pre_hb];movie=hook-banner.png,loop=-1:size=1,setpts=N/({req_fps}*TB),format=rgba,"
+                            f"fade=t=out:st={fade_st:.2f}:d=0.30:alpha=1[hb];"
+                            f"[pre_hb][hb]overlay=(W-w)/2:{banner_y}:shortest=1:enable='lte(t,{hook_dur + 0.05:.2f})'"
+                        )
+                    else:
+                        hook_banner_filter = f"[pre_hb];movie=hook-banner.png[hb];[pre_hb][hb]overlay=(W-w)/2:{banner_y}"
+            except Exception:
+                hook_banner_filter = ""
 
         variants=(("crop", crop_base+tail+hook_banner_filter+overlay_filter+"[out]"), ("fit", fitted+tail+overlay_filter+"[out]"))
         if plan and plan.get('layout')=='fit':variants=variants[1:]
@@ -1754,7 +1850,8 @@ def install_studio(app, store, data, import_export, vault=None):
                     export['moment']['streamer_split'] = False
                 elif fc_corner != 'auto':
                     export['moment']['streamer_split'] = True
-            export['moment']['auto_reframe']=bool(body.get('auto_reframe'))
+            if 'auto_reframe' in body:
+                export['moment']['auto_reframe']=bool(body.get('auto_reframe'))
             export['moment']['trim_silence']=bool(body.get('trim_silence'))
             export['moment']['caption_style']=reserve_caption_style(store) if with_captions else caption_style
             policy=zoom_policy(source)

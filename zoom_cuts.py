@@ -52,10 +52,11 @@ def plan_zoom_cuts(cues,moment,plan=None,beats=None):
 
 
 def crop_graph(base,events,width=1080,height=1920):
-    if not events:return '[0:v]'+base
+    prefixed = base if str(base).lstrip().startswith('[0:v]') else '[0:v]' + base
+    if not events:return prefixed
     # Fixed-size branches avoid resizing the output stream or shifting captions.
     # There is no subject tracking: the existing owner-chosen crop stays centred.
     enabled='+'.join(f"gte(t,{e['start']:.3f})*lt(t,{e['end']:.3f})" for e in events)
-    return ('[0:v]'+base+',split=2[zoom_base][zoom_in];'
+    return (prefixed+',split=2[zoom_base][zoom_in];'
             f'[zoom_in]scale={round(width*1.1/2)*2}:{round(height*1.1/2)*2},crop={width}:{height}:{round(width*.05)}:{round(height*.05)}[zoom_close];'
             f"[zoom_base][zoom_close]overlay=0:0:shortest=1:enable='{enabled}'")
