@@ -36,7 +36,7 @@ async function load(){
   try{model=await api('/api/state');csrf=model.csrf;render();if(editing&&$('edit-dialog').open){const clip=model.clips.find(c=>c.id===editing);renderThumbnailOptions(clip);renderTitleOptions(clip);}}catch(error){toast(error.message);}
 }
 const BULK_REMOVABLE_STATES=new Set(['published','complete','failed','legacy_receipt','uploaded_private','uploaded_unlisted']);
-const REMOVABLE_STATES=new Set([...BULK_REMOVABLE_STATES,'ready','blocked','invalid','manual_ready','partial']);
+const REMOVABLE_STATES=new Set([...BULK_REMOVABLE_STATES,'ready','blocked','invalid','manual_ready','partial','uncertain']);
 const READY_STATES=new Set(['ready','manual_ready','preparing']);
 const PUBLISHED_STATES=new Set(['published','complete','uploaded_private','uploaded_unlisted']);
 const ATTENTION_STATES=new Set(['blocked','invalid','uncertain','partial','failed']);

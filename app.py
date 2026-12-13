@@ -1986,7 +1986,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         ["published", "complete", "failed", "legacy_receipt", "uploaded_private", "uploaded_unlisted"]
     )
     REMOVABLE_STATES = FINISHED_STATES | frozenset(
-        ["ready", "blocked", "invalid", "manual_ready", "partial"]
+        ["ready", "blocked", "invalid", "manual_ready", "partial", "uncertain"]
     )
     SAST = timezone(timedelta(hours=2))
     SAST_SLOT_HOURS = (8, 14, 20)
