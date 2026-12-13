@@ -280,6 +280,7 @@
           <div class="toolbar-row">
             <div class="pill-group" id="camp-mode-pills">
               <button type="button" class="pill-tab active" data-camp-mode="discover">Discover Campaigns</button>
+              <button type="button" class="pill-tab noisy" data-camp-mode="noisy">♪ Noisy Music <span class="cnt" id="noisy-mode-cnt">0</span></button>
               <button type="button" class="pill-tab" data-camp-mode="scout">Inspiration Scout</button>
               <button type="button" class="pill-tab" data-camp-mode="pinned">Pinned Brief</button>
             </div>
@@ -342,6 +343,57 @@
             </div>
             <p id="scout-status" class="muted" style="font-size:12.5px;margin:0 0 12px"></p>
             <div id="scout-grid" class="scout-grid"></div>
+          </div>
+
+          <!-- Sub-view D: Noisy Music (noisy.la) -->
+          <div id="camp-view-noisy" hidden>
+            <div class="noisy-hero">
+              <div style="min-width:0">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="badge badge-noisy">♪ NOISY · PAID SONG EDITS</span>
+                  <span class="muted" style="font-size:12px">noisy.la</span>
+                </div>
+                <h3 style="margin:0;font-size:16px;font-weight:800">Pick a song, post an edit or clip, get paid per 1K views</h3>
+                <p class="muted" style="margin:4px 0 0;font-size:12.5px">Preview tracks right here, save official MP3s straight to Relay's Music Library, check platform CPMs &amp; rules, then submit on noisy.la.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
+                <button type="button" id="noisy-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh Noisy</button>
+                <a class="btn btn-noisy btn-sm" href="https://noisy.la/" target="_blank" rel="noopener">Open noisy.la ↗</a>
+              </div>
+            </div>
+
+            <div class="toolbar-row" style="margin-bottom:12px">
+              <div class="pill-group" id="noisy-status-pills">
+                <button type="button" class="pill-tab noisy active" data-noisy-status="live">Live <span class="cnt" id="noisy-cnt-live">0</span></button>
+                <button type="button" class="pill-tab noisy" data-noisy-status="ended">Ended <span class="cnt" id="noisy-cnt-ended">0</span></button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <select id="noisy-vtype-filter" class="field-select" style="width:auto;padding:7px 11px">
+                  <option value="all">All Video Types</option>
+                  <option value="edit">Edit</option>
+                  <option value="clips">Clips</option>
+                  <option value="slideshow">Slideshow</option>
+                  <option value="direct_promo">Direct Promo</option>
+                </select>
+                <select id="noisy-niche-filter" class="field-select" style="width:auto;padding:7px 11px">
+                  <option value="all">All Niches</option>
+                </select>
+                <select id="noisy-sort-select" class="field-select" style="width:auto;padding:7px 11px">
+                  <option value="highest_cpm">Highest $/1K</option>
+                  <option value="most_budget">Most Budget Left</option>
+                  <option value="clips_cpm">Highest Clips $/1K</option>
+                  <option value="most_creators">Most Creators</option>
+                </select>
+                <input type="search" id="noisy-search" class="search-input" placeholder="Search song, artist, genre, niche…">
+              </div>
+            </div>
+
+            <p id="noisy-status-line" class="muted" style="font-size:12px;margin:0 0 14px"></p>
+            <div id="noisy-grid" class="noisy-grid"></div>
+            <div id="noisy-empty" class="empty-box" hidden>
+              <h3>No Noisy campaigns match those filters</h3>
+              <p>Try clearing your search, switching Live/Ended, or resetting the niche filter.</p>
+            </div>
           </div>
 
           <!-- Sub-view C: Pinned Campaign -->
@@ -839,6 +891,19 @@
     <div id="camp-modal-body" class="modal-body"></div>
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close="modal-campaign">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Noisy Song Detail Modal -->
+  <dialog id="modal-noisy" class="modal modal-wide">
+    <div class="modal-header">
+      <h2 id="noisy-modal-title">Noisy Song Campaign</h2>
+      <button type="button" class="modal-close" data-close="modal-noisy" aria-label="Close">×</button>
+    </div>
+    <div id="noisy-modal-body" class="modal-body"></div>
+    <div class="modal-footer">
+      <a class="btn btn-noisy btn-sm" href="https://noisy.la/" target="_blank" rel="noopener">Submit Video on noisy.la ↗</a>
+      <button type="button" class="btn btn-ghost" data-close="modal-noisy">Close</button>
     </div>
   </dialog>
 

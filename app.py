@@ -34,6 +34,7 @@ from analytics import install_analytics
 from automatic_analytics import install_automatic_analytics
 from post_lab import PostLab, install_post_lab
 from campaigns import install_campaigns
+from noisy_campaigns import install_noisy
 from publishing_metadata import disclosure_settings,validate_metadata
 from media_tools import ensure_media_tools
 
@@ -796,12 +797,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         image_sources = (
             "'self' blob: data: https://i.ytimg.com https://i9.ytimg.com "
             "https://*.cdninstagram.com https://*.fbcdn.net https://crusercontent.com "
-            "https://cdn.vyro.com https://*.bing.net https://*.tiktokcdn.com"
+            "https://cdn.vyro.com https://*.bing.net https://*.tiktokcdn.com "
+            "https://songs.noisy.la https://cdn.jsdelivr.net"
         )
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src "
             + image_sources
-            + "; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            + "; media-src 'self' blob: https://songs.noisy.la https://videos.noisy.la; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
         if request.path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
@@ -2558,6 +2560,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     install_analytics(app, store, vault, provider_factory)
     install_automatic_analytics(app, store, vault, provider_factory)
     install_campaigns(app, store, vault=vault, drive_sync=drive_sync)
+    install_noisy(app, store, data)
     drive_sync.campaign_alerts = app.config.get("CAMPAIGN_ALERTS")
     install_post_lab(app, post_lab)
     app.extensions["submit_clip"] = submit

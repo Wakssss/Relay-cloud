@@ -97,6 +97,15 @@
     campCategory: "All",
     campSearch: "",
     pinnedCampaign: null,
+    noisyLive: [],
+    noisyEnded: [],
+    noisyCheckedAt: "",
+    noisyLoaded: false,
+    noisyStatus: "live",
+    noisyVtype: "all",
+    noisyNiche: "all",
+    noisySort: "highest_cpm",
+    noisySearch: "",
     pollTimer: null,
     studioPollTimer: null,
   };
@@ -971,6 +980,9 @@
         toast(err.message || "Could not load campaigns", true);
       }
     }
+    if (!state.noisyLoaded) {
+      loadAndRenderNoisy(false, true);
+    }
     renderCampaignsUI();
   }
 
@@ -990,9 +1002,15 @@
   function renderCampaignsUI() {
     document.querySelectorAll("[data-camp-mode]").forEach((b) => b.classList.toggle("active", b.dataset.campMode === state.campMode));
     $("camp-view-discover").hidden = state.campMode !== "discover";
+    $("camp-view-noisy").hidden = state.campMode !== "noisy";
     $("camp-view-scout").hidden = state.campMode !== "scout";
     $("camp-view-pinned").hidden = state.campMode !== "pinned";
 
+    if (state.campMode === "noisy") {
+      if (!state.noisyLoaded) loadAndRenderNoisy(false);
+      else renderNoisyUI();
+      return;
+    }
     if (state.campMode === "pinned") {
       renderPinnedView();
       return;
@@ -1157,6 +1175,259 @@
         </article>`).join("");
     } catch (err) {
       $("scout-status").textContent = err.message || "Scout failed";
+    }
+  }
+
+  // ==================== NOISY MUSIC (noisy.la) ====================
+  async function loadAndRenderNoisy(forceRefresh = false, silent = false) {
+    if (!silent) {
+      $("noisy-status-line").textContent = forceRefresh ? "Refreshing noisy.la live song campaigns…" : "Loading Noisy music campaigns…";
+    }
+    try {
+      const res = forceRefresh
+        ? await apiFetch("/api/noisy/refresh", { method: "POST", body: {} })
+        : await apiFetch("/api/noisy");
+      state.noisyLive = res.data || [];
+      state.noisyEnded = res.ended || [];
+      state.noisyCheckedAt = res.checked_at || "";
+      state.noisyLoaded = true;
+      $("noisy-mode-cnt").textContent = String(state.noisyLive.length);
+      $("noisy-cnt-live").textContent = String(state.noisyLive.length);
+      $("noisy-cnt-ended").textContent = String(state.noisyEnded.length);
+      populateNoisyNicheOptions();
+      if (state.campMode === "noisy") renderNoisyUI();
+    } catch (err) {
+      if (!silent) {
+        $("noisy-status-line").textContent = err.message || "Could not load Noisy campaigns.";
+        toast(err.message || "Could not load Noisy", true);
+      }
+    }
+  }
+
+  function populateNoisyNicheOptions() {
+    const sel = $("noisy-niche-filter");
+    if (!sel) return;
+    const prev = sel.value || "all";
+    const labels = new Set();
+    [...state.noisyLive, ...state.noisyEnded].forEach((c) => {
+      (c.content_type_labels || []).forEach((n) => labels.add(n));
+    });
+    const sorted = Array.from(labels).sort();
+    sel.innerHTML = `<option value="all">All Niches</option>` +
+      sorted.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    sel.value = sorted.includes(prev) ? prev : "all";
+  }
+
+  function fmtNoisyMoney(val) {
+    if (typeof val !== "number" || !Number.isFinite(val)) return "—";
+    if (val >= 1000) return `$${Math.round(val).toLocaleString()}`;
+    return Number.isInteger(val) ? `$${val}` : `$${val.toFixed(2)}`;
+  }
+
+  function renderNoisyUI() {
+    document.querySelectorAll("[data-noisy-status]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.noisyStatus === state.noisyStatus)
+    );
+    $("noisy-mode-cnt").textContent = String(state.noisyLive.length);
+    $("noisy-cnt-live").textContent = String(state.noisyLive.length);
+    $("noisy-cnt-ended").textContent = String(state.noisyEnded.length);
+
+    const baseList = state.noisyStatus === "ended" ? state.noisyEnded : state.noisyLive;
+    const q = state.noisySearch.trim().toLowerCase();
+
+    let list = baseList.filter((c) => {
+      if (state.noisyVtype !== "all" && !(c.video_types || []).includes(state.noisyVtype)) return false;
+      if (state.noisyNiche !== "all" && !(c.content_type_labels || []).includes(state.noisyNiche)) return false;
+      if (q) {
+        const hay = `${c.title || ""} ${c.artist || ""} ${c.genre || ""} ${c.guidelines || ""} ${(c.content_type_labels || []).join(" ")} ${(c.video_type_labels || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    list = [...list].sort((a, b) => {
+      if (state.noisySort === "most_budget") return (b.budget_remaining || 0) - (a.budget_remaining || 0);
+      if (state.noisySort === "clips_cpm") return (b.clips_cpm_usd || 0) - (a.clips_cpm_usd || 0);
+      if (state.noisySort === "most_creators") return (b.creators_count || 0) - (a.creators_count || 0);
+      return (b.best_cpm_usd || 0) - (a.best_cpm_usd || 0) || (b.budget_remaining || 0) - (a.budget_remaining || 0);
+    });
+
+    $("noisy-status-line").textContent = `${list.length} ${state.noisyStatus} Noisy song campaign(s) · Updated ${relTime(state.noisyCheckedAt)}`;
+    $("noisy-empty").hidden = list.length > 0;
+    $("noisy-grid").innerHTML = list.map((c) => {
+      const remPct = typeof c.budget_percent === "number" ? Math.max(0, Math.min(100, 100 - c.budget_percent)) : null;
+      const niches = (c.content_type_labels || []).slice(0, 5);
+      const moreNiches = (c.content_type_labels || []).length > 5 ? ` +${c.content_type_labels.length - 5}` : "";
+      const editCpmStr = c.edit_cpm_usd > 0
+        ? `$${c.edit_cpm_usd.toFixed(2)}${c.edit_tier2_usd && c.edit_tier2_usd > c.edit_cpm_usd ? `–$${c.edit_tier2_usd.toFixed(2)}` : ""}`
+        : "—";
+      const clipsCpmStr = c.clips_cpm_usd > 0 ? `$${c.clips_cpm_usd.toFixed(2)}` : "—";
+      return `
+        <article class="noisy-card ${c.is_live ? "" : "ended"}">
+          <div class="noisy-card-head">
+            ${c.thumbnail_url
+              ? `<img class="noisy-cover" src="${esc(c.thumbnail_url)}" alt="" loading="lazy">`
+              : `<div class="noisy-cover">♪</div>`}
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px">
+                <span class="badge badge-noisy">Noisy</span>
+                ${c.genre ? `<span class="badge badge-muted">${esc(c.genre)}</span>` : ""}
+                <span class="badge ${c.is_live ? "badge-live" : "badge-muted"}">${c.is_live ? "Live" : "Ended"}</span>
+                ${c.verify_tiktok_sound ? `<span class="badge badge-warn">Exact TT Sound</span>` : ""}
+              </div>
+              <div style="font-size:15px;font-weight:800;line-height:1.25">${esc(c.title)}</div>
+              <div class="muted" style="font-size:12px;margin-top:2px">${esc(c.artist || "Noisy Campaign")}</div>
+            </div>
+          </div>
+
+          ${c.song_mp3_url ? `<audio class="noisy-audio" controls preload="none" src="${esc(c.song_mp3_url)}"></audio>` : ""}
+
+          <div class="noisy-cpm-strip">
+            <div class="noisy-cpm-box highlight">
+              <div class="noisy-cpm-label">Edit / 1K</div>
+              <div class="noisy-cpm-val">${esc(editCpmStr)}</div>
+            </div>
+            <div class="noisy-cpm-box">
+              <div class="noisy-cpm-label">Clips / 1K</div>
+              <div class="noisy-cpm-val">${esc(clipsCpmStr)}</div>
+            </div>
+            <div class="noisy-cpm-box">
+              <div class="noisy-cpm-label">Max / Video</div>
+              <div class="noisy-cpm-val">${esc(fmtNoisyMoney(c.max_payout_usd))}</div>
+            </div>
+          </div>
+
+          ${c.money_left ? `
+            <div>
+              <div class="noisy-meta-row" style="margin-bottom:5px">
+                <strong style="color:var(--text)">${esc(c.money_left)}</strong>
+                <span>${c.creators_count || 0} creators · ${c.approved_videos_count || 0} approved</span>
+              </div>
+              ${remPct !== null ? `<div class="noisy-budget-bar"><div class="noisy-budget-fill" style="width:${remPct}%"></div></div>` : ""}
+            </div>` : ""}
+
+          ${c.guidelines ? `<div class="noisy-guideline"><strong>Rule:</strong> ${esc(c.guidelines)}</div>` : ""}
+
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            ${(c.platforms || []).map((p) => `<span class="tag-pill" style="color:var(--accent)">${esc(p)}</span>`).join("")}
+            ${(c.video_type_labels || []).map((vt) => `<span class="tag-pill">${esc(vt)}</span>`).join("")}
+            ${niches.map((n) => `<span class="tag-pill" style="opacity:0.85">${esc(n)}</span>`).join("")}
+            ${moreNiches ? `<span class="tag-pill" style="opacity:0.7">${esc(moreNiches)}</span>` : ""}
+          </div>
+
+          <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:4px">
+            ${c.song_mp3_url ? `<button type="button" class="btn btn-noisy btn-xs" data-noisy-import-song="${esc(c.id)}">♪ Save Song to Relay</button>` : ""}
+            <button type="button" class="btn btn-secondary btn-xs" data-noisy-detail="${esc(c.id)}">Rates &amp; Rules${c.example_posts?.length ? ` (${c.example_posts.length})` : ""}</button>
+            <a class="btn btn-ghost btn-xs" href="https://noisy.la/" target="_blank" rel="noopener">noisy.la ↗</a>
+          </div>
+        </article>`;
+    }).join("");
+  }
+
+  function openNoisyModal(id) {
+    const c = [...state.noisyLive, ...state.noisyEnded].find((x) => x.id === id);
+    if (!c) return;
+    $("noisy-modal-title").textContent = c.artist ? `${c.title} — ${c.artist}` : c.title;
+
+    const platRows = [];
+    Object.entries(c.rates_by_platform || {}).forEach(([plat, types]) => {
+      Object.entries(types || {}).forEach(([vt, r]) => {
+        platRows.push(`
+          <tr>
+            <td style="text-transform:capitalize;font-weight:700">${esc(plat)}</td>
+            <td style="text-transform:capitalize">${esc(vt.replace("_", " "))}</td>
+            <td style="color:var(--noisy);font-weight:800">$${(r.cpm_usd || 0).toFixed(2)} / 1K</td>
+            <td>${r.tier1_usd ? `$${r.tier1_usd.toFixed(2)}` : "—"}</td>
+            <td>${r.tier2_usd ? `$${r.tier2_usd.toFixed(2)}` : "—"}</td>
+            <td>${r.min_like_rate_pct ? `${r.min_like_rate_pct}%` : "—"}</td>
+          </tr>`);
+      });
+    });
+
+    $("noisy-modal-body").innerHTML = `
+      <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
+        ${c.thumbnail_url ? `<img class="noisy-cover" style="width:68px;height:68px" src="${esc(c.thumbnail_url)}" alt="">` : `<div class="noisy-cover" style="width:68px;height:68px">♪</div>`}
+        <div style="flex:1;min-width:200px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+            <span class="badge badge-noisy">Noisy · #${c.noisy_id}</span>
+            ${c.genre ? `<span class="badge badge-muted">${esc(c.genre)}</span>` : ""}
+            <span class="badge ${c.is_live ? "badge-live" : "badge-muted"}">${c.is_live ? "Live" : "Ended"}</span>
+          </div>
+          <div style="font-size:13px;color:var(--text-muted)">
+            ${esc(c.money_left || "")} · Top earner: <strong style="color:var(--accent)">${esc(fmtNoisyMoney(c.top_earner_usd))}</strong> · Total paid: <strong>${esc(fmtNoisyMoney(c.total_paid_usd))}</strong>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${c.song_mp3_url ? `<button type="button" class="btn btn-noisy btn-sm" data-noisy-import-song="${esc(c.id)}">♪ Save MP3 to Music Library</button>` : ""}
+          ${c.spotify_url ? `<a class="btn btn-secondary btn-sm" href="${esc(c.spotify_url)}" target="_blank" rel="noopener">Spotify ↗</a>` : ""}
+          ${c.scenepack_url ? `<a class="btn btn-secondary btn-sm" href="${esc(c.scenepack_url)}" target="_blank" rel="noopener">Scenepack ↗</a>` : ""}
+        </div>
+      </div>
+
+      ${c.song_mp3_url ? `<audio class="noisy-audio" style="margin-bottom:14px" controls preload="none" src="${esc(c.song_mp3_url)}"></audio>` : ""}
+
+      ${c.guidelines ? `<div class="noisy-guideline" style="margin-bottom:14px"><strong>Campaign Guidelines:</strong> ${esc(c.guidelines)}</div>` : ""}
+
+      ${c.promo_phrase || c.song_artist_copy_phrase ? `
+        <div class="panel-card" style="margin-bottom:14px;padding:12px 14px">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:8px">Copy-Ready Promo / Credit Text</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${c.song_artist_copy_phrase ? `<button type="button" class="btn btn-secondary btn-xs" data-copy-raw="${esc(c.song_artist_copy_phrase)}">Copy Credit: ${esc(c.song_artist_copy_phrase)}</button>` : ""}
+            ${c.promo_phrase ? `<button type="button" class="btn btn-ghost btn-xs" data-copy-raw="${esc(c.promo_phrase)}">Copy Promo: ${esc(c.promo_phrase)}</button>` : ""}
+          </div>
+        </div>` : ""}
+
+      ${platRows.length ? `
+        <div class="panel-card" style="margin-bottom:14px;padding:12px 14px">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:6px">Platform CPM Rates</div>
+          <div style="overflow-x:auto">
+            <table class="noisy-table">
+              <thead><tr><th>Platform</th><th>Type</th><th>Base CPM</th><th>Tier 1</th><th>Tier 2</th><th>Min Like %</th></tr></thead>
+              <tbody>${platRows.join("")}</tbody>
+            </table>
+          </div>
+        </div>` : ""}
+
+      ${(c.rules || []).length ? `
+        <div class="panel-card" style="margin-bottom:14px;padding:12px 14px">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:8px">Requirements &amp; Payout Rules</div>
+          <ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.65;color:var(--text-muted)">
+            ${c.rules.map((r) => `<li>${esc(r)}</li>`).join("")}
+          </ul>
+        </div>` : ""}
+
+      ${(c.content_type_labels || []).length ? `
+        <div style="margin-bottom:14px">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:6px">Accepted Niches</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${c.content_type_labels.map((n) => `<span class="tag-pill">${esc(n)}</span>`).join("")}
+          </div>
+        </div>` : ""}
+
+      ${(c.example_posts || []).length ? `
+        <div class="panel-card" style="padding:12px 14px">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-dim);margin-bottom:8px">Example Winning Edits (${c.example_posts.length})</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${c.example_posts.map((ex, i) => `
+              ${ex.url ? `<a class="btn btn-secondary btn-xs" href="${esc(ex.url)}" target="_blank" rel="noopener">Example ${i + 1} (${esc(ex.platform)}) ↗</a>` : ""}
+              ${ex.download_url ? `<a class="btn btn-ghost btn-xs" href="${esc(ex.download_url)}" target="_blank" rel="noopener">Direct MP4 #${i + 1}</a>` : ""}
+            `).join("")}
+          </div>
+        </div>` : ""}
+    `;
+    $("modal-noisy").showModal();
+  }
+
+  async function importNoisySong(id, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = "Saving MP3…"; }
+    try {
+      const res = await apiFetch(`/api/noisy/${encodeURIComponent(id)}/import-song`, { method: "POST", body: {} });
+      const label = res.already_saved ? "Already in Relay Music Library ✓" : `Saved "${res.track?.title || "song"}" to Music Library ✓`;
+      toast(label);
+      if (btn) btn.textContent = "Saved in Music Library ✓";
+    } catch (err) {
+      toast(err.message || "Could not import song", true);
+      if (btn) { btn.disabled = false; btn.textContent = "♪ Save Song to Relay"; }
     }
   }
 
@@ -1722,13 +1993,29 @@
     $("camp-status-filter").addEventListener("change", (e) => { state.campStatus = e.target.value; renderCampaignsUI(); });
     $("camp-sort-select").addEventListener("change", (e) => { state.campSort = e.target.value; renderCampaignsUI(); });
     $("camp-search").addEventListener("input", (e) => { state.campSearch = e.target.value; renderCampaignsUI(); });
-    $("camp-refresh-btn").addEventListener("click", () => loadAndRenderCampaigns(true));
+    $("camp-refresh-btn").addEventListener("click", () => {
+      if (state.campMode === "noisy") loadAndRenderNoisy(true);
+      else loadAndRenderCampaigns(true);
+    });
     $("camp-alerts-open-btn").addEventListener("click", openAlertsModal);
     $("scout-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const q = $("scout-query").value.trim();
       if (q) runScout(q, $("scout-platform").value, $("scout-sort").value);
     });
+
+    // Noisy Music controls
+    $("noisy-status-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-noisy-status]");
+      if (!btn) return;
+      state.noisyStatus = btn.dataset.noisyStatus;
+      renderNoisyUI();
+    });
+    $("noisy-vtype-filter").addEventListener("change", (e) => { state.noisyVtype = e.target.value; renderNoisyUI(); });
+    $("noisy-niche-filter").addEventListener("change", (e) => { state.noisyNiche = e.target.value; renderNoisyUI(); });
+    $("noisy-sort-select").addEventListener("change", (e) => { state.noisySort = e.target.value; renderNoisyUI(); });
+    $("noisy-search").addEventListener("input", (e) => { state.noisySearch = e.target.value; renderNoisyUI(); });
+    $("noisy-refresh-btn").addEventListener("click", () => loadAndRenderNoisy(true));
 
     // Analytics controls
     document.querySelectorAll("[data-an-plat]").forEach((btn) => {
@@ -2347,6 +2634,18 @@
         $("studio-url-input").value = impFoot.dataset.importFootage;
         if (impFoot.dataset.campId) $("studio-campaign-select").value = impFoot.dataset.campId;
         toast("Footage URL loaded in Studio — tap Import & Prep");
+        return;
+      }
+
+      const noisyDet = e.target.closest("[data-noisy-detail]");
+      if (noisyDet) {
+        openNoisyModal(noisyDet.dataset.noisyDetail);
+        return;
+      }
+
+      const noisyImp = e.target.closest("[data-noisy-import-song]");
+      if (noisyImp) {
+        await importNoisySong(noisyImp.dataset.noisyImportSong, noisyImp);
         return;
       }
 

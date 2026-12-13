@@ -436,6 +436,65 @@ def save_uploaded_track(data_dir, filename, file_storage):
     return {k: entry[k] for k in ("id", "title", "category", "bpm", "duration", "builtin", "filename") if k in entry}
 
 
+def save_track_bytes(data_dir, filename, raw_bytes, title=None, category="Noisy Songs", source_key=None):
+    """Save raw verified audio bytes into Relay's Music Library, deduplicating by source_key."""
+    ext = Path(filename or "track.mp3").suffix.lower() or ".mp3"
+    if ext not in ALLOWED_AUDIO_EXTS:
+        ext = ".mp3"
+    if not raw_bytes or len(raw_bytes) > MAX_TRACK_BYTES:
+        raise ValueError("Audio file must be between 1 byte and 50 MB.")
+    tracks = ensure_builtin_tracks(data_dir)
+    if source_key:
+        for existing in tracks:
+            if existing.get("source_key") == source_key and existing.get("path") and Path(existing["path"]).is_file():
+                return (
+                    {k: existing[k] for k in ("id", "title", "category", "bpm", "duration", "builtin", "filename") if k in existing},
+                    True,
+                )
+    folder = _library_dir(data_dir)
+    tid = "user-" + uuid.uuid4().hex[:16]
+    dest = folder / f"{tid}{ext}"
+    dest.write_bytes(raw_bytes)
+    try:
+        raw = json.loads(
+            subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(dest)],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+        )
+        duration = float(raw.get("format", {}).get("duration", 0))
+        has_audio = any(s.get("codec_type") == "audio" for s in raw.get("streams", []))
+        if not has_audio or not math.isfinite(duration) or duration < 2.0:
+            raise ValueError("Audio file must contain at least 2 seconds of playable audio.")
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError("Could not read this audio file.") from None
+
+    clean_title = (str(title or "").strip() or re.sub(r"[_\-]+", " ", Path(filename or "track").stem).strip())[:72] or "Noisy Track"
+    entry = {
+        "id": tid,
+        "title": clean_title,
+        "category": str(category or "Noisy Songs")[:40],
+        "bpm": None,
+        "duration": round(duration, 2),
+        "builtin": False,
+        "filename": Path(filename or f"{tid}{ext}").name,
+        "path": str(dest),
+        "source_key": source_key,
+        "added_at": datetime.now(timezone.utc).isoformat(),
+    }
+    tracks.append(entry)
+    _save_manifest(data_dir, tracks)
+    return (
+        {k: entry[k] for k in ("id", "title", "category", "bpm", "duration", "builtin", "filename") if k in entry},
+        False,
+    )
+
+
 def delete_uploaded_track(data_dir, track_id):
     tracks = ensure_builtin_tracks(data_dir)
     target = next((t for t in tracks if t["id"] == track_id), None)

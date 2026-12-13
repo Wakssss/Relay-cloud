@@ -27,6 +27,11 @@
   --vyro: #a78bfa;
   --vyro-bg: #211638;
   --vyro-border: #4c3575;
+  --noisy: #fb923c;
+  --noisy-hover: #fdba74;
+  --noisy-bg: #2b1709;
+  --noisy-border: #6e3612;
+  --noisy-dark: #1c0c03;
   --star: #f5b82e;
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -667,6 +672,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   color: var(--vyro);
 }
 
+.pill-tab.noisy {
+  border-color: rgba(251, 146, 60, 0.25);
+}
+
+.pill-tab.noisy.active {
+  background: var(--noisy-bg);
+  border-color: var(--noisy);
+  color: var(--noisy);
+}
+
 .pill-tab .cnt {
   font-size: 11px;
   opacity: 0.78;
@@ -1198,6 +1213,215 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 .campaign-card.vyro-card {
   border-color: rgba(167, 139, 250, 0.28);
+}
+
+/* ---------- Noisy Music (noisy.la) Feature ---------- */
+.btn-noisy {
+  background: var(--noisy);
+  color: var(--noisy-dark);
+  border-color: var(--noisy);
+  font-weight: 700;
+}
+.btn-noisy:hover {
+  background: var(--noisy-hover);
+  border-color: var(--noisy-hover);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.badge-noisy {
+  background: var(--noisy-bg);
+  color: var(--noisy);
+  border: 1px solid var(--noisy-border);
+}
+
+.badge-muted {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.badge-live {
+  background: var(--live-bg);
+  color: var(--live);
+  border: 1px solid rgba(74, 222, 128, 0.35);
+}
+
+.badge-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+.noisy-hero {
+  background: linear-gradient(135deg, rgba(43, 23, 9, 0.85), rgba(16, 25, 19, 0.95));
+  border: 1px solid var(--noisy-border);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.noisy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 16px;
+}
+
+.noisy-card {
+  background: var(--surface);
+  border: 1px solid rgba(251, 146, 60, 0.22);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: border-color 0.15s ease, transform 0.14s ease;
+}
+
+.noisy-card:hover {
+  border-color: rgba(251, 146, 60, 0.55);
+  transform: translateY(-2px);
+}
+
+.noisy-card.ended {
+  opacity: 0.72;
+  border-color: var(--border);
+}
+
+.noisy-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.noisy-cover {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: var(--noisy-bg);
+  border: 1px solid var(--noisy-border);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  color: var(--noisy);
+}
+
+.noisy-audio {
+  width: 100%;
+  height: 36px;
+  border-radius: 9px;
+  color-scheme: dark;
+  filter: invert(0.92) hue-rotate(180deg) saturate(1.1);
+  opacity: 0.9;
+}
+
+.noisy-cpm-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+}
+
+.noisy-cpm-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.noisy-cpm-box.highlight {
+  background: rgba(43, 23, 9, 0.55);
+  border-color: rgba(251, 146, 60, 0.35);
+}
+
+.noisy-cpm-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.noisy-cpm-val {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text);
+  margin-top: 2px;
+}
+
+.noisy-cpm-box.highlight .noisy-cpm-val {
+  color: var(--noisy);
+}
+
+.noisy-budget-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.noisy-budget-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--noisy), var(--accent));
+  border-radius: 999px;
+}
+
+.noisy-guideline {
+  background: rgba(251, 146, 60, 0.08);
+  border: 1px solid rgba(251, 146, 60, 0.28);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #fed7aa;
+  line-height: 1.45;
+}
+
+.noisy-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.noisy-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  margin-top: 6px;
+}
+
+.noisy-table th,
+.noisy-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.noisy-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
 }
 
 .campaign-card-head {
