@@ -124,7 +124,12 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             or request.headers.get("Authorization")
         )
         raw_ret = str(body.get("return_url") or "").strip()
-        return_url = raw_ret if re.match(r"^(?:exp|exps|relay)://", raw_ret, re.I) else ""
+        if re.match(r"^(?:exp|exps|relay)://", raw_ret, re.I):
+            return_url = raw_ret
+        elif re.match(r"^/(?:app|deliver|studio|campaigns|analytics)(?:\?[^\s#]*)?$", raw_ret):
+            return_url = raw_ret
+        else:
+            return_url = ""
         state = secrets.token_urlsafe(32)
         binding = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)

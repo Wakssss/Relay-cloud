@@ -2278,7 +2278,7 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.get("/studio")
     def studio_page():
-        return send_file(Path(__file__).parent / "static" / "studio.html")
+        return send_file(Path(__file__).parent / "static" / "index.html")
 
     from automatic_clipping import install as install_automatic_clipping
     install_automatic_clipping(app,store,data,{

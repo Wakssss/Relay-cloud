@@ -738,7 +738,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def local_boundary():
         if request.path == "/api/health" and request.method in ("GET", "HEAD"):
             return None
-        if request.path in ("/", "/terms", "/privacy") and request.method in ("GET", "HEAD"):
+        if (
+            request.path in ("/", "/app", "/deliver", "/studio", "/campaigns", "/analytics", "/terms", "/privacy", "/favicon.ico")
+            or request.path.startswith("/static/")
+        ) and request.method in ("GET", "HEAD"):
             return None
         if request.path == "/data-deletion" and request.method in ("GET", "HEAD", "POST"):
             return None
@@ -790,13 +793,15 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 "X-Filename, X-Description, X-Campaign-Id, X-Platforms, X-Visibility"
             )
             response.headers["Access-Control-Expose-Headers"] = "Content-Range, Accept-Ranges, Content-Length"
-        image_sources = "'self' blob:"
-        if request.path == '/automatic-analytics':
-            image_sources += ' https://i.ytimg.com https://i9.ytimg.com https://*.cdninstagram.com https://*.fbcdn.net'
-        if request.path == '/campaigns':
-            image_sources += ' https://crusercontent.com'
+        image_sources = (
+            "'self' blob: data: https://i.ytimg.com https://i9.ytimg.com "
+            "https://*.cdninstagram.com https://*.fbcdn.net https://crusercontent.com "
+            "https://cdn.vyro.com https://*.bing.net https://*.tiktokcdn.com"
+        )
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src " + image_sources + "; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src "
+            + image_sources
+            + "; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
         if request.path.startswith("/api/") and "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
@@ -811,6 +816,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         return jsonify(
             error="The operation failed. Your existing files and receipts were preserved."
         ), 500
+
+    @app.get("/app")
+    @app.get("/deliver")
+    def desktop_app():
+        return send_file(ROOT / "static/index.html")
 
     @app.get("/")
     def index():
@@ -827,27 +837,31 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "<title>Relay Studio — Creator Short-Form Video Editor &amp; Publisher</title>"
             "<style>"
             "body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
-            "background:#0b1018;color:#e6edf3;margin:0;padding:0;line-height:1.65}"
+            "background:#090f0b;color:#f3f7f4;margin:0;padding:0;line-height:1.65}"
             ".wrap{max-width:860px;margin:0 auto;padding:48px 22px 64px}"
-            ".brand{display:flex;align-items:center;gap:12px;margin-bottom:28px}"
-            ".logo{width:38px;height:38px;border-radius:10px;background:#c9ff3c;color:#0b1018;"
+            ".brand{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:28px;flex-wrap:wrap}"
+            ".brand-l{display:flex;align-items:center;gap:12px}"
+            ".logo{width:38px;height:38px;border-radius:10px;background:#b6e86b;color:#0b1409;"
             "display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px}"
+            ".open-btn{background:#b6e86b;color:#0b1409;padding:10px 18px;border-radius:10px;font-weight:700;font-size:13.5px;text-decoration:none}"
+            ".open-btn:hover{background:#cbf38d;text-decoration:none}"
             "h1{font-size:32px;line-height:1.2;margin:0 0 12px;color:#fff}"
             "h2{font-size:19px;margin:28px 0 10px;color:#fff}"
-            "p{color:#b6c2cf;margin:0 0 14px}"
+            "p{color:#92a799;margin:0 0 14px}"
             ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:22px 0}"
-            ".card{background:#121926;border:1px solid #223047;border-radius:14px;padding:18px}"
-            ".card h3{margin:0 0 6px;font-size:15px;color:#c9ff3c}"
-            ".card p{margin:0;font-size:13.5px;color:#b6c2cf}"
-            ".scope{background:#121926;border:1px solid #223047;border-radius:14px;padding:18px;margin-top:14px}"
-            "ul{margin:8px 0 0 18px;padding:0;color:#b6c2cf}li{margin:6px 0}"
-            "code{background:#1b2538;color:#c9ff3c;padding:2px 6px;border-radius:6px;font-size:13px}"
-            "a{color:#c9ff3c;text-decoration:none}a:hover{text-decoration:underline}"
-            "footer{margin-top:42px;padding-top:20px;border-top:1px solid #223047;font-size:13px;color:#8b99ab;"
+            ".card{background:#101913;border:1px solid #1f3224;border-radius:14px;padding:18px}"
+            ".card h3{margin:0 0 6px;font-size:15px;color:#b6e86b}"
+            ".card p{margin:0;font-size:13.5px;color:#92a799}"
+            ".scope{background:#101913;border:1px solid #1f3224;border-radius:14px;padding:18px;margin-top:14px}"
+            "ul{margin:8px 0 0 18px;padding:0;color:#92a799}li{margin:6px 0}"
+            "code{background:#142018;color:#b6e86b;padding:2px 6px;border-radius:6px;font-size:13px}"
+            "a{color:#b6e86b;text-decoration:none}a:hover{text-decoration:underline}"
+            "footer{margin-top:42px;padding-top:20px;border-top:1px solid #1f3224;font-size:13px;color:#687d6f;"
             "display:flex;flex-wrap:wrap;gap:16px}"
             "</style></head><body><div class='wrap'>"
-            "<div class='brand'><div class='logo'>R</div><div><strong style='font-size:18px;color:#fff'>Relay Studio</strong>"
-            "<div style='font-size:12px;color:#8b99ab'>Short-Form Creator Editing &amp; Direct Publishing</div></div></div>"
+            "<div class='brand'><div class='brand-l'><div class='logo'>R</div><div><strong style='font-size:18px;color:#fff'>Relay Studio</strong>"
+            "<div style='font-size:12px;color:#92a799'>Short-Form Creator Editing &amp; Direct Publishing</div></div></div>"
+            "<a class='open-btn' href='/app'>Open Desktop Web App ↗</a></div>"
             "<h1>Edit, caption, and publish vertical Shorts &amp; Reels to your own channels.</h1>"
             "<p>Relay Studio is a creator workflow tool for mobile and desktop that helps video creators turn their own "
             "source footage into 9:16 short-form videos with word-level captions, titles, covers, and direct owner-authorized "
@@ -875,6 +889,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "<a href='https://security.google.com/settings/security/permissions' target='_blank' rel='noopener'>Google Security Settings</a>.</p>"
             "</div>"
             "<footer>"
+            "<a href='/app'>Desktop Web App</a>"
             "<a href='/privacy'>Privacy Policy</a>"
             "<a href='/terms'>Terms of Service</a>"
             "<a href='/data-deletion'>Data Deletion</a>"

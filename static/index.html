@@ -1,34 +1,849 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Relay — video publisher</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/studio.css"><script src="/static/app.js" defer></script><link rel="icon" href="/static/relay.ico"></head>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay — Creator Studio & Publisher</title>
+  <meta name="description" content="Relay Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
+  <link rel="icon" href="/static/relay.ico">
+  <link rel="stylesheet" href="/static/desktop.css">
+  <script src="/static/desktop.js" defer></script>
+</head>
 <body>
-<aside class="sidebar"><a class="brand" href="/">↗ <span>relay<span class="dot">.</span></span></a><div class="workspace">YOUR CREATOR WORKSPACE</div><button class="nav active" id="nav-library">▦ <span>Video library</span></button><a class="nav studio-link" href="/studio">✂ <span>Clip Studio</span></a><button class="nav" id="nav-settings">⚙ <span>Connections & defaults</span></button><a class="nav studio-link" href="/analytics">▥ <span>Analytics</span></a><a class="nav studio-link" href="/automatic-analytics">◷ <span>Automatic Analytics</span></a><a class="nav studio-link" href="/campaigns">◇ <span>Campaigns</span></a><div class="sidebar-bottom"><span class="local-dot"></span> Runs on your computer<br><small>Direct Google &amp; Meta APIs</small></div></aside>
-<main><header><div><span class="eyebrow">CREATE ONCE. SHARE EVERYWHERE.</span><h1>Your next post starts here.</h1><p class="subtitle">YouTube &amp; Instagram on autopilot. TikTok in your hands.</p></div><button class="primary" id="new-post">＋ Add a video</button></header>
-<div class="notice" id="setup-notice"><span class="notice-icon">↗</span><div><strong>Make room for creating.</strong><p>Prepare videos and covers for free. Connect your accounts to switch on automatic posting.</p></div><button class="light" id="setup-button">Connect accounts ↗</button></div>
-<section class="stats"><div><span class="stat-label">YOUR LIBRARY</span><strong id="count-total">0</strong><small>videos in one place</small></div><div><span class="stat-label">PUBLISHED</span><strong id="count-published">0</strong><small>across selected platforms</small></div><div><span class="stat-label">NEEDS ATTENTION</span><strong id="count-attention">0</strong><small>connections or post checks</small></div><div><span class="stat-label">AUTOMATION</span><strong class="automation-value" id="auto-status">Off</strong><small id="auto-detail">Prepare before you connect</small></div></section>
-<div class="section-heading"><h2>Video library <span id="library-count">0</span></h2><div class="platforms"><span>▶ Shorts</span><span>◎ Reels</span><span>♪ TikTok · manual</span></div><div class="library-bulk-actions"><button class="secondary" id="open-music-library" title="Offload and manage your MP3/WAV songs for clips">🎵 Music library</button><button class="secondary" id="open-inbox" title="Open Relay watched drop folder">📂 Inbox</button><button class="secondary" id="schedule-all-ready" hidden>Schedule all ready</button><button class="secondary" id="clear-finished" hidden>Clear finished</button><button class="secondary" id="clear-library" hidden>Clear videos</button></div></div>
-<div class="library-toolbar" id="library-toolbar" hidden><div class="filter-tabs" role="tablist" aria-label="Filter videos"><button type="button" class="filter-tab active" data-filter="all">All <span data-tab-count="all">0</span></button><button type="button" class="filter-tab" data-filter="ready">Ready <span data-tab-count="ready">0</span></button><button type="button" class="filter-tab" data-filter="scheduled">Scheduled <span data-tab-count="scheduled">0</span></button><button type="button" class="filter-tab" data-filter="published">Published <span data-tab-count="published">0</span></button><button type="button" class="filter-tab" data-filter="attention">Needs attention <span data-tab-count="attention">0</span></button></div><input type="search" id="library-search" class="library-search" placeholder="Search title, filename, #tag or campaign…" aria-label="Search library"></div>
-<p id="filter-empty" class="hint" hidden>No videos match the current filter or search.</p>
-<section id="library" class="library"></section><section id="empty" class="empty"><div class="empty-icon">▷</div><h2>Your ideas belong out there.</h2><p>Add an MP4 and a short description.<br>Relay prepares the title, hashtags and a cover from your footage.</p><button class="primary" id="empty-add">＋ Add your first video</button><div class="formats">PORTRAIT OR SQUARE · H.264 MP4 · 3 SEC–3 MIN</div></section>
-<footer><span>Direct publishing. No publishing middleman. <span id="storage-usage"></span></span><span><a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service ↗</a> · <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy ↗</a> · <a href="/setup" target="_blank" rel="noopener noreferrer">Account setup guide ↗</a></span></footer>
-</main>
-<dialog id="upload-dialog"><form id="upload-form"><div class="dialog-head"><div><span class="eyebrow">A LITTLE CONTEXT GOES A LONG WAY</span><h2>Add your next video</h2></div><button type="button" class="close" data-close="upload-dialog" aria-label="Close">×</button></div><label class="dropzone" id="dropzone"><span class="upload-symbol">↥</span><strong id="filename">Choose an MP4 or drop it here</strong><small>Up to 1 GB · Portrait or square · 3 seconds to 3 minutes</small><input type="file" id="video-file" name="video" accept="video/mp4,.mp4" required></label><label>What happens in the video?<textarea name="description" required maxlength="1800" rows="3" placeholder="Example: A goalkeeper saves the deciding penalty in our Sunday league final."></textarea></label><div class="two-col"><label>Content topic<select name="topic"><option value="">Use my description</option><option>gaming</option><option>football</option><option>fitness</option><option>food</option><option>travel</option><option>comedy</option><option>music</option><option>lifestyle</option></select></label><label>YouTube visibility<select name="visibility"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label></div><label>YouTube audience<select name="made_for_kids"><option value="false" selected>No, it is not made for kids</option><option value="true">Yes, it is made for kids</option></select></label><p class="hint">Relay does not request an 18+ age restriction. YouTube may apply restrictions after reviewing the video.</p><p class="hint">Original-file upload: Relay sends this MP4 without recompressing or reducing its resolution or frame rate. Platform processing determines playback quality.</p><label>Title <span class="optional">optional</span><input name="title" maxlength="95" placeholder="Leave blank to use your description"></label><label>Hashtags <span class="optional">optional</span><input name="hashtags" maxlength="350" placeholder="#football #goalkeeper — or let Relay suggest them"></label><p class="hint">YouTube adds #shorts #viral. Instagram adds #reelsinstagram #explorepage plus up to 3 topic tags. Relevant tags come from your description and topic, or enter your own above.</p><fieldset><legend>Post this video to</legend><div id="upload-accounts" class="card-actions" role="group" aria-label="Choose accounts for this video"></div><p class="hint">Select either account or both. Select neither for manual download packs. TikTok stays manual.</p></fieldset><label>When to post<select id="post-timing"><option value="default">Use current automation settings</option><option value="schedule">Schedule for later</option></select></label><div id="upload-schedule-label" hidden><label>Posting date and time (SAST)<input type="datetime-local" id="upload-schedule-time"></label><div id="upload-schedule-shortcuts" class="card-actions" role="group" aria-label="Upload posting time shortcuts"><button type="button" class="secondary" data-schedule-target="upload-schedule-time" data-time="17:00">5:00 PM · 10am EST / 3pm UK</button><button type="button" class="secondary" data-schedule-target="upload-schedule-time" data-time="19:30">7:30 PM · 12:30pm EST / 5:30pm UK</button><button type="button" class="secondary" data-schedule-target="upload-schedule-time" data-time="22:00">10:00 PM · 3pm EST / 8pm UK</button><button type="button" class="secondary" data-schedule-target="upload-schedule-time" data-time="01:00">1:00 AM · 6pm EST (US Prime)</button></div><p class="hint">Choose any calendar date, then tap a peak Tier-1 time. Shortcuts keep your selected date (or bump past-midnight slots to tomorrow).</p></div><p class="hint">Scheduled times use South African time (SAST, UTC+2). Keep this PC awake and Relay running, with live posting enabled. If Relay is closed, overdue posts run when it reopens.</p><details><summary>Audience & disclosure settings</summary><label class="check"><input type="checkbox" name="ai_generated" value="true"> Realistic altered or AI-generated content</label><label class="check"><input type="checkbox" name="paid_promotion" value="true"> Paid promotion for another brand</label><label class="check"><input type="checkbox" name="own_brand" value="true"> Promotes my own business</label></details><p class="hint" id="upload-mode">Prepares locally. Nothing is published until live posting is enabled.</p><div class="dialog-actions"><button type="button" class="secondary" data-close="upload-dialog">Cancel</button><button class="primary" id="upload-submit" type="submit">Prepare video ↗</button></div><p class="form-error" id="upload-error" role="alert"></p></form></dialog>
-<dialog id="settings-dialog"><form id="settings-form"><div class="dialog-head"><div><span class="eyebrow">YOUR ACCOUNTS. DIRECT CONNECTIONS.</span><h2>Connections & defaults</h2></div><button type="button" class="close" data-close="settings-dialog" aria-label="Close">×</button></div>
-<div class="steps"><p><strong>No publishing service required.</strong> Relay sends videos directly to Google and Meta.</p><p>One-time developer setup is required for your own app. <a href="/setup" target="_blank" rel="noopener noreferrer">Open the step-by-step guide ↗</a></p></div>
-<div class="account-card"><strong>▶ YouTube Shorts</strong><p id="youtube-account">Not connected</p><button class="secondary" type="button" id="connect-youtube">Connect YouTube</button> <button class="text-button" type="button" id="disconnect-youtube">Disconnect</button><small class="hint" style="display:block;margin-top:8px">Uses YouTube API Services. By connecting, you agree to the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service</a> and acknowledge the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a>. Revoke access anytime via Disconnect or <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Security Settings</a>.</small></div>
-<div class="account-card"><strong>◎ Instagram Reels</strong><p id="instagram-account">Not connected</p><button class="secondary" type="button" id="connect-instagram">Connect Instagram</button> <button class="text-button" type="button" id="disconnect-instagram">Disconnect</button><label id="instagram-choice-label" hidden>Choose an authorized Instagram account<select id="instagram-choice"></select></label><button class="secondary" id="choose-instagram" type="button" hidden>Use this Instagram account</button></div>
-<div class="manual-banner">♪ <strong>TikTok is manual.</strong> Every prepared video gets a download pack. Relay never connects to or posts on TikTok.</div>
-<details id="developer-settings"><summary>One-time Google & Meta app setup</summary><p class="hint">Secrets stay encrypted on this computer and are never shown again. Save these settings before clicking Connect. Changing an app configuration disconnects that account and turns off live posting.</p>
-<label>Google OAuth client JSON<input id="google-file" type="file" accept=".json,application/json"></label><textarea id="google-client-json" rows="3" placeholder="Choose your Google client JSON above, or paste its contents here. Leave blank to keep the saved configuration."></textarea><small id="google-config-status"></small>
-<label>Meta App ID<input id="meta-app-id" autocomplete="off" placeholder="From your own Meta developer app"></label><label>Meta App Secret<input id="meta-app-secret" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved secret"></label><div class="two-col"><label>Meta login configuration ID <span class="optional">if configured</span><input id="meta-config-id" autocomplete="off"></label><label>Meta Graph API version<input id="meta-version" value="v27.0" pattern="v[0-9]+\.[0-9]+"></label></div><button class="secondary" id="save-app-config" type="button">Save developer settings</button></details>
-<details id="gemini-ai-settings"><summary>Optional Gemini AI (Bring Your Own Key)</summary><p class="hint">Completely optional. Relay's built-in local engine always works offline without any API key. Saving a Gemini key unlocks separate AI buttons in Clip Studio and Edit details. Your key stays encrypted locally in Relay's Windows vault.</p><small id="gemini-config-status"></small><label>Gemini API key<input id="gemini-api-key" type="password" autocomplete="new-password" placeholder="Paste your Gemini API key (leave blank to keep saved)"></label><label>Gemini model<select id="gemini-model"><option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended · fast & low cost)</option><option value="gemini-2.5-pro">Gemini 2.5 Pro (Deeper editorial reasoning)</option></select></label><div class="card-actions"><button class="secondary" id="save-gemini-config" type="button">Save Gemini key</button><button class="secondary" id="test-gemini-config" type="button" hidden>Test key</button><button class="text-button" id="clear-gemini-config" type="button" hidden>Remove key</button></div></details>
-<fieldset><legend>Automatic destinations for new videos</legend><div class="platform-checks"><label class="check"><input type="checkbox" name="platform" value="youtube" checked> YouTube Shorts</label><label class="check"><input type="checkbox" name="platform" value="instagram" checked> Instagram Reels</label></div><small>Deselect both to prepare download packs only.</small></fieldset>
-<label>Target audience schedule plan<select id="schedule-preset"></select></label><small class="hint" id="schedule-preset-note"></small><label>Preferred auto-schedule times (SAST, 24h comma-separated)<input id="schedule-slots" placeholder="17:00, 19:30, 22:00"></label><small class="hint">Used by Next slot and Schedule all ready (1–6 daily slots, e.g. 17:00, 19:30, 22:00 for US + Europe peak).</small><label class="switch-row"><span><strong>Watched Inbox folder (drop-to-import)</strong><small id="inbox-path-text">Drop finished MP4 files here to import automatically as ready drafts.</small></span><input type="checkbox" id="inbox-enabled" checked></label><div class="card-actions"><button class="secondary" id="settings-open-inbox" type="button">Open Inbox folder</button><button class="secondary" id="scan-inbox" type="button">Scan Inbox now</button></div><label class="switch-row"><span><strong>Upload YouTube Shorts as Unlisted (publish in YouTube Studio)</strong><small>Recommended while waiting for Google's 2–4 week YouTube API Audit. Relay uploads the full HD Short + cover + tags; you tap Public in YouTube Studio for full Shorts feed reach.</small></span><input type="checkbox" id="youtube-unlisted-studio"></label><label class="switch-row"><span><strong>Auto-blend trending Instagram sound on Reels (Meta API)</strong><small>Blends a trending Instagram sound natively via Meta's API at 20% music / 100% clip. Automatically overruled if campaign rules prohibit music.</small></span><input type="checkbox" id="instagram-auto-audio" checked></label><label class="switch-row"><span><strong>Enable live posting</strong><small>Allow direct submissions to the connected accounts above.</small></span><input type="checkbox" id="armed"></label><label class="switch-row"><span><strong>Publish automatically after preparation</strong><small>New videos post to your selected YouTube and Instagram accounts. TikTok always stays manual.</small></span><input type="checkbox" id="auto"></label><div class="dialog-actions"><button class="secondary" id="test-connection" type="button">Test connections</button><button class="primary" type="submit">Save automation</button></div><p class="form-error" id="settings-error" role="alert"></p><pre id="connection-result" hidden></pre></form></dialog>
-<dialog id="edit-dialog"><form id="edit-form"><div class="dialog-head"><div><span class="eyebrow">MAKE IT YOURS</span><h2>Post details</h2></div><button type="button" class="close" data-close="edit-dialog" aria-label="Close">×</button></div><div class="edit-layout"><img id="edit-cover" alt="Generated video cover"><div><label>Cover headline<input name="cover_text" maxlength="65" required></label><label class="check"><input id="plain-cover" name="plain_cover" type="checkbox"> Clean frame (no cover text)</label><label>Cover frame (seconds)<input name="cover_time" type="number" min="0" step="0.1" required></label><div class="card-actions"><button id="refresh-thumbnails" type="button" class="secondary">Generate 5 new thumbnails</button></div><p class="hint">YouTube receives a custom thumbnail request. Instagram uses the selected video frame unless you provide a public cover image URL. Your designed cover is included in the manual TikTok pack.</p></div></div><input type="hidden" name="thumbnail_option"><div id="thumbnail-options" class="thumbnail-options" role="group" aria-label="Thumbnail choices"></div><p id="thumbnail-options-note" class="hint"></p><label>Instagram custom cover URL <span class="optional">optional, public HTTPS image</span><input name="instagram_cover_url" type="url" placeholder="Leave blank to use your selected video frame"></label><section class="title-suggestions"><h3>Five title ideas</h3><div id="title-options"></div><label class="check"><input id="title-caption-openings" type="checkbox" checked> Also use the chosen title as the Instagram/TikTok caption opening</label><p id="title-options-note" class="hint"></p><div class="card-actions"><button id="generate-titles" type="button" class="secondary">Generate title ideas (Local)</button><button id="generate-ai-titles" type="button" class="secondary" hidden>✨ Generate titles & captions (Gemini AI)</button></div></section><fieldset><legend>Audience, visibility & disclosures</legend><label>YouTube visibility<select name="visibility"><option value="public">Public</option><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label><label>YouTube audience<select name="made_for_kids"><option value="false">No, it is not made for kids</option><option value="true">Yes, it is made for kids</option></select></label><label class="check"><input name="ai_generated" type="checkbox" value="true"> Realistic altered or AI-generated content</label><label class="check"><input name="paid_promotion" type="checkbox" value="true"> Paid promotion for another brand</label><label class="check"><input name="own_brand" type="checkbox" value="true"> Promotes my own business</label><p class="hint">Choose settings that accurately describe this clip. Relay does not infer them from animation, captions or a campaign name. Instagram disclosure labels may require verification in Instagram after posting.</p></fieldset><label>YouTube title<input name="youtube_title" maxlength="100" required></label><label>YouTube description<textarea name="youtube_description" rows="3" maxlength="5000" required></textarea></label><label>Instagram caption<textarea name="instagram_title" rows="3" maxlength="2200" required></textarea></label><label>TikTok caption<textarea name="tiktok_title" rows="3" maxlength="2200" required></textarea></label><div class="dialog-actions"><button class="primary" type="submit">Save & rebuild cover</button></div><p class="form-error" id="edit-error" role="alert"></p></form></dialog>
-<dialog id="schedule-dialog"><form id="schedule-form"><div class="dialog-head"><h2>Schedule this post</h2><button type="button" class="close" data-close="schedule-dialog" aria-label="Close">×</button></div><label>Posting date and time (SAST)<input id="schedule-time" type="datetime-local" required></label><div id="schedule-shortcuts" class="card-actions" role="group" aria-label="Posting time shortcuts"><button type="button" class="secondary" data-schedule-target="schedule-time" data-time="17:00">5:00 PM · 10am EST / 3pm UK</button><button type="button" class="secondary" data-schedule-target="schedule-time" data-time="19:30">7:30 PM · 12:30pm EST / 5:30pm UK</button><button type="button" class="secondary" data-schedule-target="schedule-time" data-time="22:00">10:00 PM · 3pm EST / 8pm UK</button><button type="button" class="secondary" data-schedule-target="schedule-time" data-time="01:00">1:00 AM · 6pm EST (US Prime)</button></div><p class="hint">Choose any calendar date, then tap a peak Tier-1 time. Shortcuts keep your selected date (or bump past-midnight slots to tomorrow).</p><p class="hint" id="schedule-zone"></p><p class="hint">Keep your PC awake and Relay running. Live posting must be enabled. Overdue posts publish when Relay next runs with live posting enabled. Platform processing can delay when a post appears.</p><div class="dialog-actions"><button type="button" class="secondary" data-close="schedule-dialog">Cancel</button><button type="submit" class="primary">Save schedule</button></div><p id="schedule-error" class="form-error" role="alert"></p></form></dialog>
-<dialog id="music-dialog"><form id="music-form"><div class="dialog-head"><div><span class="eyebrow">INSTAGRAM REELS · META AUDIO API</span><h2>Instagram trending sound</h2></div><button type="button" class="close" data-close="music-dialog" aria-label="Close">×</button></div><p class="hint" id="music-clip-name"></p><p id="music-error" class="form-error" role="alert"></p>
-<fieldset style="margin-bottom:14px"><legend>Native Instagram Viral / Trending Sound</legend><p class="hint">Grabs real viral/trending sounds from Instagram's official API and blends them directly on Instagram's servers during upload (keeps the official trending sound tag on your Reel). Automatically overruled if campaign rules prohibit added music.</p><label class="check"><input id="ig-audio-enabled" type="checkbox"> Blend a trending Instagram sound on this Reel via Meta API</label><div id="ig-audio-controls"><div class="two-col" style="margin-top:8px"><label>Sound selection mode<select id="ig-audio-mode"><option value="auto_trending">Auto-pick best matching trending sound on publish</option><option value="selected">Pick a specific trending Instagram sound</option></select></label><label>Sound type<select id="ig-audio-type"><option value="music">Trending Music</option><option value="original_sound">Original Reels Sounds</option></select></label></div><div id="ig-audio-picker" hidden style="margin-top:8px"><div class="card-actions"><input id="ig-audio-search" placeholder="Search song or leave blank for live trending…" style="flex:1"><button type="button" class="secondary" id="ig-audio-load-btn">Load trending sounds</button></div><label style="margin-top:8px">Live Instagram sounds<select id="ig-audio-select"></select></label><p class="hint"><a id="ig-audio-preview-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Preview sound on Instagram ↗</a></p></div><div class="two-col" style="margin-top:8px"><label>Clip loudness: <strong id="ig-vid-vol-label">100%</strong><input id="ig-vid-vol" type="range" min="1" max="100" step="1" value="100"></label><label>Instagram sound loudness: <strong id="ig-aud-vol-label">20%</strong><input id="ig-aud-vol" type="range" min="1" max="100" step="1" value="20"></label></div><div class="card-actions" style="margin-top:8px"><button type="button" class="secondary" data-ig-vol-preset="10">10% Subtle</button><button type="button" class="secondary" data-ig-vol-preset="20">20% Balanced (Default)</button><button type="button" class="secondary" data-ig-vol-preset="35">35% Vibe</button></div></div></fieldset>
-<div class="dialog-actions"><button type="button" class="secondary" data-close="music-dialog">Close</button><button type="submit" class="primary" id="ig-audio-save-btn">Save Instagram sound</button></div></form></dialog>
-<dialog id="music-library-dialog"><div class="dialog-head"><div><span class="eyebrow">YOUR OFFLOADED SOUNDS</span><h2>Music library</h2></div><button type="button" class="close" data-close="music-library-dialog" aria-label="Close">×</button></div><p class="hint">Offload downloaded viral sounds or songs here (MP3, WAV, M4A, AAC, OGG, FLAC). They stay saved in Relay so you can pick and blend them onto any verified clip in your Video Library at 100% clip / 20% music.</p><label class="dropzone" id="music-dropzone" style="margin:12px 0"><span class="upload-symbol">🎵</span><strong id="music-drop-label">Drop music files here or click to offload (multiple allowed)</strong><small>MP3, WAV, M4A, AAC, OGG, FLAC · up to 50 MB each</small><input type="file" id="music-library-files" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac" multiple></label><p id="music-library-error" class="form-error" role="alert"></p><div id="music-library-list" style="display:flex;flex-direction:column;gap:10px;max-height:46vh;overflow-y:auto;margin-top:10px"></div><div class="dialog-actions"><button type="button" class="primary" data-close="music-library-dialog">Done</button></div></dialog>
-<dialog id="clip-music-dialog"><form id="clip-music-form"><div class="dialog-head"><div><span class="eyebrow">CLIP BACKGROUND MUSIC · 100% CLIP / 20% MUSIC</span><h2>Add music to clip</h2></div><button type="button" class="close" data-close="clip-music-dialog" aria-label="Close">×</button></div><p class="hint" id="clip-music-name"></p><p id="clip-music-error" class="form-error" role="alert"></p><video id="clip-music-video" controls preload="metadata" style="width:100%;max-height:230px;border-radius:8px;background:#080c08;margin-bottom:12px"></video><label>Pick from your offloaded music<select id="clip-music-select"></select></label><audio id="clip-music-audio" controls preload="none" style="width:100%;margin:8px 0 10px" hidden></audio><div class="card-actions" style="margin-bottom:10px"><button type="button" class="secondary" id="clip-music-offload-btn">＋ Offload more music</button></div><div class="two-col"><label>Clip loudness: <strong id="cm-clip-vol-label">100%</strong><input id="cm-clip-vol" type="range" min="0" max="150" step="5" value="100"></label><label>Music loudness: <strong id="cm-bg-vol-label">20%</strong><input id="cm-bg-vol" type="range" min="0" max="100" step="1" value="20"></label></div><div class="card-actions" style="margin:6px 0 10px"><button type="button" class="secondary" data-cm-preset="10">10% Subtle</button><button type="button" class="secondary" data-cm-preset="20">20% Balanced (Default)</button><button type="button" class="secondary" data-cm-preset="35">35% Vibe</button></div><div class="two-col"><label>Start track at (seconds)<input id="cm-offset" type="number" min="0" step="0.5" value="0"></label><label class="check" style="align-self:end;padding-bottom:8px"><input id="cm-duck" type="checkbox" checked> Auto-duck music under speech</label></div><p class="hint">Video stays 100% lossless (no re-encoding). Your original audio is backed up so you can adjust loudness or remove music anytime before posting. Overruled automatically if campaign rules prohibit added music.</p><div class="dialog-actions"><button type="button" class="secondary" id="cm-remove-btn" hidden>Remove music</button><button type="button" class="secondary" data-close="clip-music-dialog">Close</button><button type="submit" class="primary" id="cm-apply-btn">Apply music</button></div></form></dialog>
-<div id="toast" role="status" hidden></div>
-</body></html>
+
+  <!-- Cloud Auth Gate (shown only on remote Render host if token not saved yet) -->
+  <div id="auth-gate" class="auth-gate" hidden>
+    <form id="auth-form" class="auth-card">
+      <div class="auth-brand">
+        <img src="/static/relay-logo.png" alt="Relay logo">
+        <span>relay<span class="dot">.</span></span>
+      </div>
+      <h1>Unlock Relay Desktop</h1>
+      <p>Enter your <code>RELAY_CLOUD_TOKEN</code> once to sync your Library, Deliver queue, Studio, Campaigns, and Analytics right in your browser.</p>
+      <label class="field-label" for="auth-token-input">Cloud Access Token</label>
+      <input id="auth-token-input" class="field-input" type="password" autocomplete="current-password" placeholder="Paste your Relay Cloud token…" required>
+      <p id="auth-error" class="error-text" role="alert" hidden></p>
+      <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px">
+        <button id="auth-submit-btn" class="btn btn-primary" type="submit">Unlock Workspace ↗</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Main Desktop Shell -->
+  <div id="app-shell" class="app-shell">
+
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand-link" href="/app" id="brand-home">
+        <img class="brand-logo" src="/static/relay-logo.png" alt="Relay">
+        <span class="brand-word">relay<span class="dot">.</span></span>
+        <span class="brand-tag">Desktop</span>
+      </a>
+
+      <div class="nav-section-label">Workspace</div>
+      <nav class="nav-list">
+        <button type="button" class="nav-btn active" data-tab="library" id="nav-library">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></svg>
+          <span>Library</span>
+          <span class="nav-badge" id="badge-library">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="deliver" id="nav-deliver">
+          <svg viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          <span>Deliver</span>
+          <span class="nav-badge" id="badge-deliver" hidden>0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="studio" id="nav-studio">
+          <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5"/></svg>
+          <span>Studio</span>
+          <span class="nav-badge" id="badge-studio" hidden>0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="campaigns" id="nav-campaigns">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+          <span>Campaigns</span>
+          <span class="nav-badge danger" id="badge-campaigns" hidden>0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="analytics" id="nav-analytics">
+          <svg viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+          <span>Analytics</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="settings" id="nav-settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <div id="sidebar-pinned" class="pinned-mini" hidden>
+        <div class="pinned-mini-label">Active Campaign</div>
+        <div id="sidebar-pinned-title" class="pinned-mini-title"></div>
+      </div>
+
+      <div class="sidebar-status">
+        <span id="conn-dot" class="status-dot"></span>
+        <span id="conn-label">Connecting…</span>
+      </div>
+    </aside>
+
+    <!-- Main Right Workspace -->
+    <div class="workspace">
+
+      <!-- Sticky Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="topbar-title" class="topbar-title">Library</h1>
+          <span id="topbar-sub" class="topbar-sub">Synced with Relay Cloud &amp; iOS</span>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="topbar-channel-pill" class="channel-pill" hidden title="Switch active Instagram / YouTube channel">
+            <span class="channel-dot"></span>
+            <span id="topbar-channel-label" class="channel-label">Channel</span>
+            <span id="topbar-channel-count" class="channel-count" hidden>2</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+          <button type="button" id="topbar-music-btn" class="btn btn-secondary btn-sm" title="Manage offloaded music tracks">♪ Music</button>
+          <button type="button" id="topbar-alerts-btn" class="btn-icon" title="New Campaign Alerts" aria-label="Campaign alerts">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span id="topbar-bell-dot" class="bell-dot" hidden>0</span>
+          </button>
+          <button type="button" id="topbar-refresh-btn" class="btn-icon" title="Refresh live state" aria-label="Refresh">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button type="button" id="topbar-upload-btn" class="btn btn-primary btn-sm">＋ Upload Clip</button>
+        </div>
+      </header>
+
+      <main class="content-wrap">
+
+        <!-- ==================== TAB 1: LIBRARY ==================== -->
+        <section id="panel-library" class="tab-panel active">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Total Clips</div>
+              <div id="kpi-total" class="kpi-value">0</div>
+              <div class="kpi-sub">in synced Relay library</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Ready to Post</div>
+              <div id="kpi-ready" class="kpi-value accent">0</div>
+              <div class="kpi-sub">prepared vertical exports</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Published</div>
+              <div id="kpi-published" class="kpi-value live">0</div>
+              <div class="kpi-sub">posted across channels</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Needs Cross-Post / Check</div>
+              <div id="kpi-attention" class="kpi-value danger">0</div>
+              <div id="kpi-auto-sub" class="kpi-sub">IG posted · missing TT/YT</div>
+            </div>
+          </div>
+
+          <div class="toolbar-row">
+            <div class="pill-group" id="lib-filter-pills">
+              <button type="button" class="pill-tab active" data-lib-filter="all">All <span class="cnt" data-lib-cnt="all">0</span></button>
+              <button type="button" class="pill-tab" data-lib-filter="ready">Ready <span class="cnt" data-lib-cnt="ready">0</span></button>
+              <button type="button" class="pill-tab" data-lib-filter="scheduled">Scheduled <span class="cnt" data-lib-cnt="scheduled">0</span></button>
+              <button type="button" class="pill-tab" data-lib-filter="published">Published <span class="cnt" data-lib-cnt="published">0</span></button>
+              <button type="button" class="pill-tab" data-lib-filter="attention">Attention <span class="cnt" data-lib-cnt="attention">0</span></button>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input type="search" id="lib-search" class="search-input" placeholder="Search title, filename, #tag…">
+              <button type="button" id="lib-schedule-all" class="btn btn-secondary btn-sm" hidden>Schedule All Ready</button>
+              <button type="button" id="lib-clear-finished" class="btn btn-ghost btn-sm" hidden>Clear Finished</button>
+              <button type="button" id="lib-clear-all" class="btn btn-danger btn-sm" hidden>Clear All</button>
+            </div>
+          </div>
+
+          <div id="lib-account-bar" class="pill-group" style="margin-bottom:14px" hidden></div>
+          <div id="lib-grid" class="clip-grid"></div>
+          <div id="lib-empty" class="empty-box" hidden>
+            <h3>Your Relay library is clean</h3>
+            <p>Upload a finished vertical MP4 or render clips inside Clip Studio — everything syncs instantly with your iOS app.</p>
+            <div style="margin-top:14px;display:flex;justify-content:center;gap:10px">
+              <button type="button" class="btn btn-primary" id="lib-empty-upload">＋ Upload Clip</button>
+              <button type="button" class="btn btn-secondary" id="lib-empty-studio">Open Clip Studio</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: DELIVER ==================== -->
+        <section id="panel-deliver" class="tab-panel">
+          <div class="deliver-summary-bar">
+            <div class="deliver-summary-top">
+              <div class="deliver-summary-pills">
+                <button type="button" id="deliver-handsfree-btn" class="handsfree-pill">
+                  <span class="status-dot offline" id="deliver-hf-dot"></span>
+                  <span id="deliver-hf-label">Hands-Free IG: OFF</span>
+                </button>
+                <span class="tag-pill ready" id="deliver-slots-summary">1st World US+EU · 17:00 · 19:30 · 22:00 SAST</span>
+                <span class="tag-pill danger" id="deliver-crosspost-summary" hidden>0 clips need TikTok / YouTube</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button type="button" id="deliver-autoqueue-btn" class="btn btn-primary btn-sm">⚡ Auto-Queue Unscheduled</button>
+                <button type="button" id="deliver-toggle-controls" class="btn btn-secondary btn-sm">Schedule Controls ▾</button>
+              </div>
+            </div>
+
+            <div id="deliver-controls-drawer" class="deliver-controls-drawer" hidden>
+              <div>
+                <label class="field-label" for="deliver-preset-select">1st-World Schedule Preset (SAST)</label>
+                <select id="deliver-preset-select" class="field-select"></select>
+                <p id="deliver-preset-note" class="muted" style="font-size:11.5px;margin:6px 0 0"></p>
+              </div>
+              <div>
+                <label class="field-label" for="deliver-slots-input">Daily Posting Slots (SAST, 24h comma-separated)</label>
+                <div style="display:flex;gap:8px">
+                  <input id="deliver-slots-input" class="field-input" placeholder="17:00, 19:30, 22:00">
+                  <button type="button" id="deliver-save-slots-btn" class="btn btn-secondary btn-sm">Save</button>
+                </div>
+                <p class="muted" style="font-size:11.5px;margin:6px 0 0">Clips scheduled for Instagram auto-publish on the server; red-glow cards remind you to cross-post to TikTok &amp; YouTube Shorts.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="toolbar-row">
+            <div class="pill-group" id="deliver-filter-pills">
+              <button type="button" class="pill-tab active" data-deliver-filter="up_next">Up Next <span class="cnt" data-del-cnt="up_next">0</span></button>
+              <button type="button" class="pill-tab" data-deliver-filter="due">Due / Needs TT &amp; YT <span class="cnt" data-del-cnt="due">0</span></button>
+              <button type="button" class="pill-tab" data-deliver-filter="posted">Posted <span class="cnt" data-del-cnt="posted">0</span></button>
+            </div>
+            <div id="deliver-account-bar" class="pill-group" hidden></div>
+          </div>
+
+          <div id="deliver-list" class="deliver-list"></div>
+          <div id="deliver-empty" class="empty-box" hidden>
+            <h3>No clips in this Deliver view</h3>
+            <p>Upload or render clips into Library, then tap <strong>Auto-Queue Unscheduled</strong> to slot them across your 1st-world Tier-1 posting windows.</p>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: STUDIO ==================== -->
+        <section id="panel-studio" class="tab-panel">
+          <div class="panel-card">
+            <div class="panel-head">
+              <div>
+                <h3>Import Source Video to Clip Studio</h3>
+                <span class="muted" style="font-size:12.5px">Paste a YouTube, Frame.io, Google Drive, or direct MP4 URL — or upload a local video file.</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="studio-upload-file-btn" class="btn btn-secondary btn-sm">⬆ Upload MP4 File</button>
+                <button type="button" id="studio-clear-sent-btn" class="btn btn-ghost btn-sm" hidden>Clear Sent</button>
+              </div>
+            </div>
+            <form id="studio-import-url-form" style="display:grid;grid-template-columns:1fr 220px 110px 110px auto;gap:10px;align-items:end">
+              <div>
+                <label class="field-label" for="studio-url-input">Video / Frame.io / YouTube URL</label>
+                <input id="studio-url-input" class="field-input" type="url" placeholder="https://youtube.com/watch?v=… or Frame.io / Drive link" required>
+              </div>
+              <div>
+                <label class="field-label" for="studio-campaign-select">Attach Campaign (optional)</label>
+                <select id="studio-campaign-select" class="field-select"><option value="">No campaign</option></select>
+              </div>
+              <div>
+                <label class="field-label" for="studio-start-trim">Start (opt)</label>
+                <input id="studio-start-trim" class="field-input" placeholder="11:44">
+              </div>
+              <div>
+                <label class="field-label" for="studio-end-trim">End (opt)</label>
+                <input id="studio-end-trim" class="field-input" placeholder="16:28">
+              </div>
+              <button type="submit" id="studio-import-btn" class="btn btn-primary">Import &amp; Prep</button>
+            </form>
+            <input type="file" id="studio-file-input" accept="video/mp4,.mp4,.mov,.m4v" hidden>
+            <p id="studio-import-status" class="muted" style="font-size:12px;margin:8px 0 0" hidden></p>
+          </div>
+
+          <div class="studio-split">
+            <div class="panel-card" style="padding:14px">
+              <div class="panel-head" style="margin-bottom:10px">
+                <h3>Sources (<span id="studio-source-count">0</span>)</h3>
+                <button type="button" id="studio-refresh-btn" class="btn btn-ghost btn-xs">Refresh</button>
+              </div>
+              <div id="studio-sources-list"></div>
+              <p id="studio-sources-empty" class="muted" style="font-size:12.5px;margin:8px 0 0" hidden>No studio sources yet. Import a link or MP4 above.</p>
+            </div>
+
+            <div id="studio-detail-pane">
+              <div id="studio-detail-empty" class="empty-box">
+                <h3>Select a source video</h3>
+                <p>Relay Studio automatically finds tight 12–22s viral hooks, prevents cliffhanger endings, applies scene-cut hybrid tight + wide-action framing, and flashes a TikTok-safe opening hook banner.</p>
+              </div>
+              <div id="studio-detail-body" hidden></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 4: CAMPAIGNS ==================== -->
+        <section id="panel-campaigns" class="tab-panel">
+          <div class="toolbar-row">
+            <div class="pill-group" id="camp-mode-pills">
+              <button type="button" class="pill-tab active" data-camp-mode="discover">Discover Campaigns</button>
+              <button type="button" class="pill-tab" data-camp-mode="scout">Inspiration Scout</button>
+              <button type="button" class="pill-tab" data-camp-mode="pinned">Pinned Brief</button>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" id="camp-alerts-open-btn" class="btn btn-secondary btn-sm">🔔 Campaign Alerts</button>
+              <button type="button" id="camp-refresh-btn" class="btn btn-primary btn-sm">Refresh Campaigns</button>
+            </div>
+          </div>
+
+          <!-- Sub-view A: Discover -->
+          <div id="camp-view-discover">
+            <div class="toolbar-row" style="margin-bottom:10px">
+              <div class="pill-group" id="camp-source-pills">
+                <button type="button" class="pill-tab active" data-camp-source="all">All <span class="cnt" data-src-cnt="all">0</span></button>
+                <button type="button" class="pill-tab" data-camp-source="content_rewards">Content Rewards <span class="cnt" data-src-cnt="content_rewards">0</span></button>
+                <button type="button" class="pill-tab vyro" data-camp-source="vyro">Vyro <span class="cnt" data-src-cnt="vyro">0</span></button>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <select id="camp-status-filter" class="field-select" style="width:auto;padding:7px 11px">
+                  <option value="all">All Statuses</option>
+                  <option value="open">Open Only</option>
+                  <option value="locked">Locked Only</option>
+                </select>
+                <select id="camp-sort-select" class="field-select" style="width:auto;padding:7px 11px">
+                  <option value="open_first">Open First</option>
+                  <option value="highest_rate">Highest Pay / 1K</option>
+                  <option value="most_budget">Most Budget Left</option>
+                  <option value="newest">Newly Released</option>
+                </select>
+                <input type="search" id="camp-search" class="search-input" placeholder="Search creator, title, topic…">
+              </div>
+            </div>
+
+            <div class="pill-group" id="camp-cat-pills" style="margin-bottom:16px"></div>
+            <p id="camp-status-line" class="muted" style="font-size:12px;margin:0 0 14px"></p>
+            <div id="camp-grid" class="campaign-grid"></div>
+            <div id="camp-empty" class="empty-box" hidden>
+              <h3>No campaigns match those filters</h3>
+              <p>Try clearing your search or switching source / status filters.</p>
+            </div>
+          </div>
+
+          <!-- Sub-view B: Inspiration Scout -->
+          <div id="camp-view-scout" hidden>
+            <div class="panel-card">
+              <form id="scout-form" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+                <input id="scout-query" class="field-input" style="flex:1;min-width:220px" placeholder="Search viral Shorts &amp; TikTok hooks (e.g. mrbeast tastebuds cook kitchen)…" required>
+                <select id="scout-platform" class="field-select" style="width:auto">
+                  <option value="all">All Platforms</option>
+                  <option value="youtube">YouTube Shorts</option>
+                  <option value="tiktok">TikTok</option>
+                </select>
+                <select id="scout-sort" class="field-select" style="width:auto">
+                  <option value="relevant">Most Relevant</option>
+                  <option value="recent">Recent / Fresh</option>
+                  <option value="views">Most Viewed</option>
+                </select>
+                <button type="submit" id="scout-run-btn" class="btn btn-primary">Run Live Scout</button>
+              </form>
+            </div>
+            <p id="scout-status" class="muted" style="font-size:12.5px;margin:0 0 12px"></p>
+            <div id="scout-grid" class="scout-grid"></div>
+          </div>
+
+          <!-- Sub-view C: Pinned Campaign -->
+          <div id="camp-view-pinned" hidden>
+            <div id="pinned-detail-box"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 5: ANALYTICS ==================== -->
+        <section id="panel-analytics" class="tab-panel">
+          <div class="toolbar-row">
+            <div class="pill-group">
+              <button type="button" class="pill-tab active" data-an-plat="instagram">◎ Instagram Reels</button>
+              <button type="button" class="pill-tab" data-an-plat="youtube">▶ YouTube Shorts</button>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <div id="an-channel-pills" class="pill-group"></div>
+              <select id="an-sort" class="field-select" style="width:auto;padding:7px 11px">
+                <option value="recent">Newest Post</option>
+                <option value="views">Most Views</option>
+                <option value="likes">Most Likes</option>
+                <option value="comments">Most Comments</option>
+              </select>
+              <button type="button" id="an-refresh-btn" class="btn btn-primary btn-sm">Refresh Stats</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Tracked Videos</div>
+              <div id="an-kpi-videos" class="kpi-value">0</div>
+              <div id="an-kpi-account" class="kpi-sub">Select a connected channel</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Total Views</div>
+              <div id="an-kpi-views" class="kpi-value accent">—</div>
+              <div id="an-cov-views" class="kpi-sub">cumulative snapshot</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Total Likes</div>
+              <div id="an-kpi-likes" class="kpi-value live">—</div>
+              <div id="an-cov-likes" class="kpi-sub">cumulative snapshot</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Total Comments</div>
+              <div id="an-kpi-comments" class="kpi-value">—</div>
+              <div id="an-cov-comments" class="kpi-sub">cumulative snapshot</div>
+            </div>
+          </div>
+
+          <p id="an-note" class="muted" style="font-size:12px;margin:0 0 12px"></p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Video</th>
+                  <th>Status</th>
+                  <th>Views</th>
+                  <th>Likes</th>
+                  <th>Comments</th>
+                  <th>Updated</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="an-tbody"></tbody>
+            </table>
+          </div>
+          <div id="an-empty" class="empty-box" style="margin-top:14px" hidden>
+            <h3>No tracked posts on this channel yet</h3>
+            <p>Once Relay posts to this Instagram or YouTube channel, live performance metrics appear here automatically.</p>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 6: SETTINGS ==================== -->
+        <section id="panel-settings" class="tab-panel">
+          <div class="settings-grid">
+            <!-- Connected Accounts -->
+            <div class="panel-card">
+              <div class="panel-head">
+                <div>
+                  <h3>Connected Channels</h3>
+                  <span class="muted" style="font-size:12px">Switch active default channels or connect multiple YouTube &amp; Instagram accounts.</span>
+                </div>
+              </div>
+
+              <div class="field-label">Instagram Reels Accounts</div>
+              <div id="set-ig-list"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 16px">
+                <button type="button" id="set-connect-ig" class="btn btn-secondary btn-sm">＋ Connect Instagram</button>
+                <button type="button" id="set-toggle-ig-quick" class="btn btn-ghost btn-sm">Quick Token</button>
+              </div>
+              <div id="set-ig-quick-box" class="panel-card" style="background:var(--input-bg);padding:12px" hidden>
+                <label class="field-label" for="set-ig-token">Instagram User Access Token</label>
+                <input id="set-ig-token" class="field-input" type="password" placeholder="Paste long-lived Meta token…">
+                <label class="field-label" for="set-ig-acc-id">IG Account ID (optional)</label>
+                <input id="set-ig-acc-id" class="field-input" placeholder="Optional numeric IG user ID">
+                <div style="margin-top:10px;display:flex;justify-content:flex-end">
+                  <button type="button" id="set-save-ig-quick" class="btn btn-primary btn-sm">Save IG Token</button>
+                </div>
+              </div>
+
+              <div class="field-label">YouTube Shorts Channels</div>
+              <div id="set-yt-list"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+                <button type="button" id="set-connect-yt" class="btn btn-secondary btn-sm">＋ Add YouTube Channel</button>
+              </div>
+            </div>
+
+            <!-- Publishing & Schedule Defaults -->
+            <div class="panel-card">
+              <div class="panel-head">
+                <h3>Publishing &amp; 1st-World Schedule</h3>
+                <button type="button" id="set-save-pub" class="btn btn-primary btn-sm">Save Defaults</button>
+              </div>
+
+              <label class="field-label" for="set-preset">Target Audience Schedule Preset</label>
+              <select id="set-preset" class="field-select"></select>
+              <p id="set-preset-note" class="muted" style="font-size:11.5px;margin:5px 0 10px"></p>
+
+              <label class="field-label" for="set-slots">Auto-Schedule Times (SAST, 24h comma-separated)</label>
+              <input id="set-slots" class="field-input" placeholder="17:00, 19:30, 22:00">
+
+              <div style="margin-top:12px">
+                <label class="toggle-row">
+                  <span><strong>Enable Live Posting (Hands-Free Armed)</strong><small>Allows scheduled Instagram Reels &amp; manual direct submissions to publish live.</small></span>
+                  <input type="checkbox" id="set-armed">
+                </label>
+                <label class="toggle-row">
+                  <span><strong>Auto-Publish Right After Upload</strong><small>Immediately publish new clips to default destinations instead of holding in Ready.</small></span>
+                  <input type="checkbox" id="set-auto">
+                </label>
+                <label class="toggle-row">
+                  <span><strong>YouTube Shorts as Unlisted</strong><small>Recommended until Google YouTube API Audit completes (tap Public in YT Studio).</small></span>
+                  <input type="checkbox" id="set-yt-unlisted">
+                </label>
+                <label class="toggle-row">
+                  <span><strong>Auto-Blend Meta Trending Audio on IG</strong><small>Keep OFF for clean native original audio (recommended for consistent IG Reels reach).</small></span>
+                  <input type="checkbox" id="set-ig-auto-audio">
+                </label>
+              </div>
+            </div>
+
+            <!-- AI Brain -->
+            <div class="panel-card">
+              <div class="panel-head">
+                <h3>AI Brain (BYOK)</h3>
+                <div style="display:flex;gap:8px">
+                  <button type="button" id="set-test-ai" class="btn btn-secondary btn-sm">Test AI</button>
+                  <button type="button" id="set-save-ai" class="btn btn-primary btn-sm">Save AI</button>
+                </div>
+              </div>
+              <p id="set-ai-status" class="muted" style="font-size:12px;margin:0 0 10px"></p>
+              <div class="two-col">
+                <div>
+                  <label class="field-label" for="set-ai-provider">Active Provider</label>
+                  <select id="set-ai-provider" class="field-select">
+                    <option value="groq">Groq (Fast · GPT-OSS 120B)</option>
+                    <option value="gemini">Google Gemini</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="set-ai-model">Model</label>
+                  <select id="set-ai-model" class="field-select"></select>
+                </div>
+              </div>
+              <label class="field-label" for="set-ai-key">API Key (leave blank to keep saved key)</label>
+              <input id="set-ai-key" class="field-input" type="password" placeholder="Paste Groq or Gemini API key…">
+              <label class="toggle-row" style="margin-top:8px">
+                <span><strong>Viral Shorts Baseline Rules</strong><small>Enforces tight 12–22s hooks, zero cliffhanger endings, and 3rd-person banners.</small></span>
+                <input type="checkbox" id="set-ai-viral" checked>
+              </label>
+              <label class="toggle-row">
+                <span><strong>Groq Whisper Large v3 Turbo</strong><small>Ultra-fast cloud word-level transcription for Clip Studio.</small></span>
+                <input type="checkbox" id="set-ai-whisper" checked>
+              </label>
+            </div>
+
+            <!-- Drive Sync, Storage & Session -->
+            <div class="panel-card">
+              <div class="panel-head">
+                <h3>Cloud Backup, Storage &amp; Session</h3>
+                <button type="button" id="set-drive-sync" class="btn btn-secondary btn-sm">Sync Google Drive</button>
+              </div>
+              <p id="set-storage-text" class="muted" style="font-size:13px;margin:0 0 14px">Checking server storage…</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" id="set-open-music" class="btn btn-secondary btn-sm">♪ Open Music Library</button>
+                <button type="button" id="set-open-alerts" class="btn btn-secondary btn-sm">🔔 Campaign Alerts</button>
+                <a class="btn btn-ghost btn-sm" href="/setup" target="_blank" rel="noopener noreferrer">OAuth Setup Guide ↗</a>
+                <button type="button" id="set-signout" class="btn btn-danger btn-sm" hidden>Lock / Sign Out</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Video Preview Modal -->
+  <dialog id="modal-preview" class="modal modal-narrow">
+    <div class="modal-header">
+      <h2 id="preview-title">Video Preview</h2>
+      <button type="button" class="modal-close" data-close="modal-preview" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body" style="padding:14px;text-align:center">
+      <video id="preview-video" controls playsinline style="width:100%;max-height:68vh;border-radius:12px;background:#040705"></video>
+    </div>
+  </dialog>
+
+  <!-- Upload Clip Modal -->
+  <dialog id="modal-upload" class="modal">
+    <form id="upload-form">
+      <div class="modal-header">
+        <h2>Upload Finished Clip to Library</h2>
+        <button type="button" class="modal-close" data-close="modal-upload" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="dropzone" id="upload-dropzone">
+          <strong id="upload-filename">Drop a vertical MP4 here or click to browse</strong>
+          <div class="muted" style="font-size:12px;margin-top:4px">1080×1920 H.264 MP4 · Up to 1 GB · Streams directly without re-encoding</div>
+          <input type="file" id="upload-file" accept="video/mp4,.mp4,.mov,.m4v" required>
+        </label>
+        <label class="field-label" for="upload-desc">Clip Title / Context</label>
+        <input id="upload-desc" class="field-input" maxlength="220" placeholder="e.g. MrBeast Tried Slicing Salmon With a Katana">
+        <label class="field-label" for="upload-campaign">Attach Campaign (optional)</label>
+        <select id="upload-campaign" class="field-select"><option value="">No campaign</option></select>
+        <p id="upload-progress" class="muted" style="font-size:12.5px;margin:10px 0 0" hidden></p>
+        <p id="upload-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="modal-upload">Cancel</button>
+        <button type="submit" id="upload-submit" class="btn btn-primary">Upload to Library</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Clip Metadata & AI Titles Modal -->
+  <dialog id="modal-edit" class="modal modal-wide">
+    <form id="edit-form">
+      <div class="modal-header">
+        <h2>Edit Post Details &amp; Captions</h2>
+        <button type="button" class="modal-close" data-close="modal-edit" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="edit-clip-id">
+        <div style="display:grid;grid-template-columns:150px 1fr;gap:18px;align-items:start">
+          <div>
+            <img id="edit-cover-img" alt="Clip cover" style="width:150px;aspect-ratio:9/16;object-fit:cover;border-radius:10px;border:1px solid var(--border)">
+            <label class="field-label" for="edit-cover-time">Cover Frame (s)</label>
+            <input id="edit-cover-time" class="field-input" type="number" min="0" step="0.1" value="1.5">
+            <label style="display:flex;align-items:center;gap:7px;font-size:12px;margin-top:8px;color:var(--text-muted)">
+              <input type="checkbox" id="edit-plain-cover"> Clean cover (no text)
+            </label>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+              <span class="muted" style="font-size:12px">Tailor titles &amp; hashtags per platform (IG max 3 hashtags).</span>
+              <button type="button" id="edit-ai-titles-btn" class="btn btn-secondary btn-xs">✨ Generate AI Titles</button>
+            </div>
+            <label class="field-label" for="edit-cover-text">Cover Headline</label>
+            <input id="edit-cover-text" class="field-input" maxlength="65">
+            <label class="field-label" for="edit-yt-title">YouTube Shorts Title (max 100 chars)</label>
+            <input id="edit-yt-title" class="field-input" maxlength="100" required>
+            <label class="field-label" for="edit-yt-desc">YouTube Description</label>
+            <textarea id="edit-yt-desc" class="field-textarea" rows="3" maxlength="5000" required></textarea>
+            <label class="field-label" for="edit-ig-title">Instagram Reels Caption</label>
+            <textarea id="edit-ig-title" class="field-textarea" rows="3" maxlength="2200" required></textarea>
+            <label class="field-label" for="edit-tt-title">TikTok Caption</label>
+            <textarea id="edit-tt-title" class="field-textarea" rows="2" maxlength="2200" required></textarea>
+          </div>
+        </div>
+        <p id="edit-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="modal-edit">Cancel</button>
+        <button type="submit" id="edit-save-btn" class="btn btn-primary">Save Changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Clip Audio Modal (Matches iOS Default Native Mix + Optional Meta IG Sound) -->
+  <dialog id="modal-audio" class="modal">
+    <form id="audio-form">
+      <div class="modal-header">
+        <h2>Clip Audio &amp; Background Music</h2>
+        <button type="button" class="modal-close" data-close="modal-audio" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="audio-clip-id">
+        <p id="audio-clip-title" class="muted" style="font-size:12.5px;margin:0 0 12px"></p>
+
+        <div class="panel-card" style="background:var(--surface-alt);margin-bottom:14px">
+          <h3>1. Native Relay Baked-In Mix (Recommended)</h3>
+          <p class="muted" style="font-size:12px;margin:0 0 10px">Posts cleanly as Original Audio on Instagram Reels (avoids Meta trending audio zero-view issues).</p>
+          <label class="field-label" for="audio-track-select">Offloaded Track from Music Library</label>
+          <select id="audio-track-select" class="field-select"></select>
+          <div class="two-col" style="margin-top:8px">
+            <div>
+              <label class="field-label" for="audio-clip-vol">Clip Volume (<span id="audio-clip-vol-val">100%</span>)</label>
+              <input id="audio-clip-vol" type="range" min="0" max="150" step="5" value="100" style="width:100%">
+            </div>
+            <div>
+              <label class="field-label" for="audio-bg-vol">Music Volume (<span id="audio-bg-vol-val">20%</span>)</label>
+              <input id="audio-bg-vol" type="range" min="0" max="100" step="1" value="20" style="width:100%">
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:10px">
+            <input type="checkbox" id="audio-duck" checked> Auto-duck music under speech
+          </label>
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <button type="button" id="audio-apply-mix-btn" class="btn btn-primary btn-sm">Apply Native Mix</button>
+            <button type="button" id="audio-remove-mix-btn" class="btn btn-danger btn-sm" hidden>Restore Original Audio</button>
+          </div>
+        </div>
+
+        <div class="panel-card" style="background:var(--surface-alt);margin-bottom:0">
+          <h3>2. Optional Meta Instagram Sound Overlay</h3>
+          <label class="toggle-row" style="border-top:0;padding:4px 0 8px">
+            <span><strong>Enable Meta API Trending Audio</strong><small>Keep OFF for standard native Original Audio.</small></span>
+            <input type="checkbox" id="audio-ig-enabled">
+          </label>
+          <button type="button" id="audio-save-ig-btn" class="btn btn-secondary btn-sm">Save IG Audio Setting</button>
+        </div>
+        <p id="audio-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="modal-audio">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Schedule Slot Modal -->
+  <dialog id="modal-schedule" class="modal modal-narrow">
+    <form id="schedule-form">
+      <div class="modal-header">
+        <h2>Schedule Delivery Slot</h2>
+        <button type="button" class="modal-close" data-close="modal-schedule" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="sched-clip-id">
+        <p id="sched-clip-name" class="muted" style="font-size:12.5px;margin:0 0 10px"></p>
+        <label class="field-label" for="sched-datetime">Date &amp; Time (SAST)</label>
+        <input id="sched-datetime" class="field-input" type="datetime-local" required>
+        <div class="pill-group" style="margin-top:10px">
+          <button type="button" class="btn btn-secondary btn-xs" data-slot-time="17:00">17:00 · 10am EST</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-slot-time="19:30">19:30 · 12:30 EST</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-slot-time="22:00">22:00 · 3pm EST</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-slot-time="01:00">01:00 · US Prime</button>
+        </div>
+        <label class="toggle-row" style="margin-top:12px">
+          <span><strong>Auto-Post to Instagram at Slot</strong><small>Hands-Free IG posts automatically when due.</small></span>
+          <input type="checkbox" id="sched-auto-ig" checked>
+        </label>
+        <p id="sched-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="sched-clear-btn" class="btn btn-danger btn-sm" style="margin-right:auto">Clear Slot</button>
+        <button type="button" class="btn btn-ghost" data-close="modal-schedule">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Slot</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Mark Posted Modal -->
+  <dialog id="modal-mark-posted" class="modal modal-narrow">
+    <form id="mark-posted-form">
+      <div class="modal-header">
+        <h2 id="mark-posted-heading">Mark Posted</h2>
+        <button type="button" class="modal-close" data-close="modal-mark-posted" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="mark-clip-id">
+        <input type="hidden" id="mark-platform">
+        <p id="mark-clip-name" class="muted" style="font-size:12.5px;margin:0 0 10px"></p>
+        <label class="field-label" for="mark-url">Live Post URL (optional)</label>
+        <input id="mark-url" class="field-input" type="url" placeholder="https://tiktok.com/@… or https://youtube.com/shorts/…">
+        <p id="mark-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="modal-mark-posted">Cancel</button>
+        <button type="submit" class="btn btn-live">Confirm Posted ✓</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Quick Channel Switcher Modal -->
+  <dialog id="modal-switcher" class="modal modal-narrow">
+    <div class="modal-header">
+      <h2>Switch Active Channel</h2>
+      <button type="button" class="modal-close" data-close="modal-switcher" aria-label="Close">×</button>
+    </div>
+    <div id="switcher-body" class="modal-body"></div>
+    <div class="modal-footer">
+      <button type="button" id="switcher-manage-btn" class="btn btn-secondary btn-sm">Manage in Settings</button>
+      <button type="button" class="btn btn-primary btn-sm" data-close="modal-switcher">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Music Library Modal -->
+  <dialog id="modal-music-lib" class="modal">
+    <div class="modal-header">
+      <h2>Music Library</h2>
+      <button type="button" class="modal-close" data-close="modal-music-lib" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <label class="dropzone" style="display:block;margin-bottom:14px">
+        <strong id="music-upload-label">Drop MP3 / WAV / M4A files here or click to offload</strong>
+        <div class="muted" style="font-size:12px;margin-top:4px">Saved on Relay Cloud for native clip mixing</div>
+        <input type="file" id="music-file-input" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac" multiple>
+      </label>
+      <div id="music-lib-list"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-primary btn-sm" data-close="modal-music-lib">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Campaign Alerts Modal (Matches iOS Clean Bell Page) -->
+  <dialog id="modal-alerts" class="modal">
+    <div class="modal-header">
+      <h2>🔔 New Campaign Alerts</h2>
+      <button type="button" class="modal-close" data-close="modal-alerts" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="pill-group" style="margin-bottom:14px">
+        <button type="button" class="pill-tab active" data-alerts-tab="drops">Recent Drops</button>
+        <button type="button" class="pill-tab" data-alerts-tab="setup">Alert Settings</button>
+      </div>
+
+      <div id="alerts-pane-drops">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+          <span id="alerts-status-meta" class="muted" style="font-size:12px"></span>
+          <div style="display:flex;gap:8px">
+            <button type="button" id="alerts-check-now" class="btn btn-primary btn-xs">Check Now</button>
+            <button type="button" id="alerts-test-ping" class="btn btn-secondary btn-xs">Send Test Ping</button>
+          </div>
+        </div>
+        <div id="alerts-drops-list"></div>
+      </div>
+
+      <form id="alerts-pane-setup" hidden>
+        <label class="toggle-row">
+          <span><strong>Watch for New Campaigns Automatically</strong><small>Monitors Content Rewards &amp; Vyro in the background.</small></span>
+          <input type="checkbox" id="al-enabled">
+        </label>
+        <div class="two-col" style="margin:8px 0">
+          <div>
+            <label class="field-label" for="al-interval">Check Interval</label>
+            <select id="al-interval" class="field-select">
+              <option value="10">Every 10 min</option>
+              <option value="15">Every 15 min</option>
+              <option value="30">Every 30 min</option>
+              <option value="60">Every 60 min</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="al-min-rate">Minimum Rate / 1K</label>
+            <select id="al-min-rate" class="field-select">
+              <option value="0">Any rate</option>
+              <option value="1">$1.00+</option>
+              <option value="1.5">$1.50+</option>
+              <option value="2">$2.00+</option>
+            </select>
+          </div>
+        </div>
+        <label class="toggle-row">
+          <span><strong>iPhone Push Alerts</strong><small id="al-push-sub">Sends instant push pings to your Expo Relay app.</small></span>
+          <input type="checkbox" id="al-push">
+        </label>
+        <label class="toggle-row">
+          <span><strong>Email Alerts</strong><small>Send new campaign drops to your inbox.</small></span>
+          <input type="checkbox" id="al-email">
+        </label>
+        <label class="field-label" for="al-email-to">Recipient Email</label>
+        <input id="al-email-to" class="field-input" type="email" placeholder="you@example.com">
+        <label class="toggle-row" style="margin-top:8px">
+          <span><strong>Skip Locked Vyro Campaigns</strong><small>Only ping when Vyro campaigns are open (or unlock).</small></span>
+          <input type="checkbox" id="al-skip-locked">
+        </label>
+        <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px">
+          <button type="submit" id="al-save-btn" class="btn btn-primary btn-sm">Save Alert Settings</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Campaign Detail Modal -->
+  <dialog id="modal-campaign" class="modal modal-wide">
+    <div class="modal-header">
+      <h2 id="camp-modal-title">Campaign Details</h2>
+      <button type="button" class="modal-close" data-close="modal-campaign" aria-label="Close">×</button>
+    </div>
+    <div id="camp-modal-body" class="modal-body"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="modal-campaign">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Toast -->
+  <div id="toast" role="status" hidden></div>
+
+</body>
+</html>

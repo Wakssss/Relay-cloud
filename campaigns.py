@@ -663,7 +663,7 @@ def install_campaigns(app,store,vault=None,drive_sync=None):
     app.extensions['run_campaign_alerts']=monitor.poll_if_due
 
     @app.get('/campaigns')
-    def campaigns_page():return send_file(Path(__file__).parent/'static'/'campaigns.html')
+    def campaigns_page():return send_file(Path(__file__).parent/'static'/'index.html')
 
     def _enrich_listing(res):
         from campaign_scout import parse_campaign_financials

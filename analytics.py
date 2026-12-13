@@ -391,4 +391,4 @@ def install_analytics(app,store,vault,provider_factory):
         return jsonify(ok=True,deleted=True,reset_for_repost=reset_for_repost,clip_id=target_clip['id'] if target_clip else clip_id,video_id=video_id)
 
     @app.get('/analytics')
-    def analytics_page():return send_file(Path(__file__).parent/'static'/'analytics.html')
+    def analytics_page():return send_file(Path(__file__).parent/'static'/'index.html')

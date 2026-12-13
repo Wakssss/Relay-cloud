@@ -1,0 +1,2475 @@
+/* Relay Desktop Web App — Matched 1-to-1 with Relay iOS */
+(() => {
+  "use strict";
+
+  const TOKEN_KEY = "relay_cloud_token_v1";
+  const PINNED_KEY = "relay_pinned_campaign_v1";
+
+  const SCHEDULE_PRESETS = {
+    us_eu: {
+      id: "us_eu",
+      label: "1st World — US + Europe Peak (3/day · Recommended)",
+      slots: ["17:00", "19:30", "22:00"],
+      note: "17:00 SAST (10am EST / 3pm UK) · 19:30 SAST (12:30pm EST / 5:30pm UK) · 22:00 SAST (3pm EST / 8pm UK).",
+    },
+    us_eu_4: {
+      id: "us_eu_4",
+      label: "1st World — US + Europe High Volume (4/day)",
+      slots: ["17:00", "19:30", "22:00", "01:00"],
+      note: "All 3 US+EU overlap peaks plus 01:00 SAST (6pm EST / 3pm PST) for US prime evening.",
+    },
+    us_prime: {
+      id: "us_prime",
+      label: "USA Prime Only (3/day)",
+      slots: ["19:00", "22:00", "01:00"],
+      note: "19:00 SAST (12pm EST / 9am PST) · 22:00 SAST (3pm EST / 12pm PST) · 01:00 SAST (6pm EST / 3pm PST).",
+    },
+    eu_prime: {
+      id: "eu_prime",
+      label: "UK & Europe Prime (3/day)",
+      slots: ["14:00", "18:00", "21:00"],
+      note: "14:00 SAST (12pm UK / 1pm CET) · 18:00 SAST (4pm UK / 5pm CET) · 21:00 SAST (7pm UK / 8pm CET).",
+    },
+    za_local: {
+      id: "za_local",
+      label: "South Africa Local (3/day)",
+      slots: ["08:00", "14:00", "20:00"],
+      note: "Local morning (8am), afternoon (2pm), and evening (8pm) SAST.",
+    },
+  };
+
+  // Exact iOS accountIdentity.ts palettes
+  const ACCOUNT_PALETTES = [
+    { fg: "#b8ff3b", bg: "#1b290a", border: "#486818", dark: "#0c1204" }, // Lime
+    { fg: "#38bdf8", bg: "#0b2535", border: "#1c5d82", dark: "#041520" }, // Cyan
+    { fg: "#a78bfa", bg: "#211638", border: "#4c3575", dark: "#120a24" }, // Violet
+    { fg: "#f472b6", bg: "#331227", border: "#702452", dark: "#1f0716" }, // Rose
+    { fg: "#fbbf24", bg: "#2e220a", border: "#6b4f13", dark: "#1a1203" }, // Amber
+    { fg: "#34d399", bg: "#0b2b20", border: "#1c664c", dark: "#041a12" }, // Emerald
+  ];
+
+  const CAMPAIGN_CATEGORIES = [
+    "All", "Gaming", "Podcasts", "Vlogs & IRL", "Music", "Business", "Sports", "Creators",
+  ];
+
+  const TAB_META = {
+    library: { title: "Library", sub: "Prepared vertical clips synced with Relay Cloud & iOS" },
+    deliver: { title: "Deliver", sub: "Hands-Free IG queue + red-glow TikTok & YouTube cross-post tracker" },
+    studio: { title: "Clip Studio", sub: "Tight 12–22s hooks · anti-cliffhanger endings · hybrid tight+wide reframing" },
+    campaigns: { title: "Campaigns", sub: "Content Rewards & Vyro clipping briefs + live Inspiration Scout" },
+    analytics: { title: "Analytics", sub: "Multi-account video performance across Instagram Reels & YouTube Shorts" },
+    settings: { title: "Settings", sub: "Connected channels, 1st-world schedule slots, AI brain & Drive backup" },
+  };
+
+  const state = {
+    isLocal: ["127.0.0.1", "localhost"].includes(window.location.hostname),
+    token: "",
+    csrf: "",
+    tab: (() => {
+      const p = window.location.pathname.replace(/\/+$/, "");
+      if (p === "/deliver") return "deliver";
+      if (p === "/studio") return "studio";
+      if (p === "/campaigns") return "campaigns";
+      if (p === "/analytics") return "analytics";
+      const h = (window.location.hash || "").replace(/^#/, "");
+      if (["library", "deliver", "studio", "campaigns", "analytics", "settings"].includes(h)) return h;
+      return "library";
+    })(),
+    appState: null,
+    studioState: null,
+    selectedSourceId: null,
+    campaigns: [],
+    campaignsCheckedAt: "",
+    alertsState: null,
+    musicTracks: [],
+    analyticsPlat: "instagram",
+    analyticsAccountId: "",
+    analyticsData: null,
+    libFilter: "all",
+    libSearch: "",
+    libAccountFilter: "all",
+    deliverFilter: "up_next",
+    deliverAccountFilter: "all",
+    campMode: "discover",
+    campSource: "all",
+    campStatus: "all",
+    campSort: "open_first",
+    campCategory: "All",
+    campSearch: "",
+    pinnedCampaign: null,
+    pollTimer: null,
+    studioPollTimer: null,
+  };
+
+  // ---------- Utilities ----------
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) =>
+    String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  let toastTimer = null;
+  function toast(msg, isError = false) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = isError ? "error" : "";
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 4600 : 3000);
+  }
+
+  function hashStr(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+    return h;
+  }
+
+  function fmtDur(sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return "0:00";
+    const m = Math.floor(n / 60);
+    const s = Math.round(n % 60);
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function fmtNum(v) {
+    if (v == null || Number.isNaN(Number(v))) return "—";
+    const n = Number(v);
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return n.toLocaleString();
+  }
+
+  function fmtBytes(b) {
+    if (!b || b <= 0) return "0 MB";
+    const mb = b / (1024 * 1024);
+    return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+  }
+
+  function fmtSlotSast(iso) {
+    if (!iso) return "";
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return "";
+    // Format in Africa/Johannesburg (SAST)
+    try {
+      return new Intl.DateTimeFormat("en-ZA", {
+        timeZone: "Africa/Johannesburg",
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(dt) + " SAST";
+    } catch {
+      return dt.toLocaleString();
+    }
+  }
+
+  function toSastDatetimeLocal(iso) {
+    const dt = iso ? new Date(iso) : new Date(Date.now() + 3600 * 1000);
+    // Shift UTC -> SAST (+2h)
+    const shifted = new Date(dt.getTime() + 2 * 3600 * 1000);
+    return shifted.toISOString().slice(0, 16);
+  }
+
+  function sastLocalToUtcIso(localVal) {
+    // localVal is YYYY-MM-DDTHH:MM interpreted as SAST (+02:00)
+    if (!localVal) return null;
+    const dt = new Date(`${localVal}:00+02:00`);
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
+  }
+
+  function relTime(iso) {
+    if (!iso) return "Not yet";
+    const ts = new Date(iso).getTime();
+    if (Number.isNaN(ts)) return "";
+    const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (sec < 60) return "Just now";
+    const m = Math.floor(sec / 60);
+    if (m < 60) return `${m}m ago`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h ago`;
+    return `${Math.floor(h / 24)}d ago`;
+  }
+
+  async function copyText(text, label = "Copied") {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`${label} copied to clipboard`);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast(`${label} copied to clipboard`);
+    }
+  }
+
+  // ---------- Account Identity (1-to-1 iOS Parity) ----------
+  function getConnectedAccounts(platform) {
+    const as = state.appState;
+    const list = (as?.accounts_list?.[platform] || []).filter((a) => Boolean(a && a.id && a.connected));
+    if (list.length > 0) return list;
+    const single = as?.accounts?.[platform];
+    if (single?.connected) return [{ ...single, id: single.id || single.channel_id || platform, active: true }];
+    return [];
+  }
+
+  function formatAccountLabel(platform, acc) {
+    if (!acc) return platform === "instagram" ? "Instagram" : "YouTube";
+    if (platform === "instagram") {
+      if (acc.username) return `@${String(acc.username).replace(/^@+/, "")}`;
+      return acc.name || acc.id || "Instagram";
+    }
+    return acc.name || (acc.username ? `@${String(acc.username).replace(/^@+/, "")}` : acc.channel_id || acc.id || "YouTube");
+  }
+
+  function getAccountPalette(platform, accountId, accounts) {
+    const id = String(accountId || "").trim();
+    const offset = platform === "youtube" ? 1 : 0;
+    if (accounts && accounts.length > 0 && id) {
+      const idx = accounts.findIndex((a) => String(a.id || a.channel_id || "") === id);
+      if (idx >= 0) return ACCOUNT_PALETTES[(idx + offset) % ACCOUNT_PALETTES.length];
+    }
+    if (!id) return ACCOUNT_PALETTES[offset];
+    return ACCOUNT_PALETTES[(hashStr(`${platform}:${id}`) + offset) % ACCOUNT_PALETTES.length];
+  }
+
+  function palStyle(pal) {
+    return `--acc-fg:${pal.fg};--acc-bg:${pal.bg};--acc-border:${pal.border};--acc-dark:${pal.dark}`;
+  }
+
+  function resolveClipAccount(clip, platform) {
+    const accounts = getConnectedAccounts(platform);
+    const activeAcc = state.appState?.accounts?.[platform];
+    const res = clip.results?.[platform];
+    const delPlat = clip.delivery?.[platform];
+    const explicitId =
+      (platform === "instagram" ? clip.delivery?.ig_account_id : clip.delivery?.yt_account_id) ||
+      clip.target_accounts?.[platform] || "";
+    const postedId = res?.account_id || delPlat?.account_id || "";
+    const postedName = res?.account_name || delPlat?.account_name || "";
+    const resState = String(res?.state || "").toLowerCase();
+    const isPosted = ["published", "complete", "uploaded_unlisted", "uploaded_private"].includes(resState) || delPlat?.status === "posted";
+    const targetId = String(
+      (isPosted ? postedId : "") || explicitId || postedId || accounts.find((a) => a.active)?.id || activeAcc?.id || accounts[0]?.id || ""
+    ).trim();
+    if (!targetId && !postedName && accounts.length === 0) return null;
+    const matched = accounts.find((a) => String(a.id || a.channel_id || "") === targetId);
+    let label = "";
+    if (matched) label = formatAccountLabel(platform, matched);
+    else if (postedName) label = platform === "instagram" && !postedName.startsWith("@") ? `@${postedName}` : postedName;
+    else if (activeAcc?.connected) label = formatAccountLabel(platform, activeAcc);
+    else return null;
+    return { id: targetId, label, palette: getAccountPalette(platform, targetId, accounts), isPosted, isExplicit: Boolean(explicitId) };
+  }
+
+  // ---------- Clip Status Helpers (Exact DeliverScreen.tsx rules) ----------
+  function getIgStatus(c) {
+    const rs = String(c.results?.instagram?.state || "").toLowerCase();
+    if (rs === "published" || rs === "complete" || c.delivery?.instagram?.status === "posted") return "posted";
+    if (rs === "submitting" || rs === "processing" || (c.state === "submitting" && (c.platforms || []).includes("instagram"))) return "posting";
+    if (["blocked", "failed", "uncertain"].includes(rs) || (c.state === "blocked" && (c.platforms || []).includes("instagram"))) return "error";
+    return "idle";
+  }
+  const isIgPosted = (c) => getIgStatus(c) === "posted";
+  const isYtPosted = (c) => c.delivery?.youtube?.status === "posted" || ["published", "complete", "uploaded_unlisted"].includes(String(c.results?.youtube?.state || "").toLowerCase());
+  const isTtPosted = (c) => c.delivery?.tiktok?.status === "posted";
+  const isAllPosted = (c) => isIgPosted(c) && isYtPosted(c) && isTtPosted(c);
+  // Signature Red-Glow Trigger: posted on Instagram, still missing YouTube OR TikTok!
+  const needsCrossPost = (c) => isIgPosted(c) && (!isYtPosted(c) || !isTtPosted(c));
+  const isDueNow = (c) => {
+    const slot = c.delivery?.slot_at || c.scheduled_at;
+    if (!slot || isAllPosted(c)) return false;
+    const t = new Date(slot).getTime();
+    return !Number.isNaN(t) && t <= Date.now();
+  };
+
+  // ---------- API Layer ----------
+  function authHeaders(extra = {}) {
+    const h = { ...extra };
+    if (state.token) {
+      h["Authorization"] = `Bearer ${state.token}`;
+      h["X-Relay-Mobile-Token"] = state.token;
+    }
+    if (state.csrf) {
+      h["X-CSRF-Token"] = state.csrf;
+    }
+    return h;
+  }
+
+  function mediaUrl(path) {
+    if (!state.token) return path;
+    const sep = path.includes("?") ? "&" : "?";
+    return `${path}${sep}token=${encodeURIComponent(state.token)}`;
+  }
+
+  async function apiFetch(path, opts = {}) {
+    const method = opts.method || "GET";
+    const isJson = opts.body !== undefined && !(opts.body instanceof FormData) && !(opts.body instanceof Blob) && typeof opts.body !== "string";
+    const headers = authHeaders({
+      ...(isJson ? { "Content-Type": "application/json" } : {}),
+      ...(opts.headers || {}),
+    });
+    const res = await fetch(path, {
+      method,
+      headers,
+      body: isJson ? JSON.stringify(opts.body) : opts.body,
+    });
+    const txt = await res.text();
+    let data = {};
+    try { data = txt ? JSON.parse(txt) : {}; } catch { data = { raw: txt }; }
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  // ---------- Auth Gate & Boot ----------
+  function showAuthGate(errMsg = "") {
+    $("auth-gate").hidden = false;
+    if (errMsg) {
+      $("auth-error").textContent = errMsg;
+      $("auth-error").hidden = false;
+    } else {
+      $("auth-error").hidden = true;
+    }
+  }
+
+  function hideAuthGate() {
+    $("auth-gate").hidden = true;
+  }
+
+  async function refreshState(silent = false) {
+    try {
+      const st = await apiFetch("/api/state");
+      state.appState = st;
+      if (st.csrf) state.csrf = st.csrf;
+      hideAuthGate();
+      $("conn-dot").classList.remove("offline");
+      $("conn-label").textContent = state.isLocal ? "Local PC · Live" : "Relay Cloud · Live";
+      $("set-signout").hidden = state.isLocal;
+      syncPinnedFromServer();
+      renderTopbar();
+      renderBadges();
+      renderActiveTab();
+      return st;
+    } catch (err) {
+      $("conn-dot").classList.add("offline");
+      $("conn-label").textContent = "Disconnected";
+      if (err.status === 403 && !state.isLocal) {
+        showAuthGate(state.token ? "Token was rejected (403). Paste your RELAY_CLOUD_TOKEN." : "");
+      } else if (!silent) {
+        toast(err.message || "Could not reach Relay server", true);
+      }
+      return null;
+    }
+  }
+
+  function syncPinnedFromServer() {
+    const s = state.appState?.settings || {};
+    if (s.active_campaign_id && s.active_campaign_title) {
+      state.pinnedCampaign = { id: s.active_campaign_id, title: s.active_campaign_title };
+      try { localStorage.setItem(PINNED_KEY, JSON.stringify(state.pinnedCampaign)); } catch {}
+    } else if (!state.pinnedCampaign) {
+      try {
+        const saved = localStorage.getItem(PINNED_KEY);
+        if (saved) state.pinnedCampaign = JSON.parse(saved);
+      } catch {}
+    }
+    if (state.pinnedCampaign?.title) {
+      $("sidebar-pinned").hidden = false;
+      $("sidebar-pinned-title").textContent = state.pinnedCampaign.title;
+    } else {
+      $("sidebar-pinned").hidden = true;
+    }
+  }
+
+  // ---------- Top Bar & Sidebar Badges ----------
+  function renderTopbar() {
+    const meta = TAB_META[state.tab] || TAB_META.library;
+    $("topbar-title").textContent = meta.title;
+    $("topbar-sub").textContent = meta.sub;
+
+    const igs = getConnectedAccounts("instagram");
+    const yts = getConnectedAccounts("youtube");
+    const activeIg = igs.find((a) => a.active) || igs[0] || null;
+    const activeYt = yts.find((a) => a.active) || yts[0] || null;
+    const total = igs.length + yts.length;
+    const pill = $("topbar-channel-pill");
+    if (activeIg || activeYt) {
+      const plat = activeIg ? "instagram" : "youtube";
+      const acc = activeIg || activeYt;
+      const pal = getAccountPalette(plat, acc.id || acc.channel_id, plat === "instagram" ? igs : yts);
+      pill.setAttribute("style", palStyle(pal));
+      $("topbar-channel-label").textContent = formatAccountLabel(plat, acc);
+      if (total > 1) {
+        $("topbar-channel-count").textContent = String(total);
+        $("topbar-channel-count").hidden = false;
+      } else {
+        $("topbar-channel-count").hidden = true;
+      }
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+
+    const unread = state.alertsState?.unread_count || 0;
+    const bellDot = $("topbar-bell-dot");
+    if (unread > 0) {
+      bellDot.textContent = unread > 99 ? "99+" : String(unread);
+      bellDot.hidden = false;
+    } else {
+      bellDot.hidden = true;
+    }
+  }
+
+  function renderBadges() {
+    const clips = state.appState?.clips || [];
+    $("badge-library").textContent = String(clips.length);
+
+    const crossCount = clips.filter(needsCrossPost).length;
+    const dueCount = clips.filter((c) => isDueNow(c) || needsCrossPost(c)).length;
+    const delBadge = $("badge-deliver");
+    if (crossCount > 0) {
+      delBadge.textContent = `${crossCount} !`;
+      delBadge.className = "nav-badge danger";
+      delBadge.hidden = false;
+    } else if (dueCount > 0) {
+      delBadge.textContent = String(dueCount);
+      delBadge.className = "nav-badge accent";
+      delBadge.hidden = false;
+    } else {
+      delBadge.hidden = true;
+    }
+
+    const sources = state.studioState?.sources || [];
+    const stBadge = $("badge-studio");
+    if (sources.length > 0) {
+      stBadge.textContent = String(sources.length);
+      stBadge.hidden = false;
+    } else {
+      stBadge.hidden = true;
+    }
+
+    const unread = state.alertsState?.unread_count || 0;
+    const cBadge = $("badge-campaigns");
+    if (unread > 0) {
+      cBadge.textContent = String(unread);
+      cBadge.hidden = false;
+    } else {
+      cBadge.hidden = true;
+    }
+  }
+
+  function switchTab(nextTab) {
+    if (!TAB_META[nextTab]) return;
+    state.tab = nextTab;
+    document.querySelectorAll(".nav-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === nextTab);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${nextTab}`);
+    });
+    renderTopbar();
+    renderActiveTab();
+  }
+
+  function renderActiveTab() {
+    if (!state.appState) return;
+    if (state.tab === "library") renderLibrary();
+    else if (state.tab === "deliver") renderDeliver();
+    else if (state.tab === "studio") loadAndRenderStudio();
+    else if (state.tab === "campaigns") loadAndRenderCampaigns();
+    else if (state.tab === "analytics") loadAndRenderAnalytics();
+    else if (state.tab === "settings") renderSettings();
+  }
+
+  // ---------- Account Filter Chips Helper ----------
+  function renderAccountFilterBar(containerEl, activeKey, onSelect) {
+    const igs = getConnectedAccounts("instagram");
+    const yts = getConnectedAccounts("youtube");
+    const choices = [
+      ...igs.map((a) => ({ key: `instagram:${a.id}`, plat: "instagram", label: `◎ ${formatAccountLabel("instagram", a)}`, pal: getAccountPalette("instagram", a.id, igs) })),
+      ...yts.map((a) => ({ key: `youtube:${a.id || a.channel_id}`, plat: "youtube", label: `▶ ${formatAccountLabel("youtube", a)}`, pal: getAccountPalette("youtube", a.id || a.channel_id, yts) })),
+    ];
+    if (choices.length <= 1) {
+      containerEl.hidden = true;
+      return;
+    }
+    containerEl.hidden = false;
+    containerEl.innerHTML = [
+      `<button type="button" class="account-chip ${activeKey === "all" ? "active" : ""}" data-acc-key="all">All Channels</button>`,
+      ...choices.map(
+        (ch) => `<button type="button" class="account-chip ${activeKey === ch.key ? "active" : ""}" style="${palStyle(ch.pal)}" data-acc-key="${esc(ch.key)}"><span class="channel-dot" style="background:${ch.pal.fg}"></span>${esc(ch.label)}</button>`
+      ),
+    ].join("");
+    containerEl.querySelectorAll("[data-acc-key]").forEach((btn) => {
+      btn.addEventListener("click", () => onSelect(btn.dataset.accKey));
+    });
+  }
+
+  function clipMatchesAccount(clip, filterKey) {
+    if (!filterKey || filterKey === "all") return true;
+    const idx = filterKey.indexOf(":");
+    if (idx < 0) return true;
+    const plat = filterKey.slice(0, idx);
+    const id = filterKey.slice(idx + 1);
+    const resolved = resolveClipAccount(clip, plat);
+    return Boolean(resolved && resolved.id === id);
+  }
+
+  // ==================== TAB 1: LIBRARY ====================
+  function renderLibrary() {
+    const clips = state.appState?.clips || [];
+    const counts = {
+      all: clips.length,
+      ready: clips.filter((c) => c.state === "ready" || c.state === "manual_ready").length,
+      scheduled: clips.filter((c) => c.state === "scheduled" || Boolean(c.delivery?.slot_at && !isAllPosted(c))).length,
+      published: clips.filter((c) => c.state === "published" || isAllPosted(c) || isIgPosted(c)).length,
+      attention: clips.filter((c) => ["blocked", "failed", "uncertain"].includes(c.state) || needsCrossPost(c)).length,
+    };
+
+    $("kpi-total").textContent = String(counts.all);
+    $("kpi-ready").textContent = String(counts.ready);
+    $("kpi-published").textContent = String(counts.published);
+    $("kpi-attention").textContent = String(counts.attention);
+    const crossCnt = clips.filter(needsCrossPost).length;
+    $("kpi-auto-sub").textContent = crossCnt > 0 ? `${crossCnt} posted on IG · need TT/YT` : (state.appState?.settings?.armed ? "Hands-Free Armed · Live" : "Ready for scheduling");
+
+    Object.entries(counts).forEach(([k, v]) => {
+      const el = document.querySelector(`[data-lib-cnt="${k}"]`);
+      if (el) el.textContent = String(v);
+    });
+    document.querySelectorAll("[data-lib-filter]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.libFilter === state.libFilter);
+    });
+
+    $("lib-schedule-all").hidden = counts.ready === 0;
+    $("lib-clear-finished").hidden = counts.published === 0;
+    $("lib-clear-all").hidden = counts.all === 0;
+
+    renderAccountFilterBar($("lib-account-bar"), state.libAccountFilter, (key) => {
+      state.libAccountFilter = key;
+      renderLibrary();
+    });
+
+    const q = state.libSearch.trim().toLowerCase();
+    const filtered = clips.filter((c) => {
+      if (!clipMatchesAccount(c, state.libAccountFilter)) return false;
+      if (state.libFilter === "ready" && c.state !== "ready" && c.state !== "manual_ready") return false;
+      if (state.libFilter === "scheduled" && c.state !== "scheduled" && !(c.delivery?.slot_at && !isAllPosted(c))) return false;
+      if (state.libFilter === "published" && c.state !== "published" && !isAllPosted(c) && !isIgPosted(c)) return false;
+      if (state.libFilter === "attention" && !["blocked", "failed", "uncertain"].includes(c.state) && !needsCrossPost(c)) return false;
+      if (q) {
+        const hay = `${c.filename || ""} ${c.metadata?.youtube_title || ""} ${c.metadata?.instagram_title || ""} ${c.metadata?.tiktok_title || ""} ${c.studio_provenance?.campaign?.title || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const grid = $("lib-grid");
+    $("lib-empty").hidden = filtered.length > 0;
+    if (!filtered.length) {
+      grid.innerHTML = "";
+      return;
+    }
+
+    grid.innerHTML = filtered.map((c) => {
+      const title = c.metadata?.youtube_title || c.metadata?.title || c.filename || "Clip";
+      const dur = fmtDur(c.info?.duration);
+      const coverSrc = mediaUrl(`/api/clips/${c.id}/cover?v=${c.cover_version || 0}&thumb=1`);
+      const cross = needsCrossPost(c);
+      const missingPlats = [!isTtPosted(c) ? "TikTok" : null, !isYtPosted(c) ? "YouTube" : null].filter(Boolean).join(" & ");
+      const stClass = c.state === "published" || isAllPosted(c) ? "published" : c.state === "scheduled" ? "scheduled" : ["blocked", "failed", "uncertain"].includes(c.state) ? "danger" : "ready";
+      const igAcc = resolveClipAccount(c, "instagram");
+      const ytAcc = resolveClipAccount(c, "youtube");
+      const rating = Math.round(c.star_rating ?? c.ai_star_rating ?? 0);
+      const stars = [1, 2, 3, 4, 5].map((n) => `<button type="button" class="star-btn ${n <= rating ? "filled" : ""}" data-rate-clip="${esc(c.id)}" data-rate-val="${n}" title="Rate ${n} stars">★</button>`).join("");
+      const slot = c.delivery?.slot_at || c.scheduled_at;
+      const campTitle = c.studio_provenance?.campaign?.title || "";
+
+      return `
+        <article class="clip-card ${cross ? "needs-crosspost" : ""}">
+          ${cross ? `<div class="crosspost-banner"><span>● IG Posted — Post to ${esc(missingPlats)}</span><button type="button" class="btn btn-danger btn-xs" data-go-deliver="${esc(c.id)}">Deliver ↗</button></div>` : ""}
+          <div class="clip-thumb-wrap" data-preview-clip="${esc(c.id)}">
+            <img src="${esc(coverSrc)}" alt="${esc(title)}" loading="lazy">
+            <div class="clip-thumb-overlay"></div>
+            <div class="clip-thumb-top">
+              <span class="tag-pill ${stClass}">${esc(c.state || "ready")}</span>
+              <span class="dur-badge">${esc(dur)}</span>
+            </div>
+            <div class="play-fab">▶</div>
+            <div class="clip-thumb-bottom">
+              <div class="star-row">${stars}</div>
+              ${slot ? `<span class="tag-pill scheduled" style="font-size:10px">⏰ ${esc(fmtSlotSast(slot).replace(" SAST", ""))}</span>` : ""}
+            </div>
+          </div>
+          <div class="clip-body">
+            <h3 class="clip-title" title="${esc(title)}">${esc(title)}</h3>
+            <div class="clip-meta-row">
+              ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}${isIgPosted(c) ? " ✓" : ""}</span>` : ""}
+              ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}${isYtPosted(c) ? " ✓" : ""}</span>` : ""}
+              ${isTtPosted(c) ? `<span class="tag-pill live">♪ TikTok ✓</span>` : ""}
+              ${campTitle ? `<span class="tag-pill vyro" title="${esc(campTitle)}">${esc(campTitle.slice(0, 24))}</span>` : ""}
+              ${c.background_music ? `<span class="tag-pill">♪ Mixed Audio</span>` : ""}
+            </div>
+            ${c.error ? `<p class="error-text" style="margin:0">${esc(c.error)}</p>` : ""}
+            <div class="clip-actions">
+              <button type="button" class="btn btn-secondary btn-xs" data-edit-clip="${esc(c.id)}">Edit</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-audio-clip="${esc(c.id)}">♪ Audio</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-sched-clip="${esc(c.id)}">Schedule</button>
+              <button type="button" class="btn btn-primary btn-xs" data-post-ig="${esc(c.id)}">Post IG</button>
+              <a class="btn btn-ghost btn-xs" href="${esc(mediaUrl(`/api/clips/${c.id}/video`))}" download="${esc(c.filename || "clip.mp4")}">⬇ MP4</a>
+              <button type="button" class="btn btn-danger btn-xs" data-del-clip="${esc(c.id)}" style="margin-left:auto" title="Remove clip">✕</button>
+            </div>
+          </div>
+        </article>`;
+    }).join("");
+  }
+
+  // ==================== TAB 2: DELIVER (1-to-1 iOS Parity) ====================
+  function renderDeliver() {
+    const clips = state.appState?.clips || [];
+    const settings = state.appState?.settings || {};
+    const igs = getConnectedAccounts("instagram");
+    const igConnected = igs.length > 0;
+    const isArmed = Boolean(settings.armed);
+    const hasAutoIgQueued = clips.some((c) => Boolean(c.delivery?.slot_at && c.delivery?.auto_ig) && getIgStatus(c) === "idle");
+    const hfLive = igConnected && isArmed;
+    const hfActive = hfLive && (hasAutoIgQueued || clips.some((c) => c.state === "scheduled"));
+
+    const hfBtn = $("deliver-handsfree-btn");
+    hfBtn.classList.toggle("on", hfLive);
+    $("deliver-hf-dot").classList.toggle("offline", !hfLive);
+    $("deliver-hf-label").textContent = hfActive ? "Hands-Free IG: ON" : (hfLive ? "Hands-Free IG: Armed" : "Hands-Free IG: OFF");
+
+    const presetId = settings.schedule_preset || "us_eu";
+    const slots = settings.schedule_slots || SCHEDULE_PRESETS.us_eu.slots;
+    $("deliver-slots-summary").textContent = `${SCHEDULE_PRESETS[presetId]?.id === "us_eu" ? "1st World US+EU" : (SCHEDULE_PRESETS[presetId]?.label.split("—")[0] || presetId)} · ${slots.join(" · ")} SAST`;
+
+    const crossClips = clips.filter((c) => clipMatchesAccount(c, state.deliverAccountFilter) && needsCrossPost(c));
+    const crossPill = $("deliver-crosspost-summary");
+    if (crossClips.length > 0) {
+      crossPill.textContent = `● ${crossClips.length} posted on IG — need TikTok / YouTube`;
+      crossPill.hidden = false;
+    } else {
+      crossPill.hidden = true;
+    }
+
+    // Populate preset select
+    const pSel = $("deliver-preset-select");
+    if (!pSel.options.length) {
+      Object.values(SCHEDULE_PRESETS).forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.label;
+        pSel.appendChild(opt);
+      });
+    }
+    pSel.value = SCHEDULE_PRESETS[presetId] ? presetId : "us_eu";
+    $("deliver-preset-note").textContent = SCHEDULE_PRESETS[pSel.value]?.note || "";
+    if (document.activeElement !== $("deliver-slots-input")) {
+      $("deliver-slots-input").value = slots.join(", ");
+    }
+
+    renderAccountFilterBar($("deliver-account-bar"), state.deliverAccountFilter, (key) => {
+      state.deliverAccountFilter = key;
+      renderDeliver();
+    });
+
+    const accFiltered = clips.filter((c) => clipMatchesAccount(c, state.deliverAccountFilter));
+    const upNextList = accFiltered.filter((c) => !isAllPosted(c));
+    const dueList = accFiltered.filter((c) => isDueNow(c) || needsCrossPost(c));
+    const postedList = accFiltered.filter((c) => isAllPosted(c) || isIgPosted(c) || isYtPosted(c) || isTtPosted(c));
+
+    document.querySelector('[data-del-cnt="up_next"]').textContent = String(upNextList.length);
+    document.querySelector('[data-del-cnt="due"]').textContent = String(dueList.length);
+    document.querySelector('[data-del-cnt="posted"]').textContent = String(postedList.length);
+    document.querySelectorAll("[data-deliver-filter]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.deliverFilter === state.deliverFilter);
+    });
+
+    const sourceList = state.deliverFilter === "due" ? dueList : state.deliverFilter === "posted" ? postedList : upNextList;
+    const sorted = [...sourceList].sort((a, b) => {
+      if (state.deliverFilter !== "posted") {
+        const ac = needsCrossPost(a) ? 0 : 1;
+        const bc = needsCrossPost(b) ? 0 : 1;
+        if (ac !== bc) return ac - bc;
+        const sa = a.delivery?.slot_at ? new Date(a.delivery.slot_at).getTime() : Number.MAX_SAFE_INTEGER;
+        const sb = b.delivery?.slot_at ? new Date(b.delivery.slot_at).getTime() : Number.MAX_SAFE_INTEGER;
+        if (sa !== sb) return sa - sb;
+      }
+      return (b.star_rating || b.ai_star_rating || 0) - (a.star_rating || a.ai_star_rating || 0);
+    });
+
+    const listEl = $("deliver-list");
+    $("deliver-empty").hidden = sorted.length > 0;
+    if (!sorted.length) {
+      listEl.innerHTML = "";
+      return;
+    }
+
+    listEl.innerHTML = sorted.map((c) => {
+      const title = c.metadata?.youtube_title || c.metadata?.title || c.filename || "Clip";
+      const coverSrc = mediaUrl(`/api/clips/${c.id}/cover?v=${c.cover_version || 0}&thumb=1`);
+      const igSt = getIgStatus(c);
+      const ytDone = isYtPosted(c);
+      const ttDone = isTtPosted(c);
+      const cross = needsCrossPost(c);
+      const missingPlats = [!ttDone ? "TikTok" : null, !ytDone ? "YouTube" : null].filter(Boolean).join(" & ");
+      const slot = c.delivery?.slot_at || c.scheduled_at;
+      const igAcc = resolveClipAccount(c, "instagram");
+      const ytAcc = resolveClipAccount(c, "youtube");
+      const autoArmed = Boolean(slot && c.delivery?.auto_ig && igSt === "idle");
+
+      return `
+        <article class="deliver-card ${cross ? "needs-crosspost" : ""}">
+          ${cross ? `<div class="crosspost-banner"><span>● Posted on IG — Still Needs ${esc(missingPlats)}</span><span>Action Needed</span></div>` : ""}
+          <div class="deliver-card-main">
+            <div class="deliver-thumb" data-preview-clip="${esc(c.id)}">
+              <img src="${esc(coverSrc)}" alt="${esc(title)}" loading="lazy">
+              <div style="position:absolute;bottom:6px;left:6px;right:6px;display:flex;justify-content:space-between;align-items:center">
+                <span class="dur-badge">${esc(fmtDur(c.info?.duration))}</span>
+              </div>
+            </div>
+            <div class="deliver-info">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+                <h3 class="clip-title">${esc(title)}</h3>
+                <button type="button" class="btn btn-ghost btn-xs" data-sched-clip="${esc(c.id)}" title="Edit slot">${slot ? `⏰ ${esc(fmtSlotSast(slot).replace(" SAST", ""))}` : "+ Slot"}</button>
+              </div>
+              <div class="clip-meta-row">
+                ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}</span>` : ""}
+                ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}</span>` : ""}
+                ${autoArmed ? `<span class="tag-pill live">⚡ Auto-IG Armed</span>` : ""}
+                <button type="button" class="btn btn-ghost btn-xs" data-audio-clip="${esc(c.id)}">♪ Audio</button>
+              </div>
+
+              <div class="deliver-plat-rows">
+                <!-- Instagram Row -->
+                <div class="deliver-plat-row">
+                  <div class="deliver-plat-label">
+                    <span>◎ Instagram Reels</span>
+                    ${igSt === "posted" ? `<span class="tag-pill live">Posted ✓</span>` : igSt === "posting" ? `<span class="tag-pill warn">Posting…</span>` : igSt === "error" ? `<span class="tag-pill danger">Retry Needed</span>` : `<span class="tag-pill">Ready</span>`}
+                  </div>
+                  <div class="deliver-plat-btns">
+                    <button type="button" class="btn btn-ghost btn-xs" data-copy-caption="${esc(c.id)}" data-plat="instagram">Copy</button>
+                    ${igSt !== "posted" ? `<button type="button" class="btn btn-primary btn-xs" data-post-ig="${esc(c.id)}">${igSt === "error" ? "Retry IG" : "Post Now"}</button>` : ""}
+                    ${igSt !== "posted" ? `<button type="button" class="btn btn-secondary btn-xs" data-mark-open="${esc(c.id)}" data-plat="instagram">Mark ✓</button>` : ""}
+                  </div>
+                </div>
+
+                <!-- TikTok Row -->
+                <div class="deliver-plat-row ${cross && !ttDone ? "missing-alert" : ""}">
+                  <div class="deliver-plat-label">
+                    <span>♪ TikTok</span>
+                    ${ttDone ? `<span class="tag-pill live">Posted ✓</span>` : cross ? `<span class="tag-pill danger">Post Needed</span>` : `<span class="tag-pill">Manual</span>`}
+                  </div>
+                  <div class="deliver-plat-btns">
+                    <button type="button" class="btn btn-ghost btn-xs" data-copy-caption="${esc(c.id)}" data-plat="tiktok">Copy</button>
+                    <a class="btn btn-secondary btn-xs" href="${esc(mediaUrl(`/api/clips/${c.id}/video`))}" download="${esc(c.filename || "clip.mp4")}">⬇ MP4</a>
+                    ${!ttDone ? `<button type="button" class="btn ${cross ? "btn-danger" : "btn-secondary"} btn-xs" data-mark-open="${esc(c.id)}" data-plat="tiktok">Mark Posted</button>` : ""}
+                  </div>
+                </div>
+
+                <!-- YouTube Row -->
+                <div class="deliver-plat-row ${cross && !ytDone ? "missing-alert" : ""}">
+                  <div class="deliver-plat-label">
+                    <span>▶ YouTube Shorts</span>
+                    ${ytDone ? `<span class="tag-pill live">Posted ✓</span>` : cross ? `<span class="tag-pill danger">Post Needed</span>` : `<span class="tag-pill">Ready</span>`}
+                  </div>
+                  <div class="deliver-plat-btns">
+                    <button type="button" class="btn btn-ghost btn-xs" data-copy-caption="${esc(c.id)}" data-plat="youtube">Copy</button>
+                    ${!ytDone && getConnectedAccounts("youtube").length > 0 ? `<button type="button" class="btn btn-primary btn-xs" data-post-yt="${esc(c.id)}">Upload YT</button>` : ""}
+                    ${!ytDone ? `<button type="button" class="btn ${cross ? "btn-danger" : "btn-secondary"} btn-xs" data-mark-open="${esc(c.id)}" data-plat="youtube">Mark Posted</button>` : ""}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>`;
+    }).join("");
+  }
+
+  // ==================== TAB 3: STUDIO ====================
+  async function loadAndRenderStudio(silent = false) {
+    try {
+      const st = await apiFetch("/api/studio");
+      state.studioState = st;
+      renderBadges();
+      renderStudioUI();
+      populateCampaignDropdowns();
+      const anyBusy = (st.sources || []).some((s) =>
+        ["importing", "inspecting", "transcribing"].includes(s.state) ||
+        (s.exports || []).some((e) => e.state === "rendering")
+      );
+      clearTimeout(state.studioPollTimer);
+      if (anyBusy && state.tab === "studio") {
+        state.studioPollTimer = setTimeout(() => loadAndRenderStudio(true), 3500);
+      }
+    } catch (err) {
+      if (!silent) toast(err.message || "Could not load Studio", true);
+    }
+  }
+
+  function renderStudioUI() {
+    const sources = state.studioState?.sources || [];
+    $("studio-source-count").textContent = String(sources.length);
+    $("studio-sources-empty").hidden = sources.length > 0;
+    $("studio-clear-sent-btn").hidden = !sources.some((s) => (s.exports || []).some((e) => e.sent_to_library));
+
+    if (!state.selectedSourceId && sources.length > 0) {
+      state.selectedSourceId = sources[0].id;
+    } else if (state.selectedSourceId && !sources.some((s) => s.id === state.selectedSourceId)) {
+      state.selectedSourceId = sources[0]?.id || null;
+    }
+
+    $("studio-sources-list").innerHTML = sources.map((s) => {
+      const active = s.id === state.selectedSourceId;
+      const momentsCnt = (s.moments || []).length;
+      const exportsCnt = (s.exports || []).length;
+      return `
+        <button type="button" class="source-item ${active ? "active" : ""}" data-select-source="${esc(s.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.filename || "Source")}</strong>
+            <span class="tag-pill ${s.state === "ready" ? "ready" : s.state === "error" ? "danger" : "warn"}">${esc(s.state || "ready")}</span>
+          </div>
+          <div class="muted" style="font-size:11.5px">
+            ${s.info?.duration ? fmtDur(s.info.duration) : "…"} · ${momentsCnt} hooks · ${exportsCnt} renders
+            ${s.progress_stage && s.state !== "ready" ? `<br>${esc(s.progress_stage)}` : ""}
+          </div>
+        </button>`;
+    }).join("");
+
+    const src = sources.find((s) => s.id === state.selectedSourceId);
+    $("studio-detail-empty").hidden = Boolean(src);
+    $("studio-detail-body").hidden = !src;
+    if (!src) return;
+
+    const moments = src.moments || [];
+    const exportsList = src.exports || [];
+    const videoUrl = mediaUrl(`/api/studio/${src.id}/video`);
+
+    $("studio-detail-body").innerHTML = `
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h3>${esc(src.filename || "Source Video")}</h3>
+            <span class="muted" style="font-size:12px">
+              ${src.info ? `${src.info.width}×${src.info.height} · ${fmtDur(src.info.duration)}` : "Inspecting…"}
+              ${src.campaign?.title ? ` · Campaign: ${esc(src.campaign.title)}` : ""}
+            </span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary btn-sm" data-studio-autoprep="${esc(src.id)}">✨ Auto-Find &amp; Keep (AI + Scout)</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-studio-transcribe="${esc(src.id)}">Transcribe</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-studio-suggest="${esc(src.id)}">Suggest Tight Hooks</button>
+            <button type="button" class="btn btn-danger btn-xs" data-studio-del-src="${esc(src.id)}">Delete Source</button>
+          </div>
+        </div>
+        ${src.error ? `<p class="error-text">${esc(src.error)}</p>` : ""}
+        <video class="studio-video" controls preload="metadata" src="${esc(videoUrl)}"></video>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h3>Candidate Hooks (${moments.length})</h3>
+            <span class="muted" style="font-size:12px">Tight 12–22s hooks · Zero cliffhanger endings · 1-Tap Render uses hybrid wide-action reframing + once-off 2.9s banner.</span>
+          </div>
+        </div>
+        ${moments.length === 0 ? `<p class="muted" style="font-size:13px">Click <strong>Auto-Find &amp; Keep</strong> or <strong>Transcribe</strong> to generate hooks.</p>` : moments.map((m) => `
+          <div class="moment-card ${m.feedback === "keep" ? "kept" : m.feedback === "reject" ? "rejected" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+              <div>
+                <div style="font-weight:700;font-size:13.5px">${esc(m.hook || "Moment")}</div>
+                <div class="muted" style="font-size:12px;margin-top:2px">
+                  ${fmtDur(m.start)} – ${fmtDur(m.end)} (${(Number(m.end) - Number(m.start)).toFixed(1)}s)
+                  ${m.reason ? ` · ${esc(m.reason.slice(0, 140))}` : ""}
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn ${m.feedback === "keep" ? "btn-live" : "btn-secondary"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="keep">✓ Keep</button>
+                <button type="button" class="btn ${m.feedback === "reject" ? "btn-danger" : "btn-ghost"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="reject">✕ Reject</button>
+                <button type="button" class="btn btn-primary btn-xs" data-render-moment="${esc(m.id)}">🎬 Render Vertical</button>
+              </div>
+            </div>
+          </div>`).join("")}
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head"><h3>Rendered Vertical Exports (${exportsList.length})</h3></div>
+        ${exportsList.length === 0 ? `<p class="muted" style="font-size:13px">Rendered clips will appear here ready to preview &amp; send straight to Library.</p>` : `
+          <div class="export-grid">
+            ${exportsList.map((ex) => {
+              const ready = ex.state === "ready";
+              const cropUrl = mediaUrl(`/api/studio/${src.id}/exports/${ex.id}/crop`);
+              return `
+                <div class="moment-card" style="margin:0;display:flex;flex-direction:column;gap:8px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                    <span class="tag-pill ${ready ? "ready" : ex.state === "failed" ? "danger" : "warn"}">${esc(ex.state)}</span>
+                    <span class="muted" style="font-size:11px">${fmtDur((ex.moment?.end || 0) - (ex.moment?.start || 0))}</span>
+                  </div>
+                  <div style="font-weight:700;font-size:12.5px">${esc(ex.moment?.hook || "Export")}</div>
+                  ${ready ? `<video controls preload="metadata" src="${esc(cropUrl)}" style="width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705"></video>` : ""}
+                  ${ex.error ? `<p class="error-text" style="margin:0">${esc(ex.error)}</p>` : ""}
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
+                    ${ready ? `<button type="button" class="btn btn-primary btn-xs" data-send-export="${esc(ex.id)}">Send to Library ↗</button>` : ""}
+                    ${ex.state === "failed" ? `<button type="button" class="btn btn-secondary btn-xs" data-retry-export="${esc(ex.id)}">Retry</button>` : ""}
+                    <button type="button" class="btn btn-danger btn-xs" data-del-export="${esc(ex.id)}">Delete</button>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>`}
+      </div>`;
+  }
+
+  // ==================== TAB 4: CAMPAIGNS + SCOUT ====================
+  function isVyro(c) {
+    return c?.source === "vyro" || String(c?.id || "").startsWith("vyro_");
+  }
+
+  function isVyroOpen(c) {
+    if (!isVyro(c)) return true;
+    if (c.vyro_locked) return false;
+    const st = String(c.status || "").toLowerCase();
+    if (["locked", "ended", "paused", "budget full"].includes(st)) return false;
+    if (typeof c.budget_remaining === "number" && c.budget_remaining <= 0) return false;
+    return true;
+  }
+
+  function getCampaignCategory(c) {
+    const hay = `${c.title || ""} ${c.organizer || ""}`.toLowerCase();
+    if (/(\bgta\s*6\b|\bfoltyn\b|\broblox\b|\bminecraft\b|\bfortnite\b|\boverwatch\b|\bvalorant\b|\bgaming\b|\besports\b|\bcall of duty\b)/.test(hay)) return "Gaming";
+    if (/(\bpodcast\b|\binterview\b|talk show|\bshow\b)/.test(hay)) return "Podcasts";
+    if (/(\bmusic\b|\balbum\b|\bsong\b|\brecords\b|\brapper\b|\bdj\b)/.test(hay)) return "Music";
+    if (/(\bsports\b|\bnba\b|\bnfl\b|\bufc\b|\bfootball\b|\bsoccer\b|\bfitness\b)/.test(hay)) return "Sports";
+    if (/(\bbusiness\b|\bfinance\b|\btrading\b|\bforex\b|\bcrypto\b|\bstartup\b|\bcoach\b)/.test(hay)) return "Business";
+    if (/(\bvlog\b|\birl\b|\bkitchen\b|\bcook\b|\bfood\b|\btastebuds\b|\blifestyle\b|\btravel\b)/.test(hay)) return "Vlogs & IRL";
+    return "Creators";
+  }
+
+  async function loadAndRenderCampaigns(forceRefresh = false) {
+    if (!state.campaigns.length || forceRefresh) {
+      $("camp-status-line").textContent = forceRefresh ? "Refreshing Content Rewards & Vyro live…" : "Loading campaigns…";
+      try {
+        const res = forceRefresh
+          ? await apiFetch("/api/campaigns/refresh", { method: "POST", body: { source: "all" } })
+          : await apiFetch("/api/campaigns");
+        state.campaigns = res.data || [];
+        state.campaignsCheckedAt = res.checked_at || "";
+        populateCampaignDropdowns();
+      } catch (err) {
+        toast(err.message || "Could not load campaigns", true);
+      }
+    }
+    renderCampaignsUI();
+  }
+
+  function populateCampaignDropdowns() {
+    const opts = `<option value="">No campaign</option>` +
+      state.campaigns.slice(0, 60).map((c) => `<option value="${esc(c.id)}">${isVyro(c) ? "[Vyro] " : ""}${esc(c.title || c.id)}</option>`).join("");
+    ["upload-campaign", "studio-campaign-select"].forEach((id) => {
+      const sel = $(id);
+      if (sel) {
+        const cur = sel.value;
+        sel.innerHTML = opts;
+        if (cur) sel.value = cur;
+      }
+    });
+  }
+
+  function renderCampaignsUI() {
+    document.querySelectorAll("[data-camp-mode]").forEach((b) => b.classList.toggle("active", b.dataset.campMode === state.campMode));
+    $("camp-view-discover").hidden = state.campMode !== "discover";
+    $("camp-view-scout").hidden = state.campMode !== "scout";
+    $("camp-view-pinned").hidden = state.campMode !== "pinned";
+
+    if (state.campMode === "pinned") {
+      renderPinnedView();
+      return;
+    }
+    if (state.campMode === "scout") return;
+
+    const all = state.campaigns;
+    const vyroCount = all.filter(isVyro).length;
+    const crCount = all.length - vyroCount;
+    document.querySelector('[data-src-cnt="all"]').textContent = String(all.length);
+    document.querySelector('[data-src-cnt="content_rewards"]').textContent = String(crCount);
+    document.querySelector('[data-src-cnt="vyro"]').textContent = String(vyroCount);
+    document.querySelectorAll("[data-camp-source]").forEach((b) => b.classList.toggle("active", b.dataset.campSource === state.campSource));
+
+    $("camp-cat-pills").innerHTML = CAMPAIGN_CATEGORIES.map((cat) =>
+      `<button type="button" class="pill-tab ${state.campCategory === cat ? "active" : ""}" data-camp-cat="${esc(cat)}">${esc(cat)}</button>`
+    ).join("");
+
+    const q = state.campSearch.trim().toLowerCase();
+    let list = all.filter((c) => {
+      if (state.campSource === "vyro" && !isVyro(c)) return false;
+      if (state.campSource === "content_rewards" && isVyro(c)) return false;
+      if (state.campStatus === "open" && !isVyroOpen(c)) return false;
+      if (state.campStatus === "locked" && isVyroOpen(c)) return false;
+      if (state.campCategory !== "All" && getCampaignCategory(c) !== state.campCategory) return false;
+      if (q) {
+        const hay = `${c.title || ""} ${c.organizer || ""} ${c.description || ""} ${(c.platforms || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const rateNum = (c) => {
+      if (typeof c.rate_value === "number") return c.rate_value;
+      const m = String(c.rate || c.payout_rate || "").match(/([\d.]+)/);
+      return m ? parseFloat(m[1]) : 0;
+    };
+    const remNum = (c) => (typeof c.budget_remaining === "number" ? c.budget_remaining : Number(c.remaining || 0) || 0);
+
+    list = [...list].sort((a, b) => {
+      if (state.campSort === "highest_rate") return rateNum(b) - rateNum(a);
+      if (state.campSort === "most_budget") return remNum(b) - remNum(a);
+      if (state.campSort === "newest") return String(b.start_date || b.created_at || "").localeCompare(String(a.start_date || a.created_at || ""));
+      // open_first
+      const ao = isVyroOpen(a) ? 0 : 1;
+      const bo = isVyroOpen(b) ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      return rateNum(b) - rateNum(a);
+    });
+
+    $("camp-status-line").textContent = `${list.length} campaign(s) shown · Updated ${relTime(state.campaignsCheckedAt)}`;
+    $("camp-empty").hidden = list.length > 0;
+    $("camp-grid").innerHTML = list.map((c) => {
+      const vy = isVyro(c);
+      const open = isVyroOpen(c);
+      const pinned = state.pinnedCampaign?.id === c.id;
+      const pct = typeof c.budget_percent === "number" ? Math.max(0, Math.min(100, c.budget_percent)) : null;
+      const avatar = c.thumbnail_url || c.image || c.thumbnail || c.logo || "";
+      const rateStr = c.rate || (typeof c.rate_value === "number" ? `$${c.rate_value.toFixed(2)}/1K` : "See brief");
+      const remStr = typeof c.budget_remaining === "number" ? `$${Math.round(c.budget_remaining).toLocaleString()} left` : (c.budget || "");
+      return `
+        <article class="campaign-card ${vy ? "vyro-card" : ""}">
+          <div class="campaign-card-head">
+            ${avatar ? `<img class="campaign-avatar" src="${esc(avatar)}" alt="" loading="lazy">` : `<div class="campaign-avatar" style="display:flex;align-items:center;justify-content:center;font-weight:800;color:${vy ? "var(--vyro)" : "var(--accent)"}">${vy ? "V" : "C"}</div>`}
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px">
+                <span class="tag-pill ${vy ? "vyro" : "ready"}">${vy ? "Vyro" : "Content Rewards"}</span>
+                ${!open ? `<span class="tag-pill warn">Locked</span>` : `<span class="tag-pill live">Open</span>`}
+                ${pinned ? `<span class="tag-pill ready">★ Pinned</span>` : ""}
+              </div>
+              <h3 style="margin:0;font-size:14.5px;line-height:1.35">${esc(c.title || "Campaign")}</h3>
+              ${c.organizer ? `<div class="muted" style="font-size:12px">${esc(c.organizer)}</div>` : ""}
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px">
+            <strong style="color:${vy ? "var(--vyro)" : "var(--accent)"}">${esc(rateStr)}</strong>
+            <span class="muted">${esc(remStr)}</span>
+          </div>
+          ${pct !== null ? `<div class="budget-bar"><div class="budget-bar-fill ${vy ? "vyro" : ""}" style="width:${pct}%"></div></div>` : ""}
+          <div class="clip-meta-row">
+            ${(c.platforms || []).map((p) => `<span class="tag-pill">${esc(p)}</span>`).join("")}
+          </div>
+          <div style="display:flex;gap:8px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border)">
+            <button type="button" class="btn btn-primary btn-xs" data-open-camp="${esc(c.id)}">Open Brief &amp; Rules</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-scout-camp="${esc(c.id)}" data-camp-title="${esc(c.title || "")}">Scout</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-pin-camp="${esc(c.id)}" data-camp-title="${esc(c.title || "")}">${pinned ? "Pinned ★" : "Pin"}</button>
+          </div>
+        </article>`;
+    }).join("");
+  }
+
+  async function renderPinnedView() {
+    const box = $("pinned-detail-box");
+    if (!state.pinnedCampaign?.id) {
+      box.innerHTML = `<div class="empty-box"><h3>No Pinned Campaign</h3><p>Pin a campaign from Discover to keep its brief, footage links, and mandatory hashtags one click away.</p></div>`;
+      return;
+    }
+    box.innerHTML = `<div class="panel-card"><p class="muted">Loading pinned campaign brief…</p></div>`;
+    try {
+      const detail = await apiFetch(`/api/campaigns/${encodeURIComponent(state.pinnedCampaign.id)}`);
+      box.innerHTML = `<div class="panel-card">${renderCampaignDetailHtml(detail)}</div>`;
+    } catch (err) {
+      box.innerHTML = `<div class="panel-card"><p class="error-text">${esc(err.message)}</p></div>`;
+    }
+  }
+
+  function renderCampaignDetailHtml(detail) {
+    const d = detail.data || detail;
+    const saved = detail.saved_instructions || {};
+    const rulesText = saved.text || "";
+    const files = saved.files || [];
+    const mediaLinks = (d.instructions || []).flatMap((sec) => sec.lines || []);
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+        <div>
+          <span class="tag-pill ${isVyro(d) ? "vyro" : "ready"}">${isVyro(d) ? "Vyro Campaign" : "Content Rewards"}</span>
+          <h3 style="margin:8px 0 4px;font-size:18px">${esc(d.title || "Campaign")}</h3>
+          <div class="muted" style="font-size:13px">${esc(d.rate || "")} ${d.budget ? `· ${esc(d.budget)}` : ""}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${detail.source_url ? `<a class="btn btn-primary btn-sm" href="${esc(detail.source_url)}" target="_blank" rel="noopener noreferrer">Open &amp; Join ↗</a>` : ""}
+          <button type="button" class="btn btn-secondary btn-sm" data-pin-camp="${esc(d.id)}" data-camp-title="${esc(d.title || "")}">★ Pin Active</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-scout-camp="${esc(d.id)}" data-camp-title="${esc(d.title || "")}">Run Scout</button>
+        </div>
+      </div>
+      ${d.description ? `<p style="font-size:13px;color:var(--text-muted);white-space:pre-wrap">${esc(d.description)}</p>` : ""}
+      ${mediaLinks.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Public Requirements</h3><ul style="margin:6px 0 0 18px;color:var(--text-muted);font-size:12.5px">${mediaLinks.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>` : ""}
+      ${files.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Campaign Assets &amp; Footage</h3><div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">${files.map((f) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${esc(f.label || f.url)} ↗</a><button type="button" class="btn btn-secondary btn-xs" data-import-footage="${esc(f.url)}" data-camp-id="${esc(d.id)}">Import to Studio</button></div>`).join("")}</div></div>` : ""}
+      <form data-save-camp-rules="${esc(d.id)}" style="margin-top:14px">
+        <label class="field-label">Saved Campaign Rules &amp; Mandatory Hashtags / @Handles</label>
+        <textarea class="field-textarea" name="rules_text" rows="5" placeholder="Paste full campaign rules, mandatory hashtags (#mrbeastpartner), @handles (@tastebuds), forbidden words…">${esc(rulesText)}</textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:7px;font-size:12.5px"><input type="checkbox" name="complete" ${saved.complete !== false ? "checked" : ""}> Mark full rules complete (enables Studio preflight)</label>
+          <button type="submit" class="btn btn-primary btn-sm">Save Rules to Relay Cloud</button>
+        </div>
+      </form>`;
+  }
+
+  async function runScout(query, platform = "all", sort = "relevant") {
+    $("scout-status").textContent = `Scouting live viral hooks for "${query}"…`;
+    $("scout-grid").innerHTML = "";
+    try {
+      const qs = new URLSearchParams({ q: query, platform, sort, limit: "24", no_streamers: "1", refresh: "1" });
+      const res = await apiFetch(`/api/scout?${qs.toString()}`);
+      const items = res.items || [];
+      $("scout-status").textContent = `${items.length} viral references found for "${query}" — skip overused hooks and model top pacing.`;
+      $("scout-grid").innerHTML = items.map((it) => `
+        <article class="scout-card">
+          <div class="scout-thumb">
+            ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" alt="" loading="lazy">` : ""}
+            <span class="tag-pill" style="position:absolute;top:8px;left:8px;background:rgba(9,15,11,0.85)">${esc(it.source || "short")}</span>
+            ${it.views ? `<span class="dur-badge" style="position:absolute;bottom:8px;right:8px">${esc(it.views)}</span>` : ""}
+          </div>
+          <div style="padding:11px;display:flex;flex-direction:column;gap:8px;flex:1">
+            <div style="font-size:12.5px;font-weight:650;line-height:1.35">${esc(it.title || "")}</div>
+            <div class="muted" style="font-size:11px">${esc(it.subtitle || it.channel || "")}</div>
+            <div style="display:flex;gap:6px;margin-top:auto">
+              <a class="btn btn-secondary btn-xs" href="${esc(it.url || "#")}" target="_blank" rel="noopener noreferrer">Watch ↗</a>
+              <button type="button" class="btn btn-ghost btn-xs" data-copy-raw="${esc(it.title || "")}">Copy Title</button>
+            </div>
+          </div>
+        </article>`).join("");
+    } catch (err) {
+      $("scout-status").textContent = err.message || "Scout failed";
+    }
+  }
+
+  // ==================== TAB 5: ANALYTICS ====================
+  async function loadAndRenderAnalytics(refresh = false) {
+    document.querySelectorAll("[data-an-plat]").forEach((b) => b.classList.toggle("active", b.dataset.anPlat === state.analyticsPlat));
+    const accs = getConnectedAccounts(state.analyticsPlat);
+    if (!state.analyticsAccountId || !accs.some((a) => String(a.id || a.channel_id) === state.analyticsAccountId)) {
+      const def = accs.find((a) => a.active) || accs[0];
+      state.analyticsAccountId = def ? String(def.id || def.channel_id || "") : "";
+    }
+
+    $("an-channel-pills").innerHTML = accs.map((a) => {
+      const id = String(a.id || a.channel_id || "");
+      const pal = getAccountPalette(state.analyticsPlat, id, accs);
+      return `<button type="button" class="account-chip ${id === state.analyticsAccountId ? "active" : ""}" style="${palStyle(pal)}" data-an-acc="${esc(id)}"><span class="channel-dot" style="background:${pal.fg}"></span>${esc(formatAccountLabel(state.analyticsPlat, a))}</button>`;
+    }).join("");
+
+    const qs = state.analyticsAccountId ? `?account_id=${encodeURIComponent(state.analyticsAccountId)}` : "";
+    try {
+      if (refresh) {
+        await apiFetch(`/api/analytics/${state.analyticsPlat}/refresh${qs}`, {
+          method: "POST",
+          body: state.analyticsAccountId ? { account_id: state.analyticsAccountId } : {},
+        });
+        toast("Analytics refresh triggered");
+      }
+      const data = await apiFetch(`/api/analytics/${state.analyticsPlat}${qs}`);
+      state.analyticsData = data;
+      renderAnalyticsUI();
+    } catch (err) {
+      toast(err.message || "Could not load analytics", true);
+    }
+  }
+
+  function renderAnalyticsUI() {
+    const d = state.analyticsData;
+    if (!d) return;
+    const videos = [...(d.videos || [])];
+    const sortBy = $("an-sort").value;
+    videos.sort((a, b) => {
+      if (sortBy === "views") return (b.metrics?.views ?? -1) - (a.metrics?.views ?? -1);
+      if (sortBy === "likes") return (b.metrics?.likes ?? -1) - (a.metrics?.likes ?? -1);
+      if (sortBy === "comments") return (b.metrics?.comments ?? -1) - (a.metrics?.comments ?? -1);
+      return String(b.submitted_at || b.published_at || "").localeCompare(String(a.submitted_at || a.published_at || ""));
+    });
+
+    $("an-kpi-videos").textContent = String(videos.length);
+    $("an-kpi-account").textContent = d.account?.username ? `@${d.account.username}` : (d.account?.name || "Not connected");
+    $("an-kpi-views").textContent = fmtNum(d.totals?.views?.value);
+    $("an-kpi-likes").textContent = fmtNum(d.totals?.likes?.value);
+    $("an-kpi-comments").textContent = fmtNum(d.totals?.comments?.value);
+    $("an-note").textContent = [d.scope, d.limitations].filter(Boolean).join(" · ");
+
+    $("an-empty").hidden = videos.length > 0;
+    $("an-tbody").innerHTML = videos.map((v) => `
+      <tr>
+        <td>
+          <div style="font-weight:650;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(v.title || v.filename || "Video")}</div>
+          ${v.url ? `<a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" style="font-size:11.5px">Open post ↗</a>` : ""}
+        </td>
+        <td><span class="tag-pill ${v.status === "published" ? "live" : "ready"}">${esc(v.status || "tracked")}</span></td>
+        <td class="num-cell">${fmtNum(v.metrics?.views)}</td>
+        <td class="num-cell">${fmtNum(v.metrics?.likes)}</td>
+        <td class="num-cell">${fmtNum(v.metrics?.comments)}</td>
+        <td class="muted" style="font-size:12px">${esc(relTime(v.fetched_at || v.updated_at))}</td>
+        <td>
+          <button type="button" class="btn btn-danger btn-xs" data-an-del="${esc(v.clip_id || "")}" data-an-vid="${esc(v.video_id || "")}">Remove</button>
+        </td>
+      </tr>`).join("");
+  }
+
+  // ==================== TAB 6: SETTINGS ====================
+  async function renderSettings() {
+    const as = state.appState;
+    if (!as) return;
+    const settings = as.settings || {};
+
+    // Connected accounts
+    const renderAccList = (plat, elId) => {
+      const list = getConnectedAccounts(plat);
+      const el = $(elId);
+      if (!list.length) {
+        el.innerHTML = `<p class="muted" style="font-size:12.5px;margin:4px 0 8px">No ${plat === "instagram" ? "Instagram" : "YouTube"} account connected yet.</p>`;
+        return;
+      }
+      el.innerHTML = list.map((a) => {
+        const id = String(a.id || a.channel_id || "");
+        const pal = getAccountPalette(plat, id, list);
+        return `
+          <div class="account-row ${a.active ? "active-acc" : ""}" style="${palStyle(pal)}">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <span class="channel-dot" style="background:${pal.fg}"></span>
+              <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(formatAccountLabel(plat, a))}</strong>
+              ${a.active ? `<span class="tag-pill ready">Active Default</span>` : ""}
+            </div>
+            <div style="display:flex;gap:6px">
+              ${!a.active ? `<button type="button" class="btn btn-secondary btn-xs" data-select-acc="${esc(plat)}" data-acc-id="${esc(id)}">Use</button>` : ""}
+              <button type="button" class="btn btn-danger btn-xs" data-disc-acc="${esc(plat)}" data-acc-id="${esc(id)}">Disconnect</button>
+            </div>
+          </div>`;
+      }).join("");
+    };
+    renderAccList("instagram", "set-ig-list");
+    renderAccList("youtube", "set-yt-list");
+
+    // Schedule presets
+    const pSel = $("set-preset");
+    if (!pSel.options.length) {
+      Object.values(SCHEDULE_PRESETS).forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.label;
+        pSel.appendChild(opt);
+      });
+    }
+    const presetId = settings.schedule_preset || "us_eu";
+    pSel.value = SCHEDULE_PRESETS[presetId] ? presetId : "us_eu";
+    $("set-preset-note").textContent = SCHEDULE_PRESETS[pSel.value]?.note || "";
+    $("set-slots").value = (settings.schedule_slots || SCHEDULE_PRESETS.us_eu.slots).join(", ");
+    $("set-armed").checked = Boolean(settings.armed);
+    $("set-auto").checked = Boolean(settings.auto);
+    $("set-yt-unlisted").checked = Boolean(settings.youtube_unlisted_for_studio);
+    $("set-ig-auto-audio").checked = Boolean(settings.instagram_auto_trending_audio);
+
+    // AI brain
+    const ai = as.ai || {};
+    $("set-ai-status").textContent = `Active: ${ai.active_label || "Local"} · Groq: ${ai.groq_configured ? "Configured ✓" : "Not set"} · Gemini: ${ai.gemini_configured ? "Configured ✓" : "Not set"}`;
+    $("set-ai-provider").value = ai.provider || "groq";
+    syncAiModelOptions();
+    $("set-ai-viral").checked = ai.viral_baseline !== false;
+    $("set-ai-whisper").checked = ai.groq_whisper_enabled !== false;
+
+    // Storage
+    try {
+      const stg = await apiFetch("/api/storage");
+      $("set-storage-text").textContent = `Library: ${fmtBytes(stg.library_bytes)} · Studio: ${fmtBytes(stg.studio_bytes)} · Free disk: ${fmtBytes(stg.free_bytes)}`;
+    } catch {
+      $("set-storage-text").textContent = "Storage metrics unavailable.";
+    }
+  }
+
+  function syncAiModelOptions() {
+    const ai = state.appState?.ai || {};
+    const prov = $("set-ai-provider").value;
+    const models = prov === "gemini"
+      ? (ai.gemini_models || ["gemini-2.5-flash", "gemini-2.5-pro"])
+      : (ai.groq_models || ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]);
+    const sel = $("set-ai-model");
+    sel.innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    sel.value = prov === "gemini" ? (ai.gemini_model || models[0]) : (ai.groq_model || models[0]);
+  }
+
+  // ==================== MODALS ====================
+  function openPreview(clipId) {
+    const clip = (state.appState?.clips || []).find((c) => c.id === clipId);
+    if (!clip) return;
+    $("preview-title").textContent = clip.metadata?.youtube_title || clip.filename || "Video Preview";
+    const vid = $("preview-video");
+    vid.src = mediaUrl(`/api/clips/${clip.id}/video`);
+    $("modal-preview").showModal();
+    vid.play().catch(() => {});
+  }
+
+  function openEditModal(clipId) {
+    const c = (state.appState?.clips || []).find((x) => x.id === clipId);
+    if (!c) return;
+    $("edit-clip-id").value = c.id;
+    $("edit-cover-img").src = mediaUrl(`/api/clips/${c.id}/cover?v=${c.cover_version || 0}&thumb=1`);
+    $("edit-cover-time").value = Number(c.cover_time || 1.5).toFixed(1);
+    $("edit-plain-cover").checked = Boolean(c.thumbnail_selection?.plain);
+    $("edit-cover-text").value = c.metadata?.cover_text || "";
+    $("edit-yt-title").value = c.metadata?.youtube_title || "";
+    $("edit-yt-desc").value = c.metadata?.youtube_description || "";
+    $("edit-ig-title").value = c.metadata?.instagram_title || "";
+    $("edit-tt-title").value = c.metadata?.tiktok_title || "";
+    $("edit-error").hidden = true;
+    $("modal-edit").showModal();
+  }
+
+  async function openAudioModal(clipId) {
+    const c = (state.appState?.clips || []).find((x) => x.id === clipId);
+    if (!c) return;
+    $("audio-clip-id").value = c.id;
+    $("audio-clip-title").textContent = c.metadata?.youtube_title || c.filename || "";
+    $("audio-remove-mix-btn").hidden = !c.background_music;
+    $("audio-ig-enabled").checked = Boolean(c.instagram_audio?.enabled);
+    $("audio-error").hidden = true;
+    try {
+      const res = await apiFetch("/api/music-library?builtin=1");
+      state.musicTracks = res.tracks || [];
+      $("audio-track-select").innerHTML = state.musicTracks.length
+        ? state.musicTracks.map((t) => `<option value="${esc(t.id)}">${esc(t.name || t.filename || t.id)}</option>`).join("")
+        : `<option value="">No music tracks — upload in Music Library first</option>`;
+    } catch {}
+    $("modal-audio").showModal();
+  }
+
+  function openScheduleModal(clipId) {
+    const c = (state.appState?.clips || []).find((x) => x.id === clipId);
+    if (!c) return;
+    $("sched-clip-id").value = c.id;
+    $("sched-clip-name").textContent = c.metadata?.youtube_title || c.filename || "";
+    const existing = c.delivery?.slot_at || c.scheduled_at;
+    $("sched-datetime").value = toSastDatetimeLocal(existing);
+    $("sched-auto-ig").checked = c.delivery?.auto_ig !== false;
+    $("sched-error").hidden = true;
+    $("modal-schedule").showModal();
+  }
+
+  function openMarkModal(clipId, platform) {
+    const c = (state.appState?.clips || []).find((x) => x.id === clipId);
+    if (!c) return;
+    $("mark-clip-id").value = c.id;
+    $("mark-platform").value = platform;
+    $("mark-posted-heading").textContent = `Mark Posted on ${platform.charAt(0).toUpperCase() + platform.slice(1)}`;
+    $("mark-clip-name").textContent = c.metadata?.youtube_title || c.filename || "";
+    $("mark-url").value = c.delivery?.[platform]?.url || "";
+    $("mark-error").hidden = true;
+    $("modal-mark-posted").showModal();
+  }
+
+  function openSwitcherModal() {
+    const igs = getConnectedAccounts("instagram");
+    const yts = getConnectedAccounts("youtube");
+    const section = (title, plat, list) => `
+      <div class="field-label">${title}</div>
+      ${list.length ? list.map((a) => {
+        const id = String(a.id || a.channel_id || "");
+        const pal = getAccountPalette(plat, id, list);
+        return `<div class="account-row ${a.active ? "active-acc" : ""}" style="${palStyle(pal)}">
+          <div style="display:flex;align-items:center;gap:8px"><span class="channel-dot" style="background:${pal.fg}"></span><strong>${esc(formatAccountLabel(plat, a))}</strong></div>
+          ${a.active ? `<span class="tag-pill ready">Active</span>` : `<button type="button" class="btn btn-primary btn-xs" data-quick-switch="${esc(plat)}" data-acc-id="${esc(id)}">Switch</button>`}
+        </div>`;
+      }).join("") : `<p class="muted" style="font-size:12px">None connected.</p>`}`;
+    $("switcher-body").innerHTML = section("Instagram Reels", "instagram", igs) + section("YouTube Shorts", "youtube", yts);
+    $("modal-switcher").showModal();
+  }
+
+  async function openMusicLibraryModal() {
+    $("modal-music-lib").showModal();
+    await loadMusicList();
+  }
+
+  async function loadMusicList() {
+    const listEl = $("music-lib-list");
+    listEl.innerHTML = `<p class="muted">Loading music tracks…</p>`;
+    try {
+      const res = await apiFetch("/api/music-library?builtin=1");
+      state.musicTracks = res.tracks || [];
+      if (!state.musicTracks.length) {
+        listEl.innerHTML = `<p class="muted">No tracks uploaded yet. Drop MP3/WAV files above.</p>`;
+        return;
+      }
+      listEl.innerHTML = state.musicTracks.map((t) => `
+        <div class="account-row">
+          <div style="min-width:0;flex:1">
+            <strong style="font-size:13px">${esc(t.name || t.filename || t.id)}</strong>
+            ${t.builtin ? `<span class="tag-pill" style="margin-left:6px">Built-in</span>` : ""}
+            <audio controls preload="none" src="${esc(mediaUrl(`/api/music-library/${t.id}/audio`))}" style="width:100%;height:30px;margin-top:6px"></audio>
+          </div>
+          ${!t.builtin ? `<button type="button" class="btn btn-danger btn-xs" data-del-track="${esc(t.id)}">Delete</button>` : ""}
+        </div>`).join("");
+    } catch (err) {
+      listEl.innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
+    }
+  }
+
+  async function loadCampaignAlerts(silent = false) {
+    try {
+      const st = await apiFetch("/api/campaigns/alerts");
+      state.alertsState = st;
+      renderTopbar();
+      renderBadges();
+      return st;
+    } catch (err) {
+      if (!silent) toast(err.message || "Could not load alerts", true);
+      return null;
+    }
+  }
+
+  async function openAlertsModal() {
+    $("modal-alerts").showModal();
+    const st = await loadCampaignAlerts();
+    if (!st) return;
+    renderAlertsModal(st);
+    if (st.unread_count > 0) {
+      apiFetch("/api/campaigns/alerts/read", { method: "POST", body: {} })
+        .then((next) => { state.alertsState = next; renderTopbar(); renderBadges(); })
+        .catch(() => {});
+    }
+  }
+
+  function renderAlertsModal(st) {
+    const c = st.config || {};
+    const status = st.status || {};
+    $("al-enabled").checked = Boolean(c.enabled);
+    $("al-interval").value = String(c.interval_minutes || 15);
+    $("al-min-rate").value = String(c.min_rate || 0);
+    $("al-push").checked = c.push_enabled !== false;
+    $("al-push-sub").textContent = `${status.push_device_count || 0} iPhone device(s) registered for Expo Push.`;
+    $("al-email").checked = Boolean(c.email_enabled);
+    $("al-email-to").value = c.email_to || "";
+    $("al-skip-locked").checked = c.skip_locked_vyro !== false;
+    $("alerts-status-meta").textContent = `Last scan: ${relTime(status.last_checked_at)} · Watching ${status.seen_count || 0} campaigns`;
+
+    const drops = st.discoveries || [];
+    $("alerts-drops-list").innerHTML = drops.length
+      ? drops.slice(0, 30).map((d) => `
+          <div class="account-row" style="align-items:flex-start">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:3px">
+                <span class="tag-pill ${d.source === "vyro" ? "vyro" : "ready"}">${d.source === "vyro" ? "Vyro" : "Content Rewards"}</span>
+                ${d.rate ? `<strong style="font-size:12px;color:var(--accent)">${esc(d.rate)}</strong>` : ""}
+                <span class="muted" style="font-size:11px">${esc(relTime(d.discovered_at))}</span>
+              </div>
+              <div style="font-weight:650;font-size:13px">${esc(d.title || "New campaign")}</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" data-open-camp="${esc(d.campaign_id || d.id || "")}">Open</button>
+          </div>`).join("")
+      : `<p class="muted">No new campaign drops recorded yet. Click <strong>Check Now</strong> to scan live.</p>`;
+  }
+
+  // ---------- Event Wiring ----------
+  function bindEvents() {
+    // Cloud Auth Unlock
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const tok = $("auth-token-input").value.trim();
+      if (!tok) return;
+      $("auth-submit-btn").disabled = true;
+      state.token = tok;
+      const ok = await refreshState(true);
+      $("auth-submit-btn").disabled = false;
+      if (ok) {
+        try { localStorage.setItem(TOKEN_KEY, tok); } catch {}
+        toast("Connected to Relay Cloud");
+        loadCampaignAlerts(true);
+      } else {
+        state.token = "";
+        showAuthGate("Invalid token — server returned 403.");
+      }
+    });
+
+    // Sidebar tabs
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+    $("brand-home").addEventListener("click", (e) => { e.preventDefault(); switchTab("library"); });
+
+    // Topbar actions
+    $("topbar-channel-pill").addEventListener("click", openSwitcherModal);
+    $("topbar-music-btn").addEventListener("click", openMusicLibraryModal);
+    $("topbar-alerts-btn").addEventListener("click", openAlertsModal);
+    $("topbar-refresh-btn").addEventListener("click", () => {
+      refreshState();
+      loadCampaignAlerts(true);
+      toast("Synced live state");
+    });
+    $("topbar-upload-btn").addEventListener("click", () => {
+      populateCampaignDropdowns();
+      $("upload-error").hidden = true;
+      $("upload-progress").hidden = true;
+      $("modal-upload").showModal();
+    });
+
+    // Modal close buttons
+    document.querySelectorAll("[data-close]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dlg = $(btn.dataset.close);
+        if (dlg) {
+          if (dlg.id === "modal-preview") $("preview-video").pause();
+          dlg.close();
+        }
+      });
+    });
+
+    // Library controls
+    $("lib-empty-upload").addEventListener("click", () => $("topbar-upload-btn").click());
+    $("lib-empty-studio").addEventListener("click", () => switchTab("studio"));
+    $("lib-filter-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-lib-filter]");
+      if (!btn) return;
+      state.libFilter = btn.dataset.libFilter;
+      renderLibrary();
+    });
+    $("lib-search").addEventListener("input", (e) => {
+      state.libSearch = e.target.value;
+      renderLibrary();
+    });
+    $("lib-schedule-all").addEventListener("click", async () => {
+      try {
+        const r = await apiFetch("/api/clips/schedule-all-ready", { method: "POST", body: {} });
+        toast(`Scheduled ${r.scheduled || 0} clip(s) across Tier-1 slots`);
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("lib-clear-finished").addEventListener("click", async () => {
+      if (!confirm("Remove all finished/published clips from Library?")) return;
+      try {
+        const r = await apiFetch("/api/clips/clear-finished", { method: "POST", body: {} });
+        toast(`Cleared ${r.removed || 0} finished clip(s)`);
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("lib-clear-all").addEventListener("click", async () => {
+      if (!confirm("Clear ALL clips from your Relay Library?")) return;
+      try {
+        const r = await apiFetch("/api/clips/clear-all", { method: "POST", body: {} });
+        toast(`Cleared ${r.removed || 0} clip(s)`);
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+
+    // Deliver controls
+    $("deliver-toggle-controls").addEventListener("click", () => {
+      const d = $("deliver-controls-drawer");
+      d.hidden = !d.hidden;
+      $("deliver-toggle-controls").textContent = d.hidden ? "Schedule Controls ▾" : "Schedule Controls ▴";
+    });
+    $("deliver-preset-select").addEventListener("change", (e) => {
+      const p = SCHEDULE_PRESETS[e.target.value];
+      if (!p) return;
+      $("deliver-preset-note").textContent = p.note;
+      $("deliver-slots-input").value = p.slots.join(", ");
+    });
+    $("deliver-save-slots-btn").addEventListener("click", async () => {
+      const slots = $("deliver-slots-input").value.split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        await apiFetch("/api/settings", { method: "POST", body: { schedule_preset: $("deliver-preset-select").value, schedule_slots: slots } });
+        toast("Saved 1st-world schedule slots");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("deliver-handsfree-btn").addEventListener("click", async () => {
+      const currentlyArmed = Boolean(state.appState?.settings?.armed);
+      const next = !currentlyArmed;
+      try {
+        await apiFetch("/api/settings", { method: "POST", body: { armed: next } });
+        const clips = (state.appState?.clips || []).filter((c) => Boolean(c.delivery?.slot_at) && getIgStatus(c) === "idle");
+        if (clips.length) {
+          await apiFetch("/api/clips/delivery/batch", {
+            method: "POST",
+            body: { items: clips.map((c) => ({ id: c.id, auto_ig: next })) },
+          });
+        }
+        toast(next ? "Hands-Free Instagram auto-posting ARMED" : "Hands-Free Instagram paused");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("deliver-autoqueue-btn").addEventListener("click", async () => {
+      try {
+        const r = await apiFetch("/api/clips/schedule-all-ready", { method: "POST", body: {} });
+        // Also mirror slot_at + auto_ig onto delivery metadata for iOS Deliver sync
+        const fresh = await refreshState();
+        const items = (fresh?.clips || [])
+          .filter((c) => c.scheduled_at && !c.delivery?.slot_at)
+          .map((c) => ({ id: c.id, slot_at: c.scheduled_at, auto_ig: Boolean(fresh?.settings?.armed) }));
+        if (items.length) {
+          await apiFetch("/api/clips/delivery/batch", { method: "POST", body: { items } });
+          await refreshState();
+        }
+        toast(`Auto-queued ${r.scheduled || items.length} clip(s) into Tier-1 SAST slots`);
+      } catch (err) { toast(err.message, true); }
+    });
+    $("deliver-filter-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-deliver-filter]");
+      if (!btn) return;
+      state.deliverFilter = btn.dataset.deliverFilter;
+      renderDeliver();
+    });
+
+    // Studio import & controls
+    $("studio-refresh-btn").addEventListener("click", () => loadAndRenderStudio());
+    $("studio-upload-file-btn").addEventListener("click", () => $("studio-file-input").click());
+    $("studio-file-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const stEl = $("studio-import-status");
+      stEl.textContent = `Streaming ${file.name} (${fmtBytes(file.size)}) to Clip Studio…`;
+      stEl.hidden = false;
+      try {
+        const campId = $("studio-campaign-select").value;
+        const res = await apiFetch("/api/studio/sources/stream", {
+          method: "POST",
+          body: file,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Filename": file.name.replace(/[^\x20-\x7E]/g, ""),
+            ...(campId ? { "X-Campaign-Id": campId } : {}),
+            "X-Auto-Find": "1",
+          },
+        });
+        state.selectedSourceId = res.id;
+        stEl.textContent = `Uploaded ${file.name} — auto-preparing hooks…`;
+        toast("Source uploaded to Clip Studio");
+        await loadAndRenderStudio();
+      } catch (err) {
+        stEl.textContent = err.message;
+        toast(err.message, true);
+      } finally {
+        e.target.value = "";
+      }
+    });
+    $("studio-import-url-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = $("studio-url-input").value.trim();
+      if (!url) return;
+      $("studio-import-btn").disabled = true;
+      const stEl = $("studio-import-status");
+      stEl.textContent = "Importing source URL into Clip Studio…";
+      stEl.hidden = false;
+      try {
+        const res = await apiFetch("/api/studio/sources/import-url", {
+          method: "POST",
+          body: {
+            url,
+            campaign_id: $("studio-campaign-select").value,
+            auto_find: true,
+            start_time: $("studio-start-trim").value.trim() || undefined,
+            end_time: $("studio-end-trim").value.trim() || undefined,
+          },
+        });
+        state.selectedSourceId = res.id;
+        $("studio-url-input").value = "";
+        stEl.textContent = "Source imported — transcribing & finding hooks…";
+        toast("Imported source URL");
+        await loadAndRenderStudio();
+      } catch (err) {
+        stEl.textContent = err.message;
+        toast(err.message, true);
+      } finally {
+        $("studio-import-btn").disabled = false;
+      }
+    });
+    $("studio-clear-sent-btn").addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/studio/clear-sent", { method: "POST", body: {} });
+        toast("Cleared sent Studio sources");
+        await loadAndRenderStudio();
+      } catch (err) { toast(err.message, true); }
+    });
+
+    // Campaigns controls
+    $("camp-mode-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-camp-mode]");
+      if (!btn) return;
+      state.campMode = btn.dataset.campMode;
+      renderCampaignsUI();
+    });
+    $("camp-source-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-camp-source]");
+      if (!btn) return;
+      state.campSource = btn.dataset.campSource;
+      renderCampaignsUI();
+    });
+    $("camp-cat-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-camp-cat]");
+      if (!btn) return;
+      state.campCategory = btn.dataset.campCat;
+      renderCampaignsUI();
+    });
+    $("camp-status-filter").addEventListener("change", (e) => { state.campStatus = e.target.value; renderCampaignsUI(); });
+    $("camp-sort-select").addEventListener("change", (e) => { state.campSort = e.target.value; renderCampaignsUI(); });
+    $("camp-search").addEventListener("input", (e) => { state.campSearch = e.target.value; renderCampaignsUI(); });
+    $("camp-refresh-btn").addEventListener("click", () => loadAndRenderCampaigns(true));
+    $("camp-alerts-open-btn").addEventListener("click", openAlertsModal);
+    $("scout-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = $("scout-query").value.trim();
+      if (q) runScout(q, $("scout-platform").value, $("scout-sort").value);
+    });
+
+    // Analytics controls
+    document.querySelectorAll("[data-an-plat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.analyticsPlat = btn.dataset.anPlat;
+        state.analyticsAccountId = "";
+        loadAndRenderAnalytics();
+      });
+    });
+    $("an-channel-pills").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-an-acc]");
+      if (!btn) return;
+      state.analyticsAccountId = btn.dataset.anAcc;
+      loadAndRenderAnalytics();
+    });
+    $("an-sort").addEventListener("change", renderAnalyticsUI);
+    $("an-refresh-btn").addEventListener("click", () => loadAndRenderAnalytics(true));
+
+    // Settings controls
+    $("set-preset").addEventListener("change", (e) => {
+      const p = SCHEDULE_PRESETS[e.target.value];
+      if (!p) return;
+      $("set-preset-note").textContent = p.note;
+      $("set-slots").value = p.slots.join(", ");
+    });
+    $("set-save-pub").addEventListener("click", async () => {
+      const slots = $("set-slots").value.split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        await apiFetch("/api/settings", {
+          method: "POST",
+          body: {
+            schedule_preset: $("set-preset").value,
+            schedule_slots: slots,
+            armed: $("set-armed").checked,
+            auto: $("set-auto").checked,
+            youtube_unlisted_for_studio: $("set-yt-unlisted").checked,
+            instagram_auto_trending_audio: $("set-ig-auto-audio").checked,
+          },
+        });
+        toast("Saved publishing & schedule settings");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("set-connect-ig").addEventListener("click", () => startOAuth("instagram"));
+    $("set-connect-yt").addEventListener("click", () => startOAuth("youtube"));
+    $("set-toggle-ig-quick").addEventListener("click", () => { $("set-ig-quick-box").hidden = !$("set-ig-quick-box").hidden; });
+    $("set-save-ig-quick").addEventListener("click", async () => {
+      const tok = $("set-ig-token").value.trim();
+      if (!tok) return;
+      try {
+        await apiFetch("/api/connections/instagram/quick-token", {
+          method: "POST",
+          body: { access_token: tok, account_id: $("set-ig-acc-id").value.trim() },
+        });
+        $("set-ig-token").value = "";
+        $("set-ig-quick-box").hidden = true;
+        toast("Instagram account connected");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("set-ai-provider").addEventListener("change", syncAiModelOptions);
+    $("set-save-ai").addEventListener("click", async () => {
+      const prov = $("set-ai-provider").value;
+      const payload = {
+        provider: prov,
+        viral_baseline: $("set-ai-viral").checked,
+        groq_whisper_enabled: $("set-ai-whisper").checked,
+      };
+      if (prov === "gemini") {
+        payload.gemini_model = $("set-ai-model").value;
+        if ($("set-ai-key").value.trim()) payload.gemini_api_key = $("set-ai-key").value.trim();
+      } else {
+        payload.groq_model = $("set-ai-model").value;
+        if ($("set-ai-key").value.trim()) payload.groq_api_key = $("set-ai-key").value.trim();
+      }
+      try {
+        await apiFetch("/api/ai/config", { method: "POST", body: payload });
+        $("set-ai-key").value = "";
+        toast("AI Brain settings saved");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("set-test-ai").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/ai/test", { method: "POST", body: {} });
+        toast(res.message || "AI connection OK!");
+      } catch (err) { toast(err.message, true); }
+    });
+    $("set-drive-sync").addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/drive/sync", { method: "POST", body: {} });
+        toast(`Google Drive synced (${res.total_clips ?? 0} clips)`);
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("set-open-music").addEventListener("click", openMusicLibraryModal);
+    $("set-open-alerts").addEventListener("click", openAlertsModal);
+    $("set-signout").addEventListener("click", () => {
+      localStorage.removeItem(TOKEN_KEY);
+      state.token = "";
+      showAuthGate("Signed out. Enter your token to unlock again.");
+    });
+
+    // Upload Clip Modal
+    $("upload-file").addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      $("upload-filename").textContent = f ? `${f.name} (${fmtBytes(f.size)})` : "Drop a vertical MP4 here or click to browse";
+    });
+    $("upload-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const file = $("upload-file").files?.[0];
+      if (!file) return;
+      $("upload-submit").disabled = true;
+      $("upload-progress").textContent = `Uploading ${file.name} (${fmtBytes(file.size)})…`;
+      $("upload-progress").hidden = false;
+      $("upload-error").hidden = true;
+      try {
+        const desc = $("upload-desc").value.trim();
+        const camp = $("upload-campaign").value;
+        await apiFetch("/api/clips/stream", {
+          method: "POST",
+          body: file,
+          headers: {
+            "Content-Type": "video/mp4",
+            "X-Filename": file.name.replace(/[^\x20-\x7E]/g, ""),
+            ...(desc ? { "X-Description": desc.replace(/[^\x20-\x7E]/g, "") } : {}),
+            ...(camp ? { "X-Campaign-Id": camp } : {}),
+          },
+        });
+        $("upload-form").reset();
+        $("upload-filename").textContent = "Drop a vertical MP4 here or click to browse";
+        $("modal-upload").close();
+        toast("Clip uploaded & ready in Library");
+        await refreshState();
+      } catch (err) {
+        $("upload-error").textContent = err.message;
+        $("upload-error").hidden = false;
+      } finally {
+        $("upload-submit").disabled = false;
+      }
+    });
+
+    // Edit Clip Modal
+    $("edit-ai-titles-btn").addEventListener("click", async () => {
+      const id = $("edit-clip-id").value;
+      if (!id) return;
+      $("edit-ai-titles-btn").disabled = true;
+      try {
+        const res = await apiFetch(`/api/clips/${id}/ai-titles`, { method: "POST", body: {} });
+        if (res.youtube_title) $("edit-yt-title").value = res.youtube_title;
+        if (res.youtube_description) $("edit-yt-desc").value = res.youtube_description;
+        if (res.instagram_title) $("edit-ig-title").value = res.instagram_title;
+        if (res.tiktok_title) $("edit-tt-title").value = res.tiktok_title;
+        if (res.cover_text) $("edit-cover-text").value = res.cover_text;
+        toast("AI titles & captions generated");
+      } catch (err) { toast(err.message, true); }
+      finally { $("edit-ai-titles-btn").disabled = false; }
+    });
+    $("edit-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("edit-clip-id").value;
+      $("edit-save-btn").disabled = true;
+      $("edit-error").hidden = true;
+      try {
+        await apiFetch(`/api/clips/${id}/edit`, {
+          method: "POST",
+          body: {
+            cover_text: $("edit-cover-text").value.trim(),
+            plain_cover: $("edit-plain-cover").checked,
+            cover_time: parseFloat($("edit-cover-time").value || "1.5"),
+            youtube_title: $("edit-yt-title").value.trim(),
+            youtube_description: $("edit-yt-desc").value.trim(),
+            instagram_title: $("edit-ig-title").value.trim(),
+            tiktok_title: $("edit-tt-title").value.trim(),
+          },
+        });
+        $("modal-edit").close();
+        toast("Post details saved");
+        await refreshState();
+      } catch (err) {
+        $("edit-error").textContent = err.message;
+        $("edit-error").hidden = false;
+      } finally {
+        $("edit-save-btn").disabled = false;
+      }
+    });
+
+    // Audio Modal
+    $("audio-clip-vol").addEventListener("input", (e) => { $("audio-clip-vol-val").textContent = `${e.target.value}%`; });
+    $("audio-bg-vol").addEventListener("input", (e) => { $("audio-bg-vol-val").textContent = `${e.target.value}%`; });
+    $("audio-apply-mix-btn").addEventListener("click", async () => {
+      const id = $("audio-clip-id").value;
+      const trackId = $("audio-track-select").value;
+      if (!trackId) return toast("Select a music track first", true);
+      $("audio-apply-mix-btn").disabled = true;
+      try {
+        await apiFetch(`/api/clips/${id}/music`, {
+          method: "POST",
+          body: {
+            track_id: trackId,
+            clip_volume: Number($("audio-clip-vol").value),
+            music_volume: Number($("audio-bg-vol").value),
+            duck_under_speech: $("audio-duck").checked,
+          },
+        });
+        toast("Applied native audio mix");
+        $("modal-audio").close();
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+      finally { $("audio-apply-mix-btn").disabled = false; }
+    });
+    $("audio-remove-mix-btn").addEventListener("click", async () => {
+      const id = $("audio-clip-id").value;
+      try {
+        await apiFetch(`/api/clips/${id}/music`, { method: "POST", body: { remove: true } });
+        toast("Restored original clip audio");
+        $("modal-audio").close();
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+    $("audio-save-ig-btn").addEventListener("click", async () => {
+      const id = $("audio-clip-id").value;
+      try {
+        await apiFetch(`/api/clips/${id}/instagram-audio`, { method: "POST", body: { enabled: $("audio-ig-enabled").checked } });
+        toast("Saved Instagram audio setting");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+
+    // Schedule Modal
+    document.querySelectorAll("[data-slot-time]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.slotTime;
+        const cur = $("sched-datetime").value || toSastDatetimeLocal();
+        const datePart = cur.slice(0, 10);
+        $("sched-datetime").value = `${datePart}T${t}`;
+      });
+    });
+    $("schedule-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("sched-clip-id").value;
+      const iso = sastLocalToUtcIso($("sched-datetime").value);
+      if (!iso) return;
+      try {
+        await apiFetch(`/api/clips/${id}/schedule`, { method: "POST", body: { scheduled_at: iso } });
+        await apiFetch(`/api/clips/${id}/delivery`, {
+          method: "POST",
+          body: { slot_at: iso, auto_ig: $("sched-auto-ig").checked },
+        });
+        $("modal-schedule").close();
+        toast("Delivery slot saved");
+        await refreshState();
+      } catch (err) {
+        $("sched-error").textContent = err.message;
+        $("sched-error").hidden = false;
+      }
+    });
+    $("sched-clear-btn").addEventListener("click", async () => {
+      const id = $("sched-clip-id").value;
+      try {
+        await apiFetch(`/api/clips/${id}/delivery`, { method: "POST", body: { slot_at: null, auto_ig: false } });
+        $("modal-schedule").close();
+        toast("Slot cleared");
+        await refreshState();
+      } catch (err) { toast(err.message, true); }
+    });
+
+    // Mark Posted Modal
+    $("mark-posted-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("mark-clip-id").value;
+      const platform = $("mark-platform").value;
+      const url = $("mark-url").value.trim();
+      try {
+        await apiFetch(`/api/clips/${id}/delivery`, {
+          method: "POST",
+          body: { platform, status: "posted", ...(url ? { url } : {}) },
+        });
+        $("modal-mark-posted").close();
+        toast(`Marked posted on ${platform} ✓`);
+        await refreshState();
+      } catch (err) {
+        $("mark-error").textContent = err.message;
+        $("mark-error").hidden = false;
+      }
+    });
+
+    // Switcher manage button
+    $("switcher-manage-btn").addEventListener("click", () => {
+      $("modal-switcher").close();
+      switchTab("settings");
+    });
+
+    // Music Library Upload
+    $("music-file-input").addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      $("music-upload-label").textContent = `Uploading ${files.length} track(s)…`;
+      for (const f of files) {
+        const fd = new FormData();
+        fd.append("audio", f);
+        try {
+          await apiFetch("/api/music-library", { method: "POST", body: fd });
+        } catch (err) { toast(err.message, true); }
+      }
+      $("music-upload-label").textContent = "Drop MP3 / WAV / M4A files here or click to offload";
+      e.target.value = "";
+      await loadMusicList();
+      toast("Music library updated");
+    });
+
+    // Alerts Modal Tabs & Actions
+    document.querySelectorAll("[data-alerts-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.alertsTab;
+        document.querySelectorAll("[data-alerts-tab]").forEach((b) => b.classList.toggle("active", b.dataset.alertsTab === t));
+        $("alerts-pane-drops").hidden = t !== "drops";
+        $("alerts-pane-setup").hidden = t !== "setup";
+      });
+    });
+    $("alerts-check-now").addEventListener("click", async () => {
+      $("alerts-check-now").disabled = true;
+      try {
+        const r = await apiFetch("/api/campaigns/alerts/check", { method: "POST", body: {} });
+        if (r.state) { state.alertsState = r.state; renderAlertsModal(r.state); renderTopbar(); renderBadges(); }
+        toast(r.new_count ? `Found ${r.new_count} new campaign(s)!` : "All caught up — no new campaigns right now.");
+      } catch (err) { toast(err.message, true); }
+      finally { $("alerts-check-now").disabled = false; }
+    });
+    $("alerts-test-ping").addEventListener("click", async () => {
+      $("alerts-test-ping").disabled = true;
+      try {
+        const r = await apiFetch("/api/campaigns/alerts/test", { method: "POST", body: {} });
+        toast(r.ok ? "Test alert sent!" : (r.error || "Check alert settings"), !r.ok);
+      } catch (err) { toast(err.message, true); }
+      finally { $("alerts-test-ping").disabled = false; }
+    });
+    $("alerts-pane-setup").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const st = await apiFetch("/api/campaigns/alerts", {
+          method: "POST",
+          body: {
+            enabled: $("al-enabled").checked,
+            interval_minutes: Number($("al-interval").value),
+            min_rate: Number($("al-min-rate").value),
+            push_enabled: $("al-push").checked,
+            email_enabled: $("al-email").checked,
+            email_to: $("al-email-to").value.trim(),
+            skip_locked_vyro: $("al-skip-locked").checked,
+          },
+        });
+        state.alertsState = st;
+        renderAlertsModal(st);
+        toast("Campaign alert settings saved");
+      } catch (err) { toast(err.message, true); }
+    });
+
+    // Global delegated clicks (cards, buttons, studio, campaigns, analytics, modals)
+    document.body.addEventListener("click", async (e) => {
+      const rateBtn = e.target.closest("[data-rate-clip]");
+      if (rateBtn) {
+        e.stopPropagation();
+        try {
+          await apiFetch(`/api/clips/${rateBtn.dataset.rateClip}/rating`, {
+            method: "POST",
+            body: { rating: Number(rateBtn.dataset.rateVal) },
+          });
+          await refreshState(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const prevEl = e.target.closest("[data-preview-clip]");
+      if (prevEl) { openPreview(prevEl.dataset.previewClip); return; }
+
+      const goDel = e.target.closest("[data-go-deliver]");
+      if (goDel) { state.deliverFilter = "due"; switchTab("deliver"); return; }
+
+      const editBtn = e.target.closest("[data-edit-clip]");
+      if (editBtn) { openEditModal(editBtn.dataset.editClip); return; }
+
+      const audBtn = e.target.closest("[data-audio-clip]");
+      if (audBtn) { openAudioModal(audBtn.dataset.audioClip); return; }
+
+      const schedBtn = e.target.closest("[data-sched-clip]");
+      if (schedBtn) { openScheduleModal(schedBtn.dataset.schedClip); return; }
+
+      const markBtn = e.target.closest("[data-mark-open]");
+      if (markBtn) { openMarkModal(markBtn.dataset.markOpen, markBtn.dataset.plat); return; }
+
+      const copyCap = e.target.closest("[data-copy-caption]");
+      if (copyCap) {
+        const clip = (state.appState?.clips || []).find((c) => c.id === copyCap.dataset.copyCaption);
+        if (!clip) return;
+        const p = copyCap.dataset.plat;
+        const txt = p === "instagram"
+          ? clip.metadata?.instagram_title
+          : p === "tiktok"
+            ? clip.metadata?.tiktok_title
+            : `${clip.metadata?.youtube_title || ""}\n\n${clip.metadata?.youtube_description || ""}`;
+        copyText(txt || "", `${p.toUpperCase()} caption`);
+        return;
+      }
+
+      const copyRaw = e.target.closest("[data-copy-raw]");
+      if (copyRaw) { copyText(copyRaw.dataset.copyRaw, "Title"); return; }
+
+      const postIg = e.target.closest("[data-post-ig]");
+      if (postIg) {
+        const id = postIg.dataset.postIg;
+        if (!confirm("Publish this clip live to Instagram Reels right now?")) return;
+        postIg.disabled = true;
+        try {
+          await apiFetch(`/api/clips/${id}/submit`, { method: "POST", body: { platforms: ["instagram"] } });
+          toast("Instagram Reel upload started!");
+          await refreshState();
+        } catch (err) { toast(err.message, true); }
+        finally { postIg.disabled = false; }
+        return;
+      }
+
+      const postYt = e.target.closest("[data-post-yt]");
+      if (postYt) {
+        const id = postYt.dataset.postYt;
+        if (!confirm("Upload this clip to YouTube Shorts right now?")) return;
+        postYt.disabled = true;
+        try {
+          await apiFetch(`/api/clips/${id}/submit`, { method: "POST", body: { platforms: ["youtube"] } });
+          toast("YouTube Shorts upload started!");
+          await refreshState();
+        } catch (err) { toast(err.message, true); }
+        finally { postYt.disabled = false; }
+        return;
+      }
+
+      const delClip = e.target.closest("[data-del-clip]");
+      if (delClip) {
+        if (!confirm("Remove this clip from Relay Library?")) return;
+        try {
+          await apiFetch(`/api/clips/${delClip.dataset.delClip}/remove`, { method: "POST", body: {} });
+          toast("Clip removed");
+          await refreshState();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      // Studio interactions
+      const selSrc = e.target.closest("[data-select-source]");
+      if (selSrc) { state.selectedSourceId = selSrc.dataset.selectSource; renderStudioUI(); return; }
+
+      const autoPrep = e.target.closest("[data-studio-autoprep]");
+      if (autoPrep) {
+        try {
+          await apiFetch(`/api/studio/${autoPrep.dataset.studioAutoprep}/auto-prepare`, { method: "POST", body: {} });
+          toast("Auto-preparing viral hooks (AI + Scout)…");
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const transBtn = e.target.closest("[data-studio-transcribe]");
+      if (transBtn) {
+        try {
+          await apiFetch(`/api/studio/${transBtn.dataset.studioTranscribe}/transcribe`, { method: "POST", body: {} });
+          toast("Transcription started…");
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const sugBtn = e.target.closest("[data-studio-suggest]");
+      if (sugBtn) {
+        try {
+          const r = await apiFetch(`/api/studio/${sugBtn.dataset.studioSuggest}/suggest`, { method: "POST", body: { approach: "tight" } });
+          toast(r.message || `Added ${r.added || 0} tight hooks`);
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const delSrc = e.target.closest("[data-studio-del-src]");
+      if (delSrc) {
+        if (!confirm("Delete this Studio source?")) return;
+        try {
+          await apiFetch(`/api/studio/${delSrc.dataset.studioDelSrc}/delete`, { method: "POST", body: {} });
+          state.selectedSourceId = null;
+          toast("Source deleted");
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const fbBtn = e.target.closest("[data-moment-fb]");
+      if (fbBtn && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === fbBtn.dataset.momentFb);
+        if (!m) return;
+        try {
+          await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, {
+            method: "POST",
+            body: { ...m, feedback: fbBtn.dataset.fb },
+          });
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const rendBtn = e.target.closest("[data-render-moment]");
+      if (rendBtn && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === rendBtn.dataset.renderMoment);
+        if (!m) return;
+        try {
+          // Ensure moment is kept first
+          if (m.feedback !== "keep") {
+            await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, { method: "POST", body: { ...m, feedback: "keep" } });
+          }
+          await apiFetch(`/api/studio/${state.selectedSourceId}/render`, {
+            method: "POST",
+            body: {
+              moment_id: m.id,
+              editorial_review: true,
+              captions: Boolean(src?.cues?.length),
+              caption_style: "highlight_reveal",
+              auto_reframe: true,
+              fps: 30,
+            },
+          });
+          toast("Rendering vertical clip (hybrid reframing + hook banner)…");
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const sendEx = e.target.closest("[data-send-export]");
+      if (sendEx && state.selectedSourceId) {
+        try {
+          await apiFetch(`/api/studio/${state.selectedSourceId}/exports/${sendEx.dataset.sendExport}/crop/send`, { method: "POST", body: {} });
+          toast("Sent vertical clip to Library!");
+          await refreshState();
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const retryEx = e.target.closest("[data-retry-export]");
+      if (retryEx && state.selectedSourceId) {
+        try {
+          await apiFetch(`/api/studio/${state.selectedSourceId}/exports/${retryEx.dataset.retryExport}/retry`, { method: "POST", body: {} });
+          toast("Retrying render…");
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const delEx = e.target.closest("[data-del-export]");
+      if (delEx && state.selectedSourceId) {
+        try {
+          await apiFetch(`/api/studio/${state.selectedSourceId}/exports/${delEx.dataset.delExport}/delete`, { method: "POST", body: {} });
+          toast("Export deleted");
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      // Campaigns interactions
+      const openCamp = e.target.closest("[data-open-camp]");
+      if (openCamp) {
+        const cid = openCamp.dataset.openCamp;
+        if (!cid) return;
+        $("modal-alerts").close();
+        $("camp-modal-title").textContent = "Loading brief…";
+        $("camp-modal-body").innerHTML = `<p class="muted">Fetching campaign details…</p>`;
+        $("modal-campaign").showModal();
+        try {
+          const detail = await apiFetch(`/api/campaigns/${encodeURIComponent(cid)}`);
+          $("camp-modal-title").textContent = detail.data?.title || "Campaign Details";
+          $("camp-modal-body").innerHTML = renderCampaignDetailHtml(detail);
+        } catch (err) {
+          $("camp-modal-body").innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
+        }
+        return;
+      }
+
+      const pinCamp = e.target.closest("[data-pin-camp]");
+      if (pinCamp) {
+        const id = pinCamp.dataset.pinCamp;
+        const title = pinCamp.dataset.campTitle || id;
+        state.pinnedCampaign = { id, title };
+        try { localStorage.setItem(PINNED_KEY, JSON.stringify(state.pinnedCampaign)); } catch {}
+        try {
+          await apiFetch("/api/settings", { method: "POST", body: { active_campaign_id: id, active_campaign_title: title } });
+        } catch {}
+        syncPinnedFromServer();
+        renderCampaignsUI();
+        toast(`Pinned active campaign: ${title}`);
+        return;
+      }
+
+      const scoutCamp = e.target.closest("[data-scout-camp]");
+      if (scoutCamp) {
+        $("modal-campaign").close();
+        state.campMode = "scout";
+        switchTab("campaigns");
+        const title = scoutCamp.dataset.campTitle || "";
+        $("scout-query").value = title;
+        runScout(title);
+        return;
+      }
+
+      const impFoot = e.target.closest("[data-import-footage]");
+      if (impFoot) {
+        $("modal-campaign").close();
+        switchTab("studio");
+        $("studio-url-input").value = impFoot.dataset.importFootage;
+        if (impFoot.dataset.campId) $("studio-campaign-select").value = impFoot.dataset.campId;
+        toast("Footage URL loaded in Studio — tap Import & Prep");
+        return;
+      }
+
+      // Quick Switch / Settings Account actions
+      const qsw = e.target.closest("[data-quick-switch], [data-select-acc]");
+      if (qsw) {
+        const plat = qsw.dataset.quickSwitch || qsw.dataset.selectAcc;
+        const id = qsw.dataset.accId;
+        try {
+          await apiFetch(`/api/connections/${plat}/select`, { method: "POST", body: { id } });
+          toast(`Switched active ${plat} channel`);
+          $("modal-switcher").close();
+          await refreshState();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const disc = e.target.closest("[data-disc-acc]");
+      if (disc) {
+        const plat = disc.dataset.discAcc;
+        const id = disc.dataset.accId;
+        if (!confirm(`Disconnect this ${plat} account?`)) return;
+        try {
+          await apiFetch(`/api/connections/${plat}/disconnect`, { method: "POST", body: { id } });
+          toast(`Disconnected ${plat} account`);
+          await refreshState();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const delTrack = e.target.closest("[data-del-track]");
+      if (delTrack) {
+        try {
+          await apiFetch(`/api/music-library/${delTrack.dataset.delTrack}/delete`, { method: "POST", body: {} });
+          await loadMusicList();
+          toast("Track deleted");
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const anDel = e.target.closest("[data-an-del]");
+      if (anDel) {
+        if (!confirm("Remove this post from Analytics tracking?")) return;
+        try {
+          await apiFetch(`/api/analytics/${state.analyticsPlat}/delete`, {
+            method: "POST",
+            body: { clip_id: anDel.dataset.anDel || undefined, video_id: anDel.dataset.anVid || undefined },
+          });
+          toast("Removed from analytics");
+          await loadAndRenderAnalytics();
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+    });
+
+    // Delegated submit for Campaign Rules form inside modal/pinned view
+    document.body.addEventListener("submit", async (e) => {
+      const form = e.target.closest("[data-save-camp-rules]");
+      if (!form) return;
+      e.preventDefault();
+      const cid = form.dataset.saveCampRules;
+      const text = form.querySelector('[name="rules_text"]').value;
+      const complete = form.querySelector('[name="complete"]').checked;
+      try {
+        await apiFetch(`/api/campaigns/${encodeURIComponent(cid)}/instructions`, {
+          method: "POST",
+          body: { text, complete },
+        });
+        toast("Campaign rules saved to Relay Cloud ✓");
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+
+  async function startOAuth(platform) {
+    try {
+      const res = await apiFetch(`/api/connections/${platform}/start`, {
+        method: "POST",
+        body: { return_url: "/app" },
+      });
+      if (res.url) window.open(res.url, "_blank", "noopener,noreferrer");
+      toast(`Opened ${platform} OAuth sign-in`);
+    } catch (err) { toast(err.message, true); }
+  }
+
+  // ---------- Init ----------
+  async function init() {
+    bindEvents();
+
+    // Support optional #token=... bookmark link
+    if (window.location.hash.startsWith("#token=")) {
+      const t = decodeURIComponent(window.location.hash.slice(7)).trim();
+      if (t) {
+        state.token = t;
+        try { localStorage.setItem(TOKEN_KEY, t); } catch {}
+        history.replaceState(null, "", window.location.pathname);
+      }
+    }
+    if (!state.token) {
+      try { state.token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const connectedPlat = params.get("connected");
+    if (connectedPlat) {
+      state.tab = "settings";
+      history.replaceState(null, "", window.location.pathname);
+    }
+
+    switchTab(state.tab);
+    const ok = await refreshState(true);
+    if (ok) {
+      if (connectedPlat) {
+        toast(`${connectedPlat.charAt(0).toUpperCase() + connectedPlat.slice(1)} account connected!`);
+      }
+      loadCampaignAlerts(true);
+      // Light background sync every 45s to stay live with iOS & Hands-Free posts
+      state.pollTimer = setInterval(() => {
+        if (!document.hidden && (state.tab === "library" || state.tab === "deliver")) {
+          refreshState(true);
+        }
+      }, 45000);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();
