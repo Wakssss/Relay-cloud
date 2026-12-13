@@ -543,7 +543,13 @@ def render_pair(source, moment, folder, with_captions=True):
         width,height=quality['width'],quality['height']
         canvas_scale=width/1080
         (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
+        mini_edit_cfg = moment.get('mini_edit') if isinstance(moment.get('mini_edit'), dict) and moment.get('mini_edit', {}).get('enabled') else None
+        if mini_edit_cfg and mini_edit_cfg.get('pure_no_captions'):
+            with_captions = False
         cues = caption_cues(source.get("cues", []), moment["start"], moment["end"]) if with_captions else []
+        if mini_edit_cfg and mini_edit_cfg.get('hide_captions_after_drop', True) and isinstance(mini_edit_cfg.get('drop_time'), (int, float)):
+            cutoff = max(0.5, float(mini_edit_cfg['drop_time']) - 0.04)
+            cues = [dict(c, end=min(float(c['end']), cutoff)) for c in cues if float(c['start']) < cutoff - 0.05]
         (folder / "captions.srt").write_text(srt_text(cues), encoding="utf-8")
         style=moment.get('caption_style','standard')
         caption_source=source.get('cues',[])
@@ -561,6 +567,9 @@ def render_pair(source, moment, folder, with_captions=True):
                     if text(recovered)==text(caption_source):caption_source=recovered
                 except (OSError,ValueError,KeyError,TypeError):pass
         visual_cues=reveal_cues(caption_source,moment['start'],moment['end']) if with_captions and style in DYNAMIC_STYLES else cues
+        if mini_edit_cfg and mini_edit_cfg.get('hide_captions_after_drop', True) and isinstance(mini_edit_cfg.get('drop_time'), (int, float)):
+            cutoff = max(0.5, float(mini_edit_cfg['drop_time']) - 0.04)
+            visual_cues = [dict(c, end=min(float(c['end']), cutoff)) for c in visual_cues if float(c['start']) < cutoff - 0.05]
         if style=='cinema':
             import textwrap
             visual_cues=[dict(c,text=textwrap.fill(c['text'],width=38,break_long_words=False)) for c in visual_cues]
@@ -682,7 +691,7 @@ def render_pair(source, moment, folder, with_captions=True):
             warnings.append(f"Streamer split-screen framing applied ({facecam.get('corner', 'facecam')} on top + gameplay below).")
         rules_blob = '\n'.join((plan or {}).get('rules', []))
         no_extra_text = bool(re.search(r"\b(?:no|without|do not add) (?:text|overlays|graphics|filters)\b", rules_blob, re.I))
-        if moment.get('hook_banner', True) is not False and not no_extra_text:
+        if moment.get('hook_banner', True) is not False and not no_extra_text and not (mini_edit_cfg and mini_edit_cfg.get('pure_no_captions')):
             try:
                 from streamer_cover import render_hook_banner_png
                 from title_suggestions import best_title, short_video_hook
@@ -782,6 +791,29 @@ def render_pair(source, moment, folder, with_captions=True):
             dur_tol = 1.0 if trimmed_path else 0.5
             if abs(info["duration"] - (moment["end"]-moment["start"])) > dur_tol:
                 raise ValueError("Export duration did not match the selected cut.")
+            if mini_edit_cfg:
+                from mini_edit import apply_mini_edit_to_file
+                variant_mp4 = folder / f"{variant}.mp4"
+                pre_backup = folder / f"{variant}-pre-miniedit.mp4"
+                shutil.copy2(variant_mp4, pre_backup)
+                data_root = folder.parents[2]
+                me_meta, _ = apply_mini_edit_to_file(
+                    src_video=pre_backup,
+                    out_video=variant_mp4,
+                    data_dir=data_root,
+                    style=mini_edit_cfg.get('style', 'beat_drop'),
+                    drop_time=mini_edit_cfg.get('drop_time'),
+                    track_id=mini_edit_cfg.get('track_id'),
+                    song_drop_sec=mini_edit_cfg.get('song_drop_sec'),
+                    song_mode=mini_edit_cfg.get('song_mode', 'buildup'),
+                    edit_music_volume=mini_edit_cfg.get('edit_music_volume', 85),
+                    edit_clip_volume=mini_edit_cfg.get('edit_clip_volume', 35),
+                    impact_text=mini_edit_cfg.get('impact_text', ''),
+                    cues=source.get('cues'),
+                    clip_start=moment['start'],
+                )
+                moment['mini_edit_result'] = me_meta
+                warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
             # Measured QC stays beside the export; do not label this an editorial review.
             if voyager:
                 try:
@@ -1798,6 +1830,40 @@ def install_studio(app, store, data, import_export, vault=None):
         result = analyze_crop(video_path, start, end)
         return jsonify(ok=True, **result)
 
+    @app.get("/api/studio/<id>/mini-edit/analyze")
+    def studio_mini_edit_analyze(id):
+        from mini_edit import MINI_EDIT_STYLES, detect_clip_hook_drop, detect_song_drop
+        source = get(id)
+        moment_id = (request.args.get("moment_id") or "").strip()
+        moment = next((m for m in source.get("moments", []) if m.get("id") == moment_id), None)
+        if not moment:
+            raise ValueError("Select a kept moment first.")
+        clip_start = float(moment.get("start", 0.0))
+        clip_dur = max(3.0, float(moment.get("end", clip_start + 12.0)) - clip_start)
+        hook_det = detect_clip_hook_drop(
+            source["video"],
+            cues=source.get("cues"),
+            clip_start=clip_start,
+            clip_duration=clip_dur,
+        )
+        track_id = (request.args.get("track_id") or "").strip()
+        song_info = None
+        if track_id:
+            from background_music import get_track
+            track = get_track(data, track_id)
+            if track and track.get("path") and Path(track["path"]).is_file():
+                song_info = detect_song_drop(track["path"])
+                song_info["track_id"] = track["id"]
+                song_info["track_title"] = track["title"]
+        return jsonify(
+            ok=True,
+            duration=hook_det["duration"],
+            suggested_drop_time=hook_det["drop_time"],
+            drop_reason=hook_det["reason"],
+            song=song_info,
+            presets=MINI_EDIT_STYLES,
+        )
+
     @app.post("/api/studio/<id>/render")
     def render(id):
         with lock:
@@ -1806,7 +1872,9 @@ def install_studio(app, store, data, import_export, vault=None):
             moment=next((m for m in source["moments"] if m["id"]==body.get("moment_id")),None)
             if not moment or moment.get("feedback") != "keep": raise ValueError("Save this moment with Keep before rendering.")
             if body.get('editorial_review') is not True:raise ValueError('Watch the complete cut and confirm: engaging opening, funny or active action moment, and a clean ending before exporting.')
-            with_captions=body.get("captions",True) is not False
+            raw_me = body.get('mini_edit') if isinstance(body.get('mini_edit'), dict) else None
+            me_enabled = bool(raw_me and raw_me.get('enabled'))
+            with_captions=False if (me_enabled and raw_me.get('pure_no_captions')) else (body.get("captions",True) is not False)
             editorial_review={'confirmed_at':datetime.now(timezone.utc).isoformat(),'criteria':'Engaging opening, funny or active action moment, clean ending','kind':'owner_review'}
             caption_style=body.get('caption_style','clean_reveal')
             if caption_style not in ALL_STYLES:raise ValueError('Choose a valid caption style.')
@@ -1863,6 +1931,34 @@ def install_studio(app, store, data, import_export, vault=None):
             if not requested_zooms and not policy['default_on']:export['moment']['zoom_note']=policy['reason']
             snapped_moment = export['moment']
             snapped_dur = snapped_moment['end'] - snapped_moment['start']
+            if me_enabled:
+                from mini_edit import detect_clip_hook_drop, VALID_STYLE_IDS
+                me_style = str(raw_me.get('style') or 'beat_drop').strip().lower()
+                if me_style not in VALID_STYLE_IDS:
+                    me_style = 'beat_drop'
+                me_drop = raw_me.get('drop_time')
+                if me_drop is None or str(me_drop).strip() == '':
+                    me_drop = detect_clip_hook_drop(source['video'], cues=source.get('cues'), clip_start=snapped_moment['start'], clip_duration=snapped_dur)['drop_time']
+                else:
+                    me_drop = float(me_drop)
+                me_track_id = str(raw_me.get('track_id') or '').strip() or None
+                if me_track_id and music_block_reason(source.get('campaign')):
+                    me_track_id = None
+                me_cfg = {
+                    'enabled': True,
+                    'style': me_style,
+                    'drop_time': round(me_drop, 2),
+                    'track_id': me_track_id,
+                    'song_drop_sec': raw_me.get('song_drop_sec'),
+                    'song_mode': 'drop_only' if raw_me.get('song_mode') == 'drop_only' else 'buildup',
+                    'edit_music_volume': raw_me.get('edit_music_volume', 85),
+                    'edit_clip_volume': raw_me.get('edit_clip_volume', 35),
+                    'hide_captions_after_drop': raw_me.get('hide_captions_after_drop', True) is not False,
+                    'pure_no_captions': bool(raw_me.get('pure_no_captions')),
+                    'impact_text': str(raw_me.get('impact_text') or '').strip()[:32],
+                }
+                export['moment']['mini_edit'] = me_cfg
+                export['mini_edit'] = me_cfg
             music=source.get('music')
             blocked_music=music_block_reason(source.get('campaign'))
             if music and blocked_music:
@@ -1899,8 +1995,11 @@ def install_studio(app, store, data, import_export, vault=None):
                 folder=root/id/export["id"]
                 with lock:
                     latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
-                    entry.update(progress_pct=42,progress_stage=f"Rendering {export['fps']}fps Short...");save(latest)
+                    entry.update(progress_pct=42,progress_stage=("Rendering Short + Hook Mini-Edit..." if me_enabled else f"Rendering {export['fps']}fps Short..."));save(latest)
                 warnings=render_pair(source,export['moment'],folder,with_captions)
+                me_done = export['moment'].get('mini_edit_result')
+                if me_done:
+                    export['mini_edit'] = me_done
                 auto_clip_id = None
                 if auto_send:
                     with lock:
@@ -1912,12 +2011,19 @@ def install_studio(app, store, data, import_export, vault=None):
                         prov = {'source_id': source['id'], 'moment_id': export['moment']['id'], 'export_id': export['id'], 'variant': pref_variant}
                         if export.get('campaign'):
                             prov['campaign'] = export['campaign']
+                        if export.get('mini_edit'):
+                            prov['mini_edit'] = export['mini_edit']
+                            pre_me = folder / f"{pref_variant}-pre-miniedit.mp4"
+                            if pre_me.is_file():
+                                prov['pre_miniedit_path'] = str(pre_me)
                         auto_clip_id = import_export(out_mp4, export['moment'].get('hook') or export['moment'].get('title') or source['filename'], source['filename'], send_platforms, prov)
                 with lock:
                     check_render_cancelled()
                     latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
                     if source.get('facecam') and not latest.get('facecam'):
                         latest['facecam'] = source['facecam']
+                    if export.get('mini_edit'):
+                        entry['mini_edit'] = export['mini_edit']
                     entry.update(state="ready",warnings=warnings,progress_pct=100,progress_stage="Done")
                     if auto_clip_id:
                         entry['sent_clip_id'] = auto_clip_id
@@ -2227,6 +2333,11 @@ def install_studio(app, store, data, import_export, vault=None):
         check_campaign(export.get('campaign'),export['moment'],export.get('captions',True),variant)
         provenance={'source_id':source['id'],'moment_id':export['moment']['id'],'export_id':export['id'],'variant':variant,'features':export.get('engagement_features') if export.get('engagement_feature_kind')=='transcript' else None}
         if export.get('campaign'):provenance['campaign']=export['campaign']
+        if export.get('mini_edit'):
+            provenance['mini_edit']=export['mini_edit']
+            pre_me = path.parent / f"{variant}-pre-miniedit.mp4"
+            if pre_me.is_file():
+                provenance['pre_miniedit_path'] = str(pre_me)
         body=request.get_json(silent=True) or {}
         platforms=body['platforms'] if isinstance(body.get('platforms'),list) else store.settings().get('platforms',[])
         clip_id=import_export(path,export["moment"]["hook"],source["filename"],platforms,provenance)

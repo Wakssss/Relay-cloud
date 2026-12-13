@@ -1771,6 +1771,101 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             persist(clip)
             return jsonify(ok=True, background_music=bg_meta)
 
+    @app.get("/api/mini-edit/presets")
+    def mini_edit_presets_route():
+        from mini_edit import MINI_EDIT_STYLES, detect_song_drop
+        track_id = (request.args.get("track_id") or "").strip()
+        song_info = None
+        if track_id:
+            from background_music import get_track
+            track = get_track(data, track_id)
+            if track and track.get("path") and Path(track["path"]).is_file():
+                song_info = detect_song_drop(track["path"])
+                song_info["track_id"] = track["id"]
+                song_info["track_title"] = track["title"]
+        return jsonify(ok=True, presets=MINI_EDIT_STYLES, song=song_info)
+
+    @app.get("/api/clips/<id>/mini-edit/analyze")
+    def clip_mini_edit_analyze_route(id):
+        from mini_edit import MINI_EDIT_STYLES, detect_clip_hook_drop, detect_song_drop
+        with lock_for(id):
+            clip = require_clip(id)
+            if not Path(clip.get("video") or "").is_file() and clip.get("drive_file_id"):
+                clip = drive_sync.ensure_clip_local(clip, need_cover=False)
+            video_path = Path(clip.get("video") or "")
+            backup_path = video_path.parent / "video-pre-miniedit.mp4"
+            scan_path = backup_path if backup_path.is_file() else video_path
+            if not scan_path.is_file():
+                raise ValueError("Clip video file is missing.")
+            cues = clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else None
+            hook_det = detect_clip_hook_drop(scan_path, cues=cues)
+            track_id = (request.args.get("track_id") or "").strip()
+            song_info = None
+            if track_id:
+                from background_music import get_track
+                track = get_track(data, track_id)
+                if track and track.get("path") and Path(track["path"]).is_file():
+                    song_info = detect_song_drop(track["path"])
+                    song_info["track_id"] = track["id"]
+                    song_info["track_title"] = track["title"]
+            return jsonify(
+                ok=True,
+                duration=hook_det["duration"],
+                suggested_drop_time=hook_det["drop_time"],
+                drop_reason=hook_det["reason"],
+                song=song_info,
+                presets=MINI_EDIT_STYLES,
+                current=clip.get("mini_edit"),
+                can_revert=backup_path.is_file(),
+            )
+
+    @app.post("/api/clips/<id>/mini-edit")
+    def clip_mini_edit_route(id):
+        body = request.get_json(silent=True) or {}
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] not in ("ready", "blocked", "manual_ready"):
+                raise ValueError("Only prepared, unsubmitted videos can have Mini-Edit applied.")
+            if not Path(clip.get("video") or "").is_file() and clip.get("drive_file_id"):
+                clip = drive_sync.ensure_clip_local(clip, need_cover=False)
+            if body.get("remove"):
+                from mini_edit import remove_mini_edit_from_clip
+                new_info = remove_mini_edit_from_clip(clip)
+                clip["info"] = new_info
+                clip.pop("mini_edit", None)
+                persist(clip)
+                return jsonify(ok=True, mini_edit=None, info=new_info)
+            track_id = str(body.get("track_id") or "").strip() or None
+            if track_id:
+                from campaign_preflight import snapshot as campaign_snapshot
+                try:
+                    plan = campaign_snapshot(app.config["CAMPAIGNS"], clip)
+                except Exception:
+                    plan = (clip.get("studio_provenance") or {}).get("campaign")
+                from music_beats import music_block_reason
+                reason = music_block_reason(plan)
+                if reason:
+                    raise ValueError(f"Song drop overruled by campaign rules ({reason}). Pick 'Original Audio Only' instead.")
+            from mini_edit import apply_mini_edit_to_clip
+            cues = clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else None
+            me_meta, new_info = apply_mini_edit_to_clip(
+                clip,
+                data,
+                style=body.get("style", "beat_drop"),
+                drop_time=body.get("drop_time"),
+                track_id=track_id,
+                song_drop_sec=body.get("song_drop_sec"),
+                song_mode=body.get("song_mode", "buildup"),
+                edit_music_volume=body.get("edit_music_volume", 85),
+                edit_clip_volume=body.get("edit_clip_volume", 35),
+                impact_text=body.get("impact_text", ""),
+                cues=cues,
+            )
+            clip["info"] = new_info
+            clip["mini_edit"] = me_meta
+            persist(clip)
+            return jsonify(ok=True, mini_edit=me_meta, info=new_info)
+
     def thumbnail_option(clip,option_id):
         option=next((o for o in clip.get('thumbnail_options',[]) if o['id']==option_id),None)
         if not option:raise ValueError("Choose one of this clip's thumbnail options.")
@@ -2537,6 +2632,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         folder = data / "clips" / id
         folder.mkdir(parents=True)
         shutil.copyfile(path, folder / "video.mp4")
+        pre_me_src = (provenance or {}).get("pre_miniedit_path")
+        if pre_me_src and Path(pre_me_src).is_file():
+            shutil.copyfile(pre_me_src, folder / "video-pre-miniedit.mp4")
+        clean_prov = {k: v for k, v in (provenance or {}).items() if k != "pre_miniedit_path"} if provenance else None
         clip = {
             "id": id, "hash": digest, "backend": "direct", "state": "preparing",
             "filename": "clip-" + source_name, "metadata": clip_metadata,
@@ -2546,8 +2645,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "visibility": "unlisted" if store.settings().get("youtube_unlisted_for_studio") else "public", "auto_requested": False, "scheduled_at": None,
             "made_for_kids": False, "ai_generated": False, "paid_promotion": False,
             "own_brand": False, "origin": "clip-studio",
-            "studio_provenance": provenance,
+            "studio_provenance": clean_prov,
         }
+        if clean_prov and isinstance(clean_prov.get("mini_edit"), dict):
+            clip["mini_edit"] = clean_prov["mini_edit"]
         try:
             store.add(clip)
         except sqlite3.IntegrityError:
