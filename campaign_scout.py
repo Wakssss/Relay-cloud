@@ -299,7 +299,17 @@ def _extract_yt_items(data, exclude_streamers=True, shorts_only=False, max_items
                 ov = sm.get("overlayMetadata") or {}
                 title = (ov.get("primaryText") or {}).get("content", "")
                 views = (ov.get("secondaryText") or {}).get("content", "")
-                add(vid, title, views=views, is_short=True)
+                published = ""
+                acc = str(sm.get("accessibilityText") or "")
+                if acc:
+                    if not views:
+                        mv = re.search(r"([\d.,]+\s*(?:thousand|million|billion|[KMB])?\s*views?)", acc, re.I)
+                        if mv:
+                            views = mv.group(1).strip()
+                    mp = re.search(r"(\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago)", acc, re.I)
+                    if mp:
+                        published = mp.group(1).strip()
+                add(vid, title, views=views, published=published, is_short=True)
             elif "reelItemRenderer" in node:
                 rr = node["reelItemRenderer"]
                 vid = rr.get("videoId")
@@ -342,10 +352,13 @@ def _search_youtube(query, shorts=False, sort="relevant", exclude_streamers=True
         data = _parse_yt_initial_data(r.text)
         if not data:
             return []
+        # When sorting by views/recent, YouTube returns mixed videoRenderer items even for #shorts queries;
+        # keep them instead of dropping everything with strict shorts_only=True.
+        strict_shorts = bool(shorts and (sort or "relevant").strip().lower() not in ("views", "viral", "popular", "recent", "new", "latest"))
         return _extract_yt_items(
             data,
             exclude_streamers=exclude_streamers,
-            shorts_only=shorts,
+            shorts_only=strict_shorts,
             max_items=max_items,
         )
     except Exception:
@@ -624,29 +637,126 @@ def _derive_scout_query(query="", campaign=None, filename=""):
     return ""
 
 
+def parse_view_count(views_text):
+    """Parse view count text like '4.2M views', '16 thousand views', '850K views', '14,200 views' into an integer."""
+    raw = str(views_text or "").strip().lower().replace(",", "")
+    if not raw:
+        return 0
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(thousand|million|billion|[kmb])?\b", raw)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    suffix = m.group(2) or ""
+    mult = {
+        "k": 1_000,
+        "thousand": 1_000,
+        "m": 1_000_000,
+        "million": 1_000_000,
+        "b": 1_000_000_000,
+        "billion": 1_000_000_000,
+    }.get(suffix, 1)
+    return int(round(val * mult))
+
+
+_RETENTION_PATTERN_RULES = (
+    (
+        "climax_cold_open",
+        "Climax Cold-Open Flash (flash the wildest 1.3s spectacle/chaos frame at 0.0s before the setup)",
+        re.compile(r"\b(flamethrower|katana|sword|explod|liquid nitrogen|giant|smash|fail|insane|crazy|destroy|dunk|fire|burn|crash|broke|shock|wtf)\b", re.I),
+    ),
+    (
+        "curiosity_open_loop",
+        "Curiosity Open Loop (withhold the punchline in the opening 2s so viewers watch to the payoff)",
+        re.compile(r"\b(wait until|never|secret|what happens|didn'?t know|found|hidden|how|why|you won'?t|until the end)\b|\?", re.I),
+    ),
+    (
+        "reaction_verdict",
+        "Reaction / Verdict Payoff (fast setup -> genuine surprise/taste-test/verdict reaction)",
+        re.compile(r"\b(rates?|tries?|tried|react|verdict|review|honest|tastes?|first time|vs\.?)\b", re.I),
+    ),
+    (
+        "pov_meme_contrast",
+        "POV / Comedic Contrast (3rd-person meme framing: 'BRO REALLY...', 'POV:', 'WHEN HE...')",
+        re.compile(r"\b(pov|bro|he really|when you|only in|actually|no way|caught|refused)\b", re.I),
+    ),
+    (
+        "stakes_numbers",
+        "Concrete Stakes / Big Numbers (anchor viewer dopamine with an exact dollar/count/timer stake)",
+        re.compile(r"\$\d+|\b\d+\s*(?:k|m|more|hours?|mins?|seconds?|days?|million|thousand|dollars?|nuggets?|shots?)\b|\bworld'?s first\b", re.I),
+    ),
+)
+
+
+def extract_viral_patterns(refs):
+    """Analyze top-performing scouted clips to identify the winning viral retention formats."""
+    counts = {}
+    labels = {}
+    for key, label, _ in _RETENTION_PATTERN_RULES:
+        counts[key] = 0
+        labels[key] = label
+    for r in refs or []:
+        title = str(r.get("title") or "")
+        weight = 2.5 if int(r.get("view_count") or 0) >= 100_000 else 1.0
+        for key, _, pat in _RETENTION_PATTERN_RULES:
+            if pat.search(title):
+                counts[key] += weight
+    ranked = sorted(
+        [(k, v) for k, v in counts.items() if v > 0],
+        key=lambda kv: kv[1],
+        reverse=True,
+    )
+    if not ranked:
+        return [
+            {"id": "climax_cold_open", "label": labels["climax_cold_open"]},
+            {"id": "curiosity_open_loop", "label": labels["curiosity_open_loop"]},
+        ]
+    return [{"id": k, "label": labels[k], "weight": round(v, 1)} for k, v in ranked[:3]]
+
+
 def scout_viral_references(query="", campaign=None, filename="", limit=10):
-    """Automatically scout live high-performing Shorts & TikToks as viral references and anti-duplicate guards."""
+    """Scout v2: concurrently fetch viral view-count outliers + fresh Shorts/TikToks, rank by real views, and extract retention blueprints."""
+    import math
     import time
 
     q = _derive_scout_query(query=query, campaign=campaign, filename=filename)
     if not q:
-        return {"query": "", "items": [], "prompt_block": ""}
+        return {"query": "", "items": [], "patterns": [], "top_views": 0, "prompt_block": ""}
 
-    cache_key = q.casefold()
+    cache_key = f"v2:{q.casefold()}"
     now = time.time()
     cached = _SCOUT_REF_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _SCOUT_REF_TTL:
         return cached[1]
 
+    raw = []
     try:
-        raw = scout_campaign_content(
-            q,
-            exclude_streamers=False,
-            limit=max(18, limit + 8),
-            platform="shorts,tiktok",
-            sort="relevant",
-            from_campaign_title=False,
-        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_viral = pool.submit(
+                scout_campaign_content,
+                q,
+                False,
+                max(14, limit + 4),
+                "shorts",
+                "views",
+                False,
+            )
+            f_fresh = pool.submit(
+                scout_campaign_content,
+                q,
+                False,
+                max(16, limit + 6),
+                "shorts,tiktok",
+                "relevant",
+                False,
+            )
+            try:
+                raw.extend(f_viral.result(timeout=12) or [])
+            except Exception:
+                pass
+            try:
+                raw.extend(f_fresh.result(timeout=12) or [])
+            except Exception:
+                pass
     except Exception:
         raw = []
 
@@ -664,13 +774,20 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
         blob = (title + " " + str(it.get("channel") or "")).casefold()
         term_hits = sum(1 for t in q_terms if t in blob)
         views_txt = str(it.get("views") or "").strip()
-        has_views = 1 if views_txt else 0
+        view_count = parse_view_count(views_txt)
+        is_short = str(it.get("format") or "").lower() == "short" or str(it.get("source") or "").lower() == "tiktok"
+        # Real viral outlier score: combines topic relevance + log10(views) + viral outlier bonus + short-form bonus
+        log_views = math.log10(max(10, view_count)) if view_count > 0 else 1.8
+        outlier_bonus = 6.0 if view_count >= 1_000_000 else (3.5 if view_count >= 100_000 else (1.5 if view_count >= 10_000 else 0.0))
+        viral_score = round(term_hits * 3.5 + log_views * 3.2 + outlier_bonus + (2.0 if is_short else 0.0), 2)
         scored.append((
-            term_hits * 3 + has_views * 2,
+            viral_score,
             {
                 "title": title[:110],
                 "platform": str(it.get("source") or it.get("platform") or "shorts"),
                 "views": views_txt,
+                "view_count": view_count,
+                "viral_score": viral_score,
                 "channel": str(it.get("channel") or "").strip()[:60],
                 "url": str(it.get("url") or "").strip(),
             },
@@ -678,24 +795,37 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     refs = [item for _, item in scored[:limit]]
+    patterns = extract_viral_patterns(refs)
+    top_views = max((int(r.get("view_count") or 0) for r in refs), default=0)
 
     if refs:
         lines = []
         for r in refs[:8]:
-            meta = f"{r['platform']} | {r['views']}" if r["views"] else r["platform"]
+            tier = "OUTLIER" if r.get("view_count", 0) >= 100_000 else "REF"
+            meta = f"{tier} | {r['platform']} | {r['views']}" if r["views"] else f"{tier} | {r['platform']}"
             lines.append(f"- [{meta}] {r['title']}")
+        pattern_lines = "\n".join(f"  * {p['label']}" for p in patterns)
         prompt_block = (
-            f"\nLIVE VIRAL SCOUT REFERENCES (top-performing Shorts & TikToks for \"{q}\"):\n"
+            f"\nSCOUT v2 VIRAL OUTLIER REFERENCES (ranked by real views for \"{q}\"):\n"
             + "\n".join(lines)
-            + "\nSCOUT REFERENCE ENFORCEMENT:\n"
-            "1. Model the pacing, curiosity gap, and 2-second hook punch working in these top clips.\n"
+            + "\nWINNING DOPAMINE & RETENTION FORMATS IN THIS NICHE:\n"
+            + pattern_lines
+            + "\nSCOUT v2 ENFORCEMENT:\n"
+            "1. Optimize for 0-2s dopamine scroll-stop: pick moments with an instant visual/comedic spectacle you can flash as a 1.3s Climax Cold-Open right at 0.0s before the setup.\n"
             "2. NEVER pick a moment/topic that duplicates any reference clip already posted above — choose FRESH, UNIQUE moments.\n"
             "3. NEVER copy or lightly reword any reference title/caption above — write 100% original hooks & captions.\n"
         )
     else:
         prompt_block = ""
 
-    payload = {"query": q, "items": refs, "prompt_block": prompt_block}
+    payload = {
+        "query": q,
+        "version": 2,
+        "items": refs,
+        "patterns": patterns,
+        "top_views": top_views,
+        "prompt_block": prompt_block,
+    }
     _SCOUT_REF_CACHE[cache_key] = (now, payload)
     if len(_SCOUT_REF_CACHE) > 40:
         oldest = min(_SCOUT_REF_CACHE, key=lambda k: _SCOUT_REF_CACHE[k][0])

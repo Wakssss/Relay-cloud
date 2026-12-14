@@ -322,11 +322,12 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
 
     prompt = (
         f"{baseline}"
-        f"Analyze this timestamped transcript (total {duration:.1f}s) and choose up to 5 distinct high-retention Shorts moments "
+        f"Analyze this timestamped transcript (total {duration:.1f}s) and choose up to 5 distinct high-dopamine Shorts moments "
         f"({minimum:.0f}s to {maximum:.0f}s each, strongly preferring the punchy 12–24s sweet spot).{camp}{scout_block}{excluded_text}\n"
         "HOOK REQUIREMENT: Write each hook as a single natural conversational 3-7 word ALL CAPS reaction/curiosity line (no commas, no colons, no emojis, clean English grammar, no generic words like 'INSANE CLIP').\n"
+        "CLIMAX COLD-OPEN PICK (REQUIRED): Inside each chosen clip [start, end], also pick the single wildest, funniest, or highest-spectacle 1.2s–1.5s window (cold_open_start to cold_open_end, at least 3.0s AFTER start) to flash right at 0.0s with a whoosh/boom before snapping back to the setup! Provide cold_open_text (3-6 word ALL CAPS ASCII teaser, e.g. 'WAIT UNTIL HE TURNS IT ON') and cold_open_sfx ('whoosh_snap', 'sub_boom', or 'record_scratch').\n"
         "ENDING REQUIREMENT: NEVER stop a clip right before a reaction, taste-test, rating, or verdict (no cliffhanger cut-offs like 'Now onto...' or 'Thumbs up or thumbs down?'). Always land on a real reaction/punchline or cut right before the next setup begins.\n"
-        'Return JSON: {"moments": [{"start": 12.0, "end": 28.5, "hook": "HE TOLD THE COP HE WORKS THERE", "reason": "Why it hooks + complete payoff + differs from scouted clips in 1 sentence", "score": 92}]}\n\n'
+        'Return JSON: {"moments": [{"start": 12.0, "end": 28.5, "hook": "HE TOLD THE COP HE WORKS THERE", "cold_open_start": 23.0, "cold_open_end": 24.3, "cold_open_text": "WAIT UNTIL HE SAYS THIS", "cold_open_sfx": "record_scratch", "retention_hook_type": "climax_cold_open", "reason": "Why this cold-open + complete payoff hooks viewers in 1 sentence", "score": 92}]}\n\n'
         f"TRANSCRIPT:\n{transcript}"
     )
     cfg = get_groq_config(vault)
@@ -353,7 +354,26 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
                 continue
             hook = str(m.get("hook") or m.get("title") or "Viral moment").strip()[:150] or "Viral moment"
             reason = str(m.get("reason") or f"Groq ({cfg['model']}) pick").strip()[:400]
-            score = min(100, max(1, int(float(m.get("score") or 85))))
+            score = min(100, max(1, int(float(m.get("score") or m.get("dopamine_score") or 85))))
+            retention_type = str(m.get("retention_hook_type") or "climax_cold_open").strip()[:40]
+            cold_open_cfg = None
+            try:
+                co_s_rel = float(m.get("cold_open_start")) - s
+                co_e_rel = float(m.get("cold_open_end")) - s
+                clip_len = e - s
+                if co_s_rel >= 2.2 and co_e_rel <= clip_len - 0.15 and 0.9 <= (co_e_rel - co_s_rel) <= 2.0:
+                    co_sfx = str(m.get("cold_open_sfx") or "whoosh_snap").strip().lower()
+                    if co_sfx not in ("whoosh_snap", "sub_boom", "record_scratch"):
+                        co_sfx = "whoosh_snap"
+                    cold_open_cfg = {
+                        "enabled": True,
+                        "cold_open_start": round(co_s_rel, 2),
+                        "cold_open_end": round(co_e_rel, 2),
+                        "teaser_text": str(m.get("cold_open_text") or "").strip()[:44],
+                        "sfx_style": co_sfx,
+                    }
+            except (TypeError, ValueError):
+                cold_open_cfg = None
             cleaned.append({
                 "id": uuid.uuid4().hex,
                 "start": round(s, 3),
@@ -362,6 +382,9 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
                 "title": hook[:90],
                 "reason": f"Groq ({cfg['model']}): {reason}",
                 "score": score,
+                "dopamine_score": score,
+                "retention_hook_type": retention_type,
+                "cold_open": cold_open_cfg,
                 "rank": 100 - len(cleaned) * 5,
                 "hook_score": max(1, min(10, round(score / 10))),
                 "ending_review_required": True,
@@ -371,6 +394,7 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
                 "editing_approach": "groq_ai",
                 "ai_generated_suggestion": True,
                 "scout_referenced": scout_count,
+                "scout_version": int((scout_refs or {}).get("version") or 2),
             })
             if len(cleaned) == 5:
                 break

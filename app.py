@@ -1866,6 +1866,48 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             persist(clip)
             return jsonify(ok=True, mini_edit=me_meta, info=new_info)
 
+    @app.get("/api/cold-open/presets")
+    def cold_open_presets_route():
+        from cold_open import SFX_STYLES
+        return jsonify(ok=True, sfx_styles=list(SFX_STYLES))
+
+    @app.post("/api/clips/<id>/cold-open")
+    def clip_cold_open_route(id):
+        body = request.get_json(silent=True) or {}
+        with lock_for(id):
+            clip = require_clip(id)
+            if clip["state"] not in ("ready", "blocked", "manual_ready"):
+                raise ValueError("Only prepared, unsubmitted videos can have Climax Cold-Open applied.")
+            if not Path(clip.get("video") or "").is_file() and clip.get("drive_file_id"):
+                clip = drive_sync.ensure_clip_local(clip, need_cover=False)
+            video_path = Path(clip["video"])
+            backup_path = video_path.parent / "video-pre-coldopen.mp4"
+            if body.get("remove"):
+                if backup_path.is_file():
+                    shutil.copy2(backup_path, video_path)
+                    backup_path.unlink(missing_ok=True)
+                new_info = probe(video_path)
+                clip["info"] = new_info
+                clip.pop("cold_open", None)
+                persist(clip)
+                return jsonify(ok=True, cold_open=None, info=new_info)
+            if not backup_path.is_file():
+                shutil.copy2(video_path, backup_path)
+            from cold_open import apply_cold_open_to_file
+            co_meta, new_info = apply_cold_open_to_file(
+                src_video=backup_path,
+                out_video=video_path,
+                cold_open_start=body.get("cold_open_start"),
+                cold_open_end=body.get("cold_open_end"),
+                teaser_text=body.get("teaser_text", ""),
+                sfx_style=body.get("sfx_style", "whoosh_snap"),
+                data_dir=data,
+            )
+            clip["info"] = new_info
+            clip["cold_open"] = co_meta
+            persist(clip)
+            return jsonify(ok=True, cold_open=co_meta, info=new_info)
+
     def thumbnail_option(clip,option_id):
         option=next((o for o in clip.get('thumbnail_options',[]) if o['id']==option_id),None)
         if not option:raise ValueError("Choose one of this clip's thumbnail options.")

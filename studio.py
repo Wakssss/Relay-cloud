@@ -814,6 +814,24 @@ def render_pair(source, moment, folder, with_captions=True):
                 )
                 moment['mini_edit_result'] = me_meta
                 warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
+            cold_open_cfg = moment.get('cold_open') if isinstance(moment.get('cold_open'), dict) and moment.get('cold_open', {}).get('enabled') else None
+            if cold_open_cfg:
+                from cold_open import apply_cold_open_to_file
+                variant_mp4 = folder / f"{variant}.mp4"
+                pre_co = folder / f"{variant}-pre-coldopen.mp4"
+                shutil.copy2(variant_mp4, pre_co)
+                data_root = folder.parents[2]
+                co_meta, _ = apply_cold_open_to_file(
+                    src_video=pre_co,
+                    out_video=variant_mp4,
+                    cold_open_start=cold_open_cfg.get('cold_open_start'),
+                    cold_open_end=cold_open_cfg.get('cold_open_end'),
+                    teaser_text=cold_open_cfg.get('teaser_text', ''),
+                    sfx_style=cold_open_cfg.get('sfx_style', 'whoosh_snap'),
+                    data_dir=data_root,
+                )
+                moment['cold_open_result'] = co_meta
+                warnings.append(f"{variant}: Climax Cold-Open Flash ({co_meta['cold_open_duration']:.1f}s + {co_meta['sfx_style']}) prepended at 0.0s.")
             # Measured QC stays beside the export; do not label this an editorial review.
             if voyager:
                 try:
