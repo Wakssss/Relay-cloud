@@ -333,10 +333,15 @@ def apply_cold_open_to_file(
             co_end = co_start + 1.6
     co_dur = round(co_end - co_start, 3)
 
+    use_sfx = str(sfx_style or "whoosh_snap").strip().lower() != "none"
+
     with tempfile.TemporaryDirectory(prefix="relay_coldopen_") as tmp_s:
         tmp = Path(tmp_s)
-        sfx_root = Path(data_dir) if data_dir else tmp
-        sfx_wav, impact_offset = ensure_cold_open_sfx(sfx_root, style_id=sfx_style)
+        sfx_wav = None
+        impact_offset = 0.0
+        if use_sfx:
+            sfx_root = Path(data_dir) if data_dir else tmp
+            sfx_wav, impact_offset = ensure_cold_open_sfx(sfx_root, style_id=sfx_style)
 
         badge_png = tmp / "cold-open-badge.png"
         badge_info = render_cold_open_badge_png(teaser_text, badge_png, width=width) if str(teaser_text or "").strip() else None
@@ -352,6 +357,7 @@ def apply_cold_open_to_file(
         flash_st = max(0.2, co_dur - max(0.06, float(flash_dur)))
         flash_span = max(0.05, co_dur - flash_st)
 
+        badge_in_idx = 2 if use_sfx else 1
         fc = [
             f"[0:v]trim=start={co_start:.3f}:duration={co_dur:.3f},setpts=PTS-STARTPTS,"
             f"fps={fps},scale={up_w}:{up_h}:flags=lanczos,crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1,"
@@ -359,8 +365,9 @@ def apply_cold_open_to_file(
         ]
         co_label = "[co_base]"
         if badge_info:
-            badge_y = int(round(height * 0.27))
-            fc.append(f"[2:v]format=rgba[bdg]")
+            # Clean TikTok-safe top zone (16% = ~307px on 1920h) — never blocks subjects' faces
+            badge_y = int(round(height * 0.16))
+            fc.append(f"[{badge_in_idx}:v]format=rgba[bdg]")
             fc.append(f"{co_label}[bdg]overlay=(W-w)/2:{badge_y}:shortest=1[co_v]")
             co_label = "[co_v]"
 
@@ -373,9 +380,7 @@ def apply_cold_open_to_file(
 
         # Audio filter:
         # Concat [co_a] (90% with crisp 30ms fade-out) + [main_a] (100% with crisp 25ms fade-in),
-        # then mix synthesized transition SFX aligned so its impact peak hits EXACTLY at t = co_dur!
-        sfx_delay_ms = max(0, int(round((co_dur - impact_offset) * 1000)))
-        sfx_trim_start = max(0.0, round(impact_offset - co_dur, 3))
+        # then optionally mix synthesized transition SFX aligned so its impact peak hits EXACTLY at t = co_dur!
         total_dur = round(co_dur + dur, 3)
 
         fc.append(
@@ -387,17 +392,22 @@ def apply_cold_open_to_file(
             f"[0:a]asetpts=PTS-STARTPTS,aresample={SR},aformat=channel_layouts=stereo,"
             f"afade=t=in:st=0:d=0.025[main_a]"
         )
-        fc.append("[co_a][main_a]concat=n=2:v=0:a=1[base_a]")
-        sfx_delay_flt = f"adelay={sfx_delay_ms}|{sfx_delay_ms}," if sfx_delay_ms > 0 else ""
-        fc.append(
-            f"[1:a]atrim=start={sfx_trim_start:.3f},asetpts=PTS-STARTPTS,"
-            f"aresample={SR},aformat=channel_layouts=stereo,volume=0.72,{sfx_delay_flt}"
-            f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[sfx_a]"
-        )
-        fc.append(
-            "[base_a][sfx_a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            "alimiter=limit=0.92:level=false[aout]"
-        )
+        if use_sfx:
+            sfx_delay_ms = max(0, int(round((co_dur - impact_offset) * 1000)))
+            sfx_trim_start = max(0.0, round(impact_offset - co_dur, 3))
+            fc.append("[co_a][main_a]concat=n=2:v=0:a=1[base_a]")
+            sfx_delay_flt = f"adelay={sfx_delay_ms}|{sfx_delay_ms}," if sfx_delay_ms > 0 else ""
+            fc.append(
+                f"[1:a]atrim=start={sfx_trim_start:.3f},asetpts=PTS-STARTPTS,"
+                f"aresample={SR},aformat=channel_layouts=stereo,volume=0.72,{sfx_delay_flt}"
+                f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[sfx_a]"
+            )
+            fc.append(
+                "[base_a][sfx_a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                "alimiter=limit=0.92:level=false[aout]"
+            )
+        else:
+            fc.append("[co_a][main_a]concat=n=2:v=0:a=1,alimiter=limit=0.92:level=false[aout]")
 
         fc_file = tmp / "coldopen_fc.txt"
         fc_file.write_text(";\n".join(fc), encoding="utf-8")
@@ -410,8 +420,9 @@ def apply_cold_open_to_file(
         cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-i", str(src_path),
-            "-i", str(sfx_wav),
         ]
+        if use_sfx:
+            cmd += ["-i", str(sfx_wav)]
         if badge_info:
             cmd += ["-loop", "1", "-t", f"{co_dur:.3f}", "-i", str(badge_png)]
         cmd += [
@@ -436,7 +447,7 @@ def apply_cold_open_to_file(
         "cold_open_end": round(co_end, 2),
         "cold_open_duration": round(co_dur, 2),
         "teaser_text": re.sub(r"[^\x20-\x7E]", "", str(teaser_text or "")).strip().upper()[:44],
-        "sfx_style": sfx_style if sfx_style in VALID_SFX_IDS else "whoosh_snap",
+        "sfx_style": "none" if not use_sfx else (sfx_style if sfx_style in VALID_SFX_IDS else "whoosh_snap"),
         "applied_at": datetime.now(timezone.utc).isoformat(),
     }
     return meta, new_info

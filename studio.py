@@ -814,24 +814,37 @@ def render_pair(source, moment, folder, with_captions=True):
                 )
                 moment['mini_edit_result'] = me_meta
                 warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
-            cold_open_cfg = moment.get('cold_open') if isinstance(moment.get('cold_open'), dict) and moment.get('cold_open', {}).get('enabled') else None
-            if cold_open_cfg:
-                from cold_open import apply_cold_open_to_file
-                variant_mp4 = folder / f"{variant}.mp4"
-                pre_co = folder / f"{variant}-pre-coldopen.mp4"
-                shutil.copy2(variant_mp4, pre_co)
-                data_root = folder.parents[2]
-                co_meta, _ = apply_cold_open_to_file(
-                    src_video=pre_co,
-                    out_video=variant_mp4,
-                    cold_open_start=cold_open_cfg.get('cold_open_start'),
-                    cold_open_end=cold_open_cfg.get('cold_open_end'),
-                    teaser_text=cold_open_cfg.get('teaser_text', ''),
-                    sfx_style=cold_open_cfg.get('sfx_style', 'whoosh_snap'),
-                    data_dir=data_root,
-                )
-                moment['cold_open_result'] = co_meta
-                warnings.append(f"{variant}: Climax Cold-Open Flash ({co_meta['cold_open_duration']:.1f}s + {co_meta['sfx_style']}) prepended at 0.0s.")
+            raw_co = moment.get('cold_open')
+            co_explicitly_off = (raw_co is False) or (isinstance(raw_co, dict) and raw_co.get('enabled') is False)
+            clip_dur_now = float(probe(folder / f"{variant}.mp4").get("duration") or 0.0)
+            pure_clean = bool(mini_edit_cfg and mini_edit_cfg.get('pure_no_captions'))
+            if not co_explicitly_off and not pure_clean and clip_dur_now >= 8.5:
+                try:
+                    from cold_open import apply_cold_open_to_file
+                    from sound_effects import forbidden as sfx_forbidden
+                    co_cfg = raw_co if isinstance(raw_co, dict) else {}
+                    variant_mp4 = folder / f"{variant}.mp4"
+                    pre_co = folder / f"{variant}-pre-coldopen.mp4"
+                    shutil.copy2(variant_mp4, pre_co)
+                    data_root = folder.parents[2]
+                    teaser_txt = "" if no_extra_text else str(co_cfg.get('teaser_text') or '').strip()
+                    if not teaser_txt and not no_extra_text:
+                        teaser_txt = "WAIT FOR IT"
+                    sfx_kind = "none" if sfx_forbidden(plan) else str(co_cfg.get('sfx_style') or 'whoosh_snap')
+                    co_meta, _ = apply_cold_open_to_file(
+                        src_video=pre_co,
+                        out_video=variant_mp4,
+                        cold_open_start=co_cfg.get('cold_open_start'),
+                        cold_open_end=co_cfg.get('cold_open_end'),
+                        teaser_text=teaser_txt,
+                        sfx_style=sfx_kind,
+                        data_dir=data_root,
+                    )
+                    pre_co.unlink(missing_ok=True)
+                    moment['cold_open_result'] = co_meta
+                    warnings.append(f"{variant}: Auto Climax Cold-Open Flash ({co_meta['cold_open_duration']:.1f}s + {co_meta['sfx_style']}) baked into 0.0s.")
+                except Exception as exc:
+                    warnings.append(f"{variant}: Auto Climax Cold-Open skipped ({str(exc)[:100]}).")
             # Measured QC stays beside the export; do not label this an editorial review.
             if voyager:
                 try:
