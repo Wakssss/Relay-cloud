@@ -754,7 +754,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.before_request
     def local_boundary():
-        if request.path == "/api/health" and request.method in ("GET", "HEAD"):
+        if request.path in ("/api/health", "/health", "/ping") and request.method in ("GET", "HEAD"):
             return None
         if (
             request.path in ("/", "/app", "/deliver", "/studio", "/campaigns", "/analytics", "/terms", "/privacy", "/favicon.ico")
@@ -957,6 +957,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     last_health_schedule_ts = [0.0]
 
     @app.get("/api/health")
+    @app.get("/health")
+    @app.get("/ping")
     def health_check():
         now_ts = time.time()
         fn = app.extensions.get("run_schedules")
