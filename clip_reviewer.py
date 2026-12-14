@@ -68,6 +68,31 @@ def review_clip_local(clip):
                 issues.append(f"{quiet_pct}% of the clip is low-energy/quiet.")
                 tips.append("Re-render with 'Trim dead air' enabled in Clip Studio.")
                 score -= 1.2
+            # Detect trailing dead air at the end of the clip (last 2 seconds)
+            if len(arr) >= 6:
+                tail = arr[-2:]
+                if all(v < baseline - 10.0 for v in tail):
+                    issues.append("Trailing dead air at the end — cut tight right after the final punchline.")
+                    tips.append("Trim the last 1-2s so the clip ends immediately on the payoff.")
+                    score -= 0.9
+                elif arr[-1] >= baseline - 5.0:
+                    strengths.append("Tight ending with zero trailing dead air.")
+                    score += 0.3
+
+    # 2b. Scout v2 Climax Cold-Open & Mini-Edit retention bonus
+    prov_mom = ((clip.get("studio_provenance") or {}).get("moment") or {}) if isinstance(clip.get("studio_provenance"), dict) else {}
+    has_cold_open = bool(
+        (isinstance(clip.get("cold_open"), dict) and clip["cold_open"].get("enabled"))
+        or (isinstance(prov_mom.get("cold_open_result"), dict) and prov_mom["cold_open_result"].get("enabled"))
+        or "_V5_" in str(clip.get("filename") or "")
+        or "_CO0" in str(clip.get("filename") or "")
+    )
+    if has_cold_open:
+        strengths.append("Scout v2 Climax Cold-Open Flash hooks viewers at 0.0s.")
+        score += 0.5
+    if isinstance(clip.get("mini_edit"), dict) and clip["mini_edit"].get("enabled"):
+        strengths.append("Hook -> Beat Drop Mini-Edit boosts post-hook retention.")
+        score += 0.3
 
     # 3. Title & hook quality
     if len(title) >= 12 and ("?" in title or "!" in title or re.search(r"\b(why|what|wait|how|never|crazy|insane|wrong|no way)\b", title, re.I)):

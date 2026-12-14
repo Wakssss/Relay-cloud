@@ -140,6 +140,23 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             score += 0.4
         if str(meta.get("youtube_description") or meta.get("description") or "").strip():
             score += 0.3
+        # Scout v2 + Cold-Open + Mini-Edit alignment
+        prov = clip.get("studio_provenance") or {}
+        mom = prov.get("moment") if isinstance(prov.get("moment"), dict) else {}
+        dop = mom.get("dopamine_score") or clip.get("dopamine_score")
+        if isinstance(dop, (int, float)) and dop > 0:
+            # Blend heuristic score with Scout v2 dopamine score (1-100 -> 1-10)
+            score = score * 0.55 + (float(dop) / 10.0) * 0.45
+        has_cold_open = bool(
+            (isinstance(clip.get("cold_open"), dict) and clip["cold_open"].get("enabled"))
+            or (isinstance(mom.get("cold_open_result"), dict) and mom["cold_open_result"].get("enabled"))
+            or "_V5_" in str(clip.get("filename") or "")
+            or "_CO0" in str(clip.get("filename") or "")
+        )
+        if has_cold_open:
+            score += 0.5
+        if isinstance(clip.get("mini_edit"), dict) and clip["mini_edit"].get("enabled"):
+            score += 0.35
         return _score_to_stars(max(1.0, min(10.0, score)))
 
     def _parse_iso_dt(value):

@@ -461,6 +461,10 @@ class DriveSync:
     def enqueue_clip_backup(self, clip_id: str):
         if not self.configured():
             return
+        # Service accounts have 0 personal Drive storage quota for binary MP4s; skip to save Render bandwidth.
+        cfg = self._config()
+        if cfg.get("auth_mode") == "service_account":
+            return
         self.start_worker()
         with self._video_queue_lock:
             if clip_id not in self._video_queue:
