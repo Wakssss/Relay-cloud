@@ -3,7 +3,10 @@
   "use strict";
 
   const TOKEN_KEY = "relay_cloud_token_v1";
+  const SERVER_URL_KEY = "relay_cloud_server_url_v1";
   const PINNED_KEY = "relay_pinned_campaign_v1";
+  const DEFAULT_CLOUD_URL = "https://relay-cloud-lcl2.onrender.com";
+  const RETIRED_CLOUD_HOSTS = ["relay-studio-cloud.onrender.com"];
 
   const SCHEDULE_PRESETS = {
     us_eu: {
@@ -63,6 +66,7 @@
 
   const state = {
     isLocal: ["127.0.0.1", "localhost"].includes(window.location.hostname),
+    serverBase: "",
     token: "",
     csrf: "",
     tab: (() => {
@@ -293,12 +297,44 @@
   const isAllPosted = (c) => isIgPosted(c) && isYtPosted(c) && isTtPosted(c);
   // Signature Red-Glow Trigger: posted on Instagram, still missing YouTube OR TikTok!
   const needsCrossPost = (c) => isIgPosted(c) && (!isYtPosted(c) || !isTtPosted(c));
+  // Electric-Blue Highlight: Scout v2 / Full-Story / Cold-Open clips (Exact iOS Library Parity!)
+  const isScoutV2Clip = (c) => {
+    const fn = String(c?.filename || "");
+    if (/_V5_/i.test(fn)) return true;
+    if (c?.cold_open && c.cold_open.enabled) return true;
+    const mom = c?.studio_provenance?.moment;
+    if (mom && (Number(mom.scout_version || 0) >= 2 || (mom.cold_open_result && mom.cold_open_result.enabled))) return true;
+    return false;
+  };
   const isDueNow = (c) => {
     const slot = c.delivery?.slot_at || c.scheduled_at;
     if (!slot || isAllPosted(c)) return false;
     const t = new Date(slot).getTime();
     return !Number.isNaN(t) && t <= Date.now();
   };
+
+  function normalizeServerUrl(raw) {
+    const s = String(raw || "").trim().replace(/\/+$/, "");
+    if (!s) return "";
+    const low = s.toLowerCase();
+    if (RETIRED_CLOUD_HOSTS.some((h) => low.includes(h))) return DEFAULT_CLOUD_URL;
+    return s;
+  }
+
+  function isRemoteBase() {
+    if (!state.serverBase) return false;
+    try {
+      return new URL(state.serverBase).origin !== window.location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveApiUrl(path) {
+    if (/^https?:\/\//i.test(path)) return path;
+    if (state.serverBase && isRemoteBase()) return `${state.serverBase}${path}`;
+    return path;
+  }
 
   // ---------- API Layer ----------
   function authHeaders(extra = {}) {
@@ -314,9 +350,10 @@
   }
 
   function mediaUrl(path) {
-    if (!state.token) return path;
-    const sep = path.includes("?") ? "&" : "?";
-    return `${path}${sep}token=${encodeURIComponent(state.token)}`;
+    const full = resolveApiUrl(path);
+    if (!state.token) return full;
+    const sep = full.includes("?") ? "&" : "?";
+    return `${full}${sep}token=${encodeURIComponent(state.token)}`;
   }
 
   async function apiFetch(path, opts = {}) {
@@ -326,7 +363,7 @@
       ...(isJson ? { "Content-Type": "application/json" } : {}),
       ...(opts.headers || {}),
     });
-    const res = await fetch(path, {
+    const res = await fetch(resolveApiUrl(path), {
       method,
       headers,
       body: isJson ? JSON.stringify(opts.body) : opts.body,
@@ -345,6 +382,8 @@
   // ---------- Auth Gate & Boot ----------
   function showAuthGate(errMsg = "") {
     $("auth-gate").hidden = false;
+    const srvIn = $("auth-server-input");
+    if (srvIn && !srvIn.value) srvIn.value = state.serverBase || DEFAULT_CLOUD_URL;
     if (errMsg) {
       $("auth-error").textContent = errMsg;
       $("auth-error").hidden = false;
@@ -364,8 +403,9 @@
       if (st.csrf) state.csrf = st.csrf;
       hideAuthGate();
       $("conn-dot").classList.remove("offline");
-      $("conn-label").textContent = state.isLocal ? "Local PC · Live" : "Relay Cloud · Live";
-      $("set-signout").hidden = state.isLocal;
+      const usingCloud = !state.isLocal || isRemoteBase();
+      $("conn-label").textContent = usingCloud ? "iOS Cloud · Synced" : "Local PC · Live";
+      $("set-signout").hidden = !usingCloud;
       syncPinnedFromServer();
       renderTopbar();
       renderBadges();
@@ -374,7 +414,8 @@
     } catch (err) {
       $("conn-dot").classList.add("offline");
       $("conn-label").textContent = "Disconnected";
-      if (err.status === 403 && !state.isLocal) {
+      const needsToken = !state.isLocal || isRemoteBase();
+      if (err.status === 403 && needsToken) {
         showAuthGate(state.token ? "Token was rejected (403). Paste your RELAY_CLOUD_TOKEN." : "");
       } else if (!silent) {
         toast(err.message || "Could not reach Relay server", true);
@@ -597,6 +638,7 @@
       const dur = fmtDur(c.info?.duration);
       const coverSrc = mediaUrl(`/api/clips/${c.id}/cover?v=${c.cover_version || 0}&thumb=1`);
       const cross = needsCrossPost(c);
+      const isBlue = !cross && isScoutV2Clip(c);
       const missingPlats = [!isTtPosted(c) ? "TikTok" : null, !isYtPosted(c) ? "YouTube" : null].filter(Boolean).join(" & ");
       const stClass = c.state === "published" || isAllPosted(c) ? "published" : c.state === "scheduled" ? "scheduled" : ["blocked", "failed", "uncertain"].includes(c.state) ? "danger" : "ready";
       const igAcc = resolveClipAccount(c, "instagram");
@@ -607,13 +649,16 @@
       const campTitle = c.studio_provenance?.campaign?.title || "";
 
       return `
-        <article class="clip-card ${cross ? "needs-crosspost" : ""}">
+        <article class="clip-card ${cross ? "needs-crosspost" : (isBlue ? "scout-v2-highlight" : "")}">
           ${cross ? `<div class="crosspost-banner"><span>● IG Posted — Post to ${esc(missingPlats)}</span><button type="button" class="btn btn-danger btn-xs" data-go-deliver="${esc(c.id)}">Deliver ↗</button></div>` : ""}
           <div class="clip-thumb-wrap" data-preview-clip="${esc(c.id)}">
             <img src="${esc(coverSrc)}" alt="${esc(title)}" loading="lazy">
             <div class="clip-thumb-overlay"></div>
             <div class="clip-thumb-top">
-              <span class="tag-pill ${stClass}">${esc(c.state || "ready")}</span>
+              <div style="display:flex;gap:5px;flex-wrap:wrap">
+                <span class="tag-pill ${stClass}">${esc(c.state || "ready")}</span>
+                ${isBlue ? `<span class="tag-pill scout-v2">SCOUT v2</span>` : ""}
+              </div>
               <span class="dur-badge">${esc(dur)}</span>
             </div>
             <div class="play-fab">▶</div>
@@ -1069,34 +1114,39 @@
       const pinned = state.pinnedCampaign?.id === c.id;
       const pct = typeof c.budget_percent === "number" ? Math.max(0, Math.min(100, c.budget_percent)) : null;
       const avatar = c.thumbnail_url || c.image || c.thumbnail || c.logo || "";
-      const rateStr = c.rate || (typeof c.rate_value === "number" ? `$${c.rate_value.toFixed(2)}/1K` : "See brief");
-      const remStr = typeof c.budget_remaining === "number" ? `$${Math.round(c.budget_remaining).toLocaleString()} left` : (c.budget || "");
+      const rateStr = c.rate || c.pay_rate || (typeof c.rate_value === "number" ? `$${c.rate_value.toFixed(2)}/1K` : "See brief");
+      const remStr = typeof c.budget_remaining === "number" ? `$${Math.round(c.budget_remaining).toLocaleString()} left` : (c.budget_display || c.budget || "");
       return `
         <article class="campaign-card ${vy ? "vyro-card" : ""}">
-          <div class="campaign-card-head">
-            ${avatar ? `<img class="campaign-avatar" src="${esc(avatar)}" alt="" loading="lazy">` : `<div class="campaign-avatar" style="display:flex;align-items:center;justify-content:center;font-weight:800;color:${vy ? "var(--vyro)" : "var(--accent)"}">${vy ? "V" : "C"}</div>`}
-            <div style="min-width:0;flex:1">
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px">
-                <span class="tag-pill ${vy ? "vyro" : "ready"}">${vy ? "Vyro" : "Content Rewards"}</span>
-                ${!open ? `<span class="tag-pill warn">Locked</span>` : `<span class="tag-pill live">Open</span>`}
-                ${pinned ? `<span class="tag-pill ready">★ Pinned</span>` : ""}
-              </div>
-              <h3 style="margin:0;font-size:14.5px;line-height:1.35">${esc(c.title || "Campaign")}</h3>
-              ${c.organizer ? `<div class="muted" style="font-size:12px">${esc(c.organizer)}</div>` : ""}
+          <div class="campaign-hero" data-open-camp="${esc(c.id)}" style="cursor:pointer">
+            ${avatar
+              ? `<img class="campaign-hero-img" src="${esc(avatar)}" alt="${esc(c.title || "Campaign")}" loading="lazy">`
+              : `<div class="campaign-hero-fallback">${vy ? "VYRO" : "CR"}</div>`}
+            <div class="campaign-hero-scrim"></div>
+            <div class="campaign-hero-top">
+              <span class="tag-pill ${vy ? "vyro" : "ready"}">${vy ? "Vyro" : "Content Rewards"}</span>
+              ${!open ? `<span class="tag-pill warn">Locked</span>` : `<span class="tag-pill live">Open</span>`}
+              ${pinned ? `<span class="tag-pill ready">★ Pinned</span>` : ""}
+            </div>
+            <div class="campaign-hero-bottom">
+              <span class="campaign-hero-rate">${esc(rateStr)}</span>
+              ${remStr ? `<span class="campaign-hero-rem">${esc(remStr)}</span>` : ""}
             </div>
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px">
-            <strong style="color:${vy ? "var(--vyro)" : "var(--accent)"}">${esc(rateStr)}</strong>
-            <span class="muted">${esc(remStr)}</span>
-          </div>
-          ${pct !== null ? `<div class="budget-bar"><div class="budget-bar-fill ${vy ? "vyro" : ""}" style="width:${pct}%"></div></div>` : ""}
-          <div class="clip-meta-row">
-            ${(c.platforms || []).map((p) => `<span class="tag-pill">${esc(p)}</span>`).join("")}
-          </div>
-          <div style="display:flex;gap:8px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border)">
-            <button type="button" class="btn btn-primary btn-xs" data-open-camp="${esc(c.id)}">Open Brief &amp; Rules</button>
-            <button type="button" class="btn btn-secondary btn-xs" data-scout-camp="${esc(c.id)}" data-camp-title="${esc(c.title || "")}">Scout</button>
-            <button type="button" class="btn btn-ghost btn-xs" data-pin-camp="${esc(c.id)}" data-camp-title="${esc(c.title || "")}">${pinned ? "Pinned ★" : "Pin"}</button>
+          <div class="campaign-card-body">
+            <div>
+              <h3 class="campaign-card-title">${esc(c.title || "Campaign")}</h3>
+              ${c.organizer ? `<div class="muted" style="font-size:12.5px;margin-top:3px">${esc(c.organizer)}</div>` : ""}
+            </div>
+            ${pct !== null ? `<div class="budget-bar"><div class="budget-bar-fill ${vy ? "vyro" : ""}" style="width:${pct}%"></div></div>` : ""}
+            <div class="clip-meta-row">
+              ${(c.platforms || []).map((p) => `<span class="tag-pill">${esc(p)}</span>`).join("")}
+            </div>
+            <div style="display:flex;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--border)">
+              <button type="button" class="btn btn-primary btn-xs" data-open-camp="${esc(c.id)}">Open Brief &amp; Rules</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-scout-camp="${esc(c.id)}" data-camp-title="${esc(c.title || "")}">Scout</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-pin-camp="${esc(c.id)}" data-camp-title="${esc(c.title || "")}">${pinned ? "Pinned ★" : "Pin"}</button>
+            </div>
           </div>
         </article>`;
     }).join("");
@@ -1264,61 +1314,64 @@
       const clipsCpmStr = c.clips_cpm_usd > 0 ? `$${c.clips_cpm_usd.toFixed(2)}` : "—";
       return `
         <article class="noisy-card ${c.is_live ? "" : "ended"}">
-          <div class="noisy-card-head">
+          <div class="noisy-hero-media" data-noisy-detail="${esc(c.id)}" style="cursor:pointer">
             ${c.thumbnail_url
-              ? `<img class="noisy-cover" src="${esc(c.thumbnail_url)}" alt="" loading="lazy">`
-              : `<div class="noisy-cover">♪</div>`}
-            <div style="min-width:0;flex:1">
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:4px">
-                <span class="badge badge-noisy">Noisy</span>
-                ${c.genre ? `<span class="badge badge-muted">${esc(c.genre)}</span>` : ""}
-                <span class="badge ${c.is_live ? "badge-live" : "badge-muted"}">${c.is_live ? "Live" : "Ended"}</span>
-                ${c.verify_tiktok_sound ? `<span class="badge badge-warn">Exact TT Sound</span>` : ""}
+              ? `<img class="noisy-hero-img" src="${esc(c.thumbnail_url)}" alt="${esc(c.title || "Track")}" loading="lazy">`
+              : `<div class="noisy-hero-fallback">♪</div>`}
+            <div class="noisy-hero-scrim"></div>
+            <div class="noisy-hero-top">
+              <span class="badge badge-noisy">Noisy</span>
+              ${c.genre ? `<span class="badge badge-muted">${esc(c.genre)}</span>` : ""}
+              <span class="badge ${c.is_live ? "badge-live" : "badge-muted"}">${c.is_live ? "Live" : "Ended"}</span>
+              ${c.verify_tiktok_sound ? `<span class="badge badge-warn">Exact TT Sound</span>` : ""}
+            </div>
+            <div class="noisy-hero-bottom">
+              <div class="noisy-hero-title">${esc(c.title)}</div>
+              <div class="noisy-hero-artist">${esc(c.artist || "Noisy Campaign")}</div>
+            </div>
+          </div>
+
+          <div class="noisy-card-body">
+            ${c.song_mp3_url ? `<audio class="noisy-audio" controls preload="none" src="${esc(c.song_mp3_url)}"></audio>` : ""}
+
+            <div class="noisy-cpm-strip">
+              <div class="noisy-cpm-box highlight">
+                <div class="noisy-cpm-label">Edit / 1K</div>
+                <div class="noisy-cpm-val">${esc(editCpmStr)}</div>
               </div>
-              <div style="font-size:15px;font-weight:800;line-height:1.25">${esc(c.title)}</div>
-              <div class="muted" style="font-size:12px;margin-top:2px">${esc(c.artist || "Noisy Campaign")}</div>
-            </div>
-          </div>
-
-          ${c.song_mp3_url ? `<audio class="noisy-audio" controls preload="none" src="${esc(c.song_mp3_url)}"></audio>` : ""}
-
-          <div class="noisy-cpm-strip">
-            <div class="noisy-cpm-box highlight">
-              <div class="noisy-cpm-label">Edit / 1K</div>
-              <div class="noisy-cpm-val">${esc(editCpmStr)}</div>
-            </div>
-            <div class="noisy-cpm-box">
-              <div class="noisy-cpm-label">Clips / 1K</div>
-              <div class="noisy-cpm-val">${esc(clipsCpmStr)}</div>
-            </div>
-            <div class="noisy-cpm-box">
-              <div class="noisy-cpm-label">Max / Video</div>
-              <div class="noisy-cpm-val">${esc(fmtNoisyMoney(c.max_payout_usd))}</div>
-            </div>
-          </div>
-
-          ${c.money_left ? `
-            <div>
-              <div class="noisy-meta-row" style="margin-bottom:5px">
-                <strong style="color:var(--text)">${esc(c.money_left)}</strong>
-                <span>${c.creators_count || 0} creators · ${c.approved_videos_count || 0} approved</span>
+              <div class="noisy-cpm-box">
+                <div class="noisy-cpm-label">Clips / 1K</div>
+                <div class="noisy-cpm-val">${esc(clipsCpmStr)}</div>
               </div>
-              ${remPct !== null ? `<div class="noisy-budget-bar"><div class="noisy-budget-fill" style="width:${remPct}%"></div></div>` : ""}
-            </div>` : ""}
+              <div class="noisy-cpm-box">
+                <div class="noisy-cpm-label">Max / Video</div>
+                <div class="noisy-cpm-val">${esc(fmtNoisyMoney(c.max_payout_usd))}</div>
+              </div>
+            </div>
 
-          ${c.guidelines ? `<div class="noisy-guideline"><strong>Rule:</strong> ${esc(c.guidelines)}</div>` : ""}
+            ${c.money_left ? `
+              <div>
+                <div class="noisy-meta-row" style="margin-bottom:5px">
+                  <strong style="color:var(--text)">${esc(c.money_left)}</strong>
+                  <span>${c.creators_count || 0} creators · ${c.approved_videos_count || 0} approved</span>
+                </div>
+                ${remPct !== null ? `<div class="noisy-budget-bar"><div class="noisy-budget-fill" style="width:${remPct}%"></div></div>` : ""}
+              </div>` : ""}
 
-          <div style="display:flex;gap:5px;flex-wrap:wrap">
-            ${(c.platforms || []).map((p) => `<span class="tag-pill" style="color:var(--accent)">${esc(p)}</span>`).join("")}
-            ${(c.video_type_labels || []).map((vt) => `<span class="tag-pill">${esc(vt)}</span>`).join("")}
-            ${niches.map((n) => `<span class="tag-pill" style="opacity:0.85">${esc(n)}</span>`).join("")}
-            ${moreNiches ? `<span class="tag-pill" style="opacity:0.7">${esc(moreNiches)}</span>` : ""}
-          </div>
+            ${c.guidelines ? `<div class="noisy-guideline"><strong>Rule:</strong> ${esc(c.guidelines)}</div>` : ""}
 
-          <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:4px">
-            ${c.song_mp3_url ? `<button type="button" class="btn btn-noisy btn-xs" data-noisy-import-song="${esc(c.id)}">♪ Save Song to Relay</button>` : ""}
-            <button type="button" class="btn btn-secondary btn-xs" data-noisy-detail="${esc(c.id)}">Rates &amp; Rules${c.example_posts?.length ? ` (${c.example_posts.length})` : ""}</button>
-            <a class="btn btn-ghost btn-xs" href="https://noisy.la/" target="_blank" rel="noopener">noisy.la ↗</a>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${(c.platforms || []).map((p) => `<span class="tag-pill" style="color:var(--accent)">${esc(p)}</span>`).join("")}
+              ${(c.video_type_labels || []).map((vt) => `<span class="tag-pill">${esc(vt)}</span>`).join("")}
+              ${niches.map((n) => `<span class="tag-pill" style="opacity:0.85">${esc(n)}</span>`).join("")}
+              ${moreNiches ? `<span class="tag-pill" style="opacity:0.7">${esc(moreNiches)}</span>` : ""}
+            </div>
+
+            <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:8px;border-top:1px solid var(--border)">
+              ${c.song_mp3_url ? `<button type="button" class="btn btn-noisy btn-xs" data-noisy-import-song="${esc(c.id)}">♪ Save Song to Relay</button>` : ""}
+              <button type="button" class="btn btn-secondary btn-xs" data-noisy-detail="${esc(c.id)}">Rates &amp; Rules${c.example_posts?.length ? ` (${c.example_posts.length})` : ""}</button>
+              <a class="btn btn-ghost btn-xs" href="https://noisy.la/" target="_blank" rel="noopener">noisy.la ↗</a>
+            </div>
           </div>
         </article>`;
     }).join("");
@@ -1561,6 +1614,10 @@
     $("set-ai-viral").checked = ai.viral_baseline !== false;
     $("set-ai-whisper").checked = ai.groq_whisper_enabled !== false;
 
+    // Linked Server URL (1-to-1 iOS sync)
+    const srvEl = $("set-server-url");
+    if (srvEl) srvEl.value = state.serverBase || window.location.origin;
+
     // Storage
     try {
       const stg = await apiFetch("/api/storage");
@@ -1758,13 +1815,19 @@
       e.preventDefault();
       const tok = $("auth-token-input").value.trim();
       if (!tok) return;
+      const srvRaw = $("auth-server-input") ? $("auth-server-input").value : "";
+      const srv = normalizeServerUrl(srvRaw) || (state.isLocal ? DEFAULT_CLOUD_URL : window.location.origin);
       $("auth-submit-btn").disabled = true;
+      state.serverBase = srv;
       state.token = tok;
       const ok = await refreshState(true);
       $("auth-submit-btn").disabled = false;
       if (ok) {
-        try { localStorage.setItem(TOKEN_KEY, tok); } catch {}
-        toast("Connected to Relay Cloud");
+        try {
+          localStorage.setItem(TOKEN_KEY, tok);
+          localStorage.setItem(SERVER_URL_KEY, srv);
+        } catch {}
+        toast("Connected to Relay iOS Cloud ✓");
         loadCampaignAlerts(true);
       } else {
         state.token = "";
@@ -2111,6 +2174,19 @@
         await refreshState();
       } catch (err) { toast(err.message, true); }
     });
+    if ($("set-save-server")) {
+      $("set-save-server").addEventListener("click", async () => {
+        const srv = normalizeServerUrl($("set-server-url").value) || DEFAULT_CLOUD_URL;
+        $("set-server-url").value = srv;
+        state.serverBase = srv;
+        try { localStorage.setItem(SERVER_URL_KEY, srv); } catch {}
+        toast(`Linked Desktop to ${srv.replace(/^https?:\/\//, "")}`);
+        const ok = await refreshState();
+        if (ok) {
+          loadCampaignAlerts(true);
+        }
+      });
+    }
     $("set-open-music").addEventListener("click", openMusicLibraryModal);
     $("set-open-alerts").addEventListener("click", openAlertsModal);
     $("set-signout").addEventListener("click", () => {
@@ -2734,20 +2810,43 @@
   async function init() {
     bindEvents();
 
-    // Support optional #token=... bookmark link
-    if (window.location.hash.startsWith("#token=")) {
-      const t = decodeURIComponent(window.location.hash.slice(7)).trim();
+    // Support optional #token=... or #server=...&token=... bookmark links
+    if (window.location.hash && (window.location.hash.includes("token=") || window.location.hash.includes("server="))) {
+      const hp = new URLSearchParams(window.location.hash.slice(1));
+      const t = (hp.get("token") || "").trim();
+      const s = normalizeServerUrl(hp.get("server") || "");
       if (t) {
         state.token = t;
         try { localStorage.setItem(TOKEN_KEY, t); } catch {}
-        history.replaceState(null, "", window.location.pathname);
       }
+      if (s) {
+        state.serverBase = s;
+        try { localStorage.setItem(SERVER_URL_KEY, s); } catch {}
+      }
+      history.replaceState(null, "", window.location.pathname);
     }
     if (!state.token) {
       try { state.token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
     }
 
+    // Link Desktop to the same Relay Cloud server as iOS (auto-migrating off retired Render URL)
     const params = new URLSearchParams(window.location.search);
+    const paramServer = normalizeServerUrl(params.get("server") || "");
+    if (!state.serverBase) {
+      let savedSrv = "";
+      try { savedSrv = normalizeServerUrl(localStorage.getItem(SERVER_URL_KEY) || ""); } catch {}
+      if (paramServer) {
+        state.serverBase = paramServer;
+      } else if (savedSrv) {
+        state.serverBase = savedSrv;
+      } else if (state.isLocal) {
+        state.serverBase = DEFAULT_CLOUD_URL;
+      } else {
+        state.serverBase = normalizeServerUrl(window.location.origin);
+      }
+      try { localStorage.setItem(SERVER_URL_KEY, state.serverBase); } catch {}
+    }
+
     const connectedPlat = params.get("connected");
     if (connectedPlat) {
       state.tab = "settings";

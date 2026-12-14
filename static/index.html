@@ -6,8 +6,8 @@
   <title>Relay — Creator Studio & Publisher</title>
   <meta name="description" content="Relay Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
   <link rel="icon" href="/static/relay.ico">
-  <link rel="stylesheet" href="/static/desktop.css">
-  <script src="/static/desktop.js" defer></script>
+  <link rel="stylesheet" href="/static/desktop.css?v=20261214b">
+  <script src="/static/desktop.js?v=20261214b" defer></script>
 </head>
 <body>
 
@@ -19,8 +19,10 @@
         <span>relay<span class="dot">.</span></span>
       </div>
       <h1>Unlock Relay Desktop</h1>
-      <p>Enter your <code>RELAY_CLOUD_TOKEN</code> once to sync your Library, Deliver queue, Studio, Campaigns, and Analytics right in your browser.</p>
-      <label class="field-label" for="auth-token-input">Cloud Access Token</label>
+      <p>Linked 1-to-1 with <strong>Relay iOS</strong> so your Library videos, Deliver queue, Campaigns, and Analytics stay synced.</p>
+      <label class="field-label" for="auth-server-input">Relay Cloud Server (Matches iOS)</label>
+      <input id="auth-server-input" class="field-input" type="url" placeholder="https://relay-cloud-lcl2.onrender.com" value="https://relay-cloud-lcl2.onrender.com">
+      <label class="field-label" for="auth-token-input" style="margin-top:10px">Cloud Access Token</label>
       <input id="auth-token-input" class="field-input" type="password" autocomplete="current-password" placeholder="Paste your Relay Cloud token…" required>
       <p id="auth-error" class="error-text" role="alert" hidden></p>
       <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px">
@@ -574,8 +576,13 @@
             <!-- Drive Sync, Storage & Session -->
             <div class="panel-card">
               <div class="panel-head">
-                <h3>Cloud Backup, Storage &amp; Session</h3>
+                <h3>Relay iOS Cloud Sync, Backup &amp; Session</h3>
                 <button type="button" id="set-drive-sync" class="btn btn-secondary btn-sm">Sync Google Drive</button>
+              </div>
+              <label class="field-label" for="set-server-url">Linked Relay Cloud Server (Same as Relay iOS)</label>
+              <div style="display:flex;gap:8px;margin-bottom:12px">
+                <input id="set-server-url" class="field-input" type="url" placeholder="https://relay-cloud-lcl2.onrender.com" style="flex:1">
+                <button type="button" id="set-save-server" class="btn btn-primary btn-sm">Link Server</button>
               </div>
               <p id="set-storage-text" class="muted" style="font-size:13px;margin:0 0 14px">Checking server storage…</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
