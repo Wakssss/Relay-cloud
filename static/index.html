@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Relay — Creator Studio & Publisher</title>
-  <meta name="description" content="Relay Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
-  <link rel="icon" href="/static/relay.ico">
-  <link rel="stylesheet" href="/static/desktop.css?v=20261214b">
-  <script src="/static/desktop.js?v=20261214b" defer></script>
+  <title>CutVelo — Creator Studio & Publisher</title>
+  <meta name="description" content="CutVelo Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
+  <link rel="icon" href="/static/cutvelo.ico?v=20261215a">
+  <link rel="stylesheet" href="/static/desktop.css?v=20261215a">
+  <script src="/static/desktop.js?v=20261215a" defer></script>
 </head>
 <body>
 
@@ -15,15 +15,15 @@
   <div id="auth-gate" class="auth-gate" hidden>
     <form id="auth-form" class="auth-card">
       <div class="auth-brand">
-        <img src="/static/relay-logo.png" alt="Relay logo">
-        <span>relay<span class="dot">.</span></span>
+        <img src="/static/cutvelo-logo.png?v=20261215a" alt="CutVelo logo">
+        <span>Cut<span class="dot">Velo</span></span>
       </div>
-      <h1>Unlock Relay Desktop</h1>
-      <p>Linked 1-to-1 with <strong>Relay iOS</strong> so your Library videos, Deliver queue, Campaigns, and Analytics stay synced.</p>
-      <label class="field-label" for="auth-server-input">Relay Cloud Server (Matches iOS)</label>
+      <h1>Unlock CutVelo Desktop</h1>
+      <p>Linked 1-to-1 with <strong>CutVelo iOS</strong> so your Library videos, Deliver queue, Campaigns, and Analytics stay synced.</p>
+      <label class="field-label" for="auth-server-input">CutVelo Cloud Server (Matches iOS)</label>
       <input id="auth-server-input" class="field-input" type="url" placeholder="https://relay-cloud-lcl2.onrender.com" value="https://relay-cloud-lcl2.onrender.com">
       <label class="field-label" for="auth-token-input" style="margin-top:10px">Cloud Access Token</label>
-      <input id="auth-token-input" class="field-input" type="password" autocomplete="current-password" placeholder="Paste your Relay Cloud token…" required>
+      <input id="auth-token-input" class="field-input" type="password" autocomplete="current-password" placeholder="Paste your CutVelo Cloud token…" required>
       <p id="auth-error" class="error-text" role="alert" hidden></p>
       <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px">
         <button id="auth-submit-btn" class="btn btn-primary" type="submit">Unlock Workspace ↗</button>
@@ -37,8 +37,8 @@
     <!-- Left Navigation Rail -->
     <aside class="sidebar" aria-label="Main navigation">
       <a class="brand-link" href="/app" id="brand-home">
-        <img class="brand-logo" src="/static/relay-logo.png" alt="Relay">
-        <span class="brand-word">relay<span class="dot">.</span></span>
+        <img class="brand-logo" src="/static/cutvelo-logo.png?v=20261215a" alt="CutVelo">
+        <span class="brand-word">Cut<span class="dot">Velo</span></span>
         <span class="brand-tag">Desktop</span>
       </a>
 
@@ -94,7 +94,7 @@
       <header class="topbar">
         <div class="topbar-left">
           <h1 id="topbar-title" class="topbar-title">Library</h1>
-          <span id="topbar-sub" class="topbar-sub">Synced with Relay Cloud &amp; iOS</span>
+          <span id="topbar-sub" class="topbar-sub">Synced with CutVelo Cloud &amp; iOS</span>
         </div>
         <div class="topbar-right">
           <button type="button" id="topbar-channel-pill" class="channel-pill" hidden title="Switch active Instagram / YouTube channel">
@@ -123,7 +123,7 @@
             <div class="kpi-card">
               <div class="kpi-label">Total Clips</div>
               <div id="kpi-total" class="kpi-value">0</div>
-              <div class="kpi-sub">in synced Relay library</div>
+              <div class="kpi-sub">in synced CutVelo library</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Ready to Post</div>
@@ -161,7 +161,7 @@
           <div id="lib-account-bar" class="pill-group" style="margin-bottom:14px" hidden></div>
           <div id="lib-grid" class="clip-grid"></div>
           <div id="lib-empty" class="empty-box" hidden>
-            <h3>Your Relay library is clean</h3>
+            <h3>Your CutVelo library is clean</h3>
             <p>Upload a finished vertical MP4 or render clips inside Clip Studio — everything syncs instantly with your iOS app.</p>
             <div style="margin-top:14px;display:flex;justify-content:center;gap:10px">
               <button type="button" class="btn btn-primary" id="lib-empty-upload">＋ Upload Clip</button>
@@ -270,7 +270,7 @@
             <div id="studio-detail-pane">
               <div id="studio-detail-empty" class="empty-box">
                 <h3>Select a source video</h3>
-                <p>Relay Studio automatically finds tight 12–22s viral hooks, prevents cliffhanger endings, applies scene-cut hybrid tight + wide-action framing, and flashes a TikTok-safe opening hook banner.</p>
+                <p>CutVelo Studio automatically finds tight 12–22s viral hooks, prevents cliffhanger endings, applies scene-cut hybrid tight + wide-action framing, and flashes a TikTok-safe opening hook banner.</p>
               </div>
               <div id="studio-detail-body" hidden></div>
             </div>
@@ -356,7 +356,7 @@
                   <span class="muted" style="font-size:12px">noisy.la</span>
                 </div>
                 <h3 style="margin:0;font-size:16px;font-weight:800">Pick a song, post an edit or clip, get paid per 1K views</h3>
-                <p class="muted" style="margin:4px 0 0;font-size:12.5px">Preview tracks right here, save official MP3s straight to Relay's Music Library, check platform CPMs &amp; rules, then submit on noisy.la.</p>
+                <p class="muted" style="margin:4px 0 0;font-size:12.5px">Preview tracks right here, save official MP3s straight to CutVelo's Music Library, check platform CPMs &amp; rules, then submit on noisy.la.</p>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
                 <button type="button" id="noisy-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh Noisy</button>
@@ -465,7 +465,7 @@
           </div>
           <div id="an-empty" class="empty-box" style="margin-top:14px" hidden>
             <h3>No tracked posts on this channel yet</h3>
-            <p>Once Relay posts to this Instagram or YouTube channel, live performance metrics appear here automatically.</p>
+            <p>Once CutVelo posts to this Instagram or YouTube channel, live performance metrics appear here automatically.</p>
           </div>
         </section>
 
@@ -576,10 +576,10 @@
             <!-- Drive Sync, Storage & Session -->
             <div class="panel-card">
               <div class="panel-head">
-                <h3>Relay iOS Cloud Sync, Backup &amp; Session</h3>
+                <h3>CutVelo iOS Cloud Sync, Backup &amp; Session</h3>
                 <button type="button" id="set-drive-sync" class="btn btn-secondary btn-sm">Sync Google Drive</button>
               </div>
-              <label class="field-label" for="set-server-url">Linked Relay Cloud Server (Same as Relay iOS)</label>
+              <label class="field-label" for="set-server-url">Linked CutVelo Cloud Server (Same as CutVelo iOS)</label>
               <div style="display:flex;gap:8px;margin-bottom:12px">
                 <input id="set-server-url" class="field-input" type="url" placeholder="https://relay-cloud-lcl2.onrender.com" style="flex:1">
                 <button type="button" id="set-save-server" class="btn btn-primary btn-sm">Link Server</button>
@@ -695,7 +695,7 @@
         <p id="audio-clip-title" class="muted" style="font-size:12.5px;margin:0 0 12px"></p>
 
         <div class="panel-card" style="background:var(--surface-alt);margin-bottom:14px">
-          <h3>1. Native Relay Baked-In Mix (Recommended)</h3>
+          <h3>1. Native CutVelo Baked-In Mix (Recommended)</h3>
           <p class="muted" style="font-size:12px;margin:0 0 10px">Posts cleanly as Original Audio on Instagram Reels (avoids Meta trending audio zero-view issues).</p>
           <label class="field-label" for="audio-track-select">Offloaded Track from Music Library</label>
           <select id="audio-track-select" class="field-select"></select>
@@ -810,7 +810,7 @@
     <div class="modal-body">
       <label class="dropzone" style="display:block;margin-bottom:14px">
         <strong id="music-upload-label">Drop MP3 / WAV / M4A files here or click to offload</strong>
-        <div class="muted" style="font-size:12px;margin-top:4px">Saved on Relay Cloud for native clip mixing</div>
+        <div class="muted" style="font-size:12px;margin-top:4px">Saved on CutVelo Cloud for native clip mixing</div>
         <input type="file" id="music-file-input" accept=".mp3,.wav,.m4a,.aac,.ogg,.flac" multiple>
       </label>
       <div id="music-lib-list"></div>

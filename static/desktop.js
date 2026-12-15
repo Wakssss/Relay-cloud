@@ -1,4 +1,4 @@
-/* Relay Desktop Web App — Matched 1-to-1 with Relay iOS */
+/* CutVelo Desktop Web App — Matched 1-to-1 with CutVelo iOS */
 (() => {
   "use strict";
 
@@ -56,7 +56,7 @@
   ];
 
   const TAB_META = {
-    library: { title: "Library", sub: "Prepared vertical clips synced with Relay Cloud & iOS" },
+    library: { title: "Library", sub: "Prepared vertical clips synced with CutVelo Cloud & iOS" },
     deliver: { title: "Deliver", sub: "Hands-Free IG queue + red-glow TikTok & YouTube cross-post tracker" },
     studio: { title: "Clip Studio", sub: "Tight 12–22s hooks · anti-cliffhanger endings · hybrid tight+wide reframing" },
     campaigns: { title: "Campaigns", sub: "Content Rewards & Vyro clipping briefs + live Inspiration Scout" },
@@ -418,7 +418,7 @@
       if (err.status === 403 && needsToken) {
         showAuthGate(state.token ? "Token was rejected (403). Paste your RELAY_CLOUD_TOKEN." : "");
       } else if (!silent) {
-        toast(err.message || "Could not reach Relay server", true);
+        toast(err.message || "Could not reach CutVelo server", true);
       }
       return null;
     }
@@ -1194,7 +1194,7 @@
         <textarea class="field-textarea" name="rules_text" rows="5" placeholder="Paste full campaign rules, mandatory hashtags (#mrbeastpartner), @handles (@tastebuds), forbidden words…">${esc(rulesText)}</textarea>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px;flex-wrap:wrap">
           <label style="display:flex;align-items:center;gap:7px;font-size:12.5px"><input type="checkbox" name="complete" ${saved.complete !== false ? "checked" : ""}> Mark full rules complete (enables Studio preflight)</label>
-          <button type="submit" class="btn btn-primary btn-sm">Save Rules to Relay Cloud</button>
+          <button type="submit" class="btn btn-primary btn-sm">Save Rules to CutVelo Cloud</button>
         </div>
       </form>`;
   }
@@ -1368,7 +1368,7 @@
             </div>
 
             <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:8px;border-top:1px solid var(--border)">
-              ${c.song_mp3_url ? `<button type="button" class="btn btn-noisy btn-xs" data-noisy-import-song="${esc(c.id)}">♪ Save Song to Relay</button>` : ""}
+              ${c.song_mp3_url ? `<button type="button" class="btn btn-noisy btn-xs" data-noisy-import-song="${esc(c.id)}">♪ Save Song to CutVelo</button>` : ""}
               <button type="button" class="btn btn-secondary btn-xs" data-noisy-detail="${esc(c.id)}">Rates &amp; Rules${c.example_posts?.length ? ` (${c.example_posts.length})` : ""}</button>
               <a class="btn btn-ghost btn-xs" href="https://noisy.la/" target="_blank" rel="noopener">noisy.la ↗</a>
             </div>
@@ -1475,12 +1475,12 @@
     if (btn) { btn.disabled = true; btn.textContent = "Saving MP3…"; }
     try {
       const res = await apiFetch(`/api/noisy/${encodeURIComponent(id)}/import-song`, { method: "POST", body: {} });
-      const label = res.already_saved ? "Already in Relay Music Library ✓" : `Saved "${res.track?.title || "song"}" to Music Library ✓`;
+      const label = res.already_saved ? "Already in CutVelo Music Library ✓" : `Saved "${res.track?.title || "song"}" to Music Library ✓`;
       toast(label);
       if (btn) btn.textContent = "Saved in Music Library ✓";
     } catch (err) {
       toast(err.message || "Could not import song", true);
-      if (btn) { btn.disabled = false; btn.textContent = "♪ Save Song to Relay"; }
+      if (btn) { btn.disabled = false; btn.textContent = "♪ Save Song to CutVelo"; }
     }
   }
 
@@ -1827,7 +1827,7 @@
           localStorage.setItem(TOKEN_KEY, tok);
           localStorage.setItem(SERVER_URL_KEY, srv);
         } catch {}
-        toast("Connected to Relay iOS Cloud ✓");
+        toast("Connected to CutVelo iOS Cloud ✓");
         loadCampaignAlerts(true);
       } else {
         state.token = "";
@@ -1897,7 +1897,7 @@
       } catch (err) { toast(err.message, true); }
     });
     $("lib-clear-all").addEventListener("click", async () => {
-      if (!confirm("Clear ALL clips from your Relay Library?")) return;
+      if (!confirm("Clear ALL clips from your CutVelo Library?")) return;
       try {
         const r = await apiFetch("/api/clips/clear-all", { method: "POST", body: {} });
         toast(`Cleared ${r.removed || 0} clip(s)`);
@@ -2530,7 +2530,7 @@
 
       const delClip = e.target.closest("[data-del-clip]");
       if (delClip) {
-        if (!confirm("Remove this clip from Relay Library?")) return;
+        if (!confirm("Remove this clip from CutVelo Library?")) return;
         try {
           await apiFetch(`/api/clips/${delClip.dataset.delClip}/remove`, { method: "POST", body: {} });
           toast("Clip removed");
@@ -2790,7 +2790,7 @@
           method: "POST",
           body: { text, complete },
         });
-        toast("Campaign rules saved to Relay Cloud ✓");
+        toast("Campaign rules saved to CutVelo Cloud ✓");
       } catch (err) { toast(err.message, true); }
     });
   }
