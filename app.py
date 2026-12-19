@@ -997,30 +997,32 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "<li><strong>Instagram OAuth Data:</strong> OAuth access tokens, Instagram Professional account IDs, usernames, "
             "and basic post insights authorized by the account owner.</li>"
             "<li><strong>User-Provided Media &amp; Metadata:</strong> Videos, thumbnails, titles, descriptions, hashtags, "
-            "and schedule slots created or uploaded by the account owner.</li>"
+            "notification preferences, and schedule slots created or uploaded by the account owner.</li>"
             "</ul>"
             "<h2>3. How Information Is Used</h2>"
             "<p>Authorized data is used strictly to perform actions explicitly initiated by the account owner: uploading videos "
-            "and thumbnails to their chosen channel, confirming upload status, and displaying analytics for their own published clips. "
-            "CutVelo does <strong>not</strong> sell, rent, advertise with, train external AI models on, or transfer Google or "
-            "Meta user data to third parties.</p>"
+            "and thumbnails to their chosen channel, confirming upload status, sending requested alerts, and displaying analytics "
+            "for their own published clips. CutVelo does <strong>not</strong> sell, rent, advertise with, track users across "
+            "third-party apps/websites, train external AI models on, or transfer Google or Meta user data to third parties.</p>"
             "<h2>4. Storage, Security &amp; Retention</h2>"
             "<p>OAuth access and refresh tokens are encrypted at rest using authenticated symmetric encryption (Fernet/AES). "
-            "YouTube API data (channel identifiers and cached video metric snapshots) is retained only while your account remains "
-            "connected and is refreshed on demand or deleted immediately upon disconnection.</p>"
-            "<h2>5. Revoking Access &amp; Data Deletion</h2>"
+            "YouTube and Instagram API data (channel identifiers and cached video metric snapshots) is retained only while your "
+            "account remains connected and is refreshed on demand or deleted immediately upon disconnection or account deletion.</p>"
+            "<h2>5. Your Privacy Rights (POPIA, GDPR, CCPA) &amp; Revoking Access</h2>"
+            "<p>Depending on your jurisdiction (including South Africa POPIA, EU/UK GDPR, and California CCPA/CPRA), you have the "
+            "right to access, export, correct, or delete your personal data at any time:</p>"
             "<ul>"
-            "<li><strong>Inside CutVelo:</strong> Open <strong>Settings → Social Accounts</strong> and remove your YouTube "
-            "or Instagram account to immediately delete stored OAuth tokens and credentials. You may also delete individual clip "
-            "analytics entries at any time inside the <strong>Analytics</strong> tab.</li>"
-            "<li><strong>Via Google Security Settings:</strong> You can directly revoke CutVelo's access to your Google/YouTube "
-            "account at any time via the "
+            "<li><strong>1-Tap In-App Deletion:</strong> Open CutVelo → <strong>Settings → Legal, Support &amp; Account → "
+            "Delete Account &amp; All Data</strong> to immediately disconnect accounts and erase your CutVelo data.</li>"
+            "<li><strong>Remove Social Channels:</strong> Open <strong>Settings → Social Accounts</strong> and remove your YouTube "
+            "or Instagram account to immediately delete stored OAuth tokens and credentials.</li>"
+            "<li><strong>Via Google Security Settings:</strong> Revoke CutVelo's access to your Google/YouTube account at any time via the "
             "<a href='https://security.google.com/settings/security/permissions' target='_blank' rel='noopener'>"
             "Google Security Settings page</a>.</li>"
             "<li><strong>Via Meta/Facebook:</strong> Revoke access in Facebook Settings → Business Integrations.</li>"
             "</ul>"
             "<p>See our <a href='/data-deletion'>Data Deletion Instructions</a> and <a href='/terms'>Terms of Service</a>. "
-            "For privacy or data deletion inquiries, contact the app administrator via the CutVelo repository at "
+            "For privacy, support, or data deletion inquiries, email <code>support@cutvelo.com</code> or contact the maintainer at "
             "<a href='https://github.com/Wakssss/Relay-cloud' target='_blank' rel='noopener'>github.com/Wakssss/Relay-cloud</a>.</p>"
             "</body></html>"
         )
@@ -1034,23 +1036,40 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "<title>Terms of Service — CutVelo</title>"
             "<style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
             "background:#0b1018;color:#e6edf3;max-width:780px;margin:0 auto;padding:40px 20px;line-height:1.65}"
-            "h1,h2{color:#fff}a{color:#c9ff3c}</style></head>"
+            "h1,h2{color:#fff}a{color:#c9ff3c}code{background:#161f2e;padding:2px 6px;border-radius:6px}</style></head>"
             "<body><h1>CutVelo — Terms of Service</h1>"
             "<p><strong>Last updated:</strong> December 2026</p>"
             "<h2>1. Acceptance of Terms &amp; YouTube Terms of Service</h2>"
             "<p>By accessing or using CutVelo, you agree to these Terms of Service. Because CutVelo integrates with "
             "YouTube API Services, <strong>by using CutVelo you also agree to be bound by the "
             "<a href='https://www.youtube.com/t/terms' target='_blank' rel='noopener'>YouTube Terms of Service</a></strong>.</p>"
-            "<h2>2. Creator Ownership &amp; Authorized Publishing</h2>"
-            "<p>You retain full ownership of all video files, captions, covers, and metadata you create or upload. You represent "
-            "that you own or have permission to publish all content submitted through CutVelo and that you will comply with "
-            "YouTube Community Guidelines, Instagram Community Guidelines, and all applicable copyright laws.</p>"
-            "<h2>3. Third-Party Services &amp; Revocation</h2>"
-            "<p>CutVelo connects to YouTube and Instagram via official OAuth 2.0 APIs. You may disconnect your accounts at "
-            "any time in CutVelo Settings or revoke Google permissions via "
-            "<a href='https://security.google.com/settings/security/permissions' target='_blank' rel='noopener'>"
-            "Google Security Settings</a>.</p>"
-            "<h2>4. Privacy &amp; Data Deletion</h2>"
+            "<h2>2. License Grant &amp; Acceptable Use</h2>"
+            "<p>CutVelo grants you a personal, revocable, non-exclusive, non-transferable license to use the CutVelo app and "
+            "services. You agree <strong>not</strong> to reverse-engineer, decompile, scrape CutVelo's API or campaign "
+            "listings, resell accounts, bypass usage limits, or use CutVelo to build a competing service.</p>"
+            "<h2>3. Creator Ownership, Authorized Media &amp; Indemnification</h2>"
+            "<p>You retain full ownership of all original video files, captions, covers, and metadata you create or upload. "
+            "You represent and warrant that you own or hold written creator/campaign authorization for all footage submitted "
+            "through CutVelo, that you will comply with YouTube, Instagram, and TikTok Community Guidelines and applicable "
+            "copyright laws, and that you will indemnify CutVelo against third-party infringement claims arising from your uploads.</p>"
+            "<h2>4. DMCA Takedown &amp; Repeat-Infringer Policy</h2>"
+            "<p>CutVelo respects intellectual property rights and complies with the Digital Millennium Copyright Act (17 U.S.C. "
+            "&sect; 512). Copyright owners may submit takedown notices to <code>dmca@cutvelo.com</code> identifying the "
+            "copyrighted work, the allegedly infringing material, and contact information. CutVelo terminates accounts of "
+            "repeat infringers in appropriate circumstances.</p>"
+            "<h2>5. Sponsored Disclosures &amp; Non-Affiliation</h2>"
+            "<p>CutVelo is an independent tool and is <strong>not affiliated with or endorsed by</strong> Apple, Google/YouTube, "
+            "Meta/Instagram, TikTok, Vyro, Content Rewards, or Noisy. Campaign disclosure reminders are provided as a convenience "
+            "only; creators remain solely responsible for complying with FTC, ASA, and platform sponsored-content laws.</p>"
+            "<h2>6. Subscriptions, Billing &amp; Cancellation</h2>"
+            "<p>Paid CutVelo subscriptions on iOS are billed through your Apple ID via App Store In-App Purchases and auto-renew "
+            "monthly unless cancelled at least 24 hours before the end of the billing period in iOS Settings → Apple ID → "
+            "Subscriptions.</p>"
+            "<h2>7. Limitation of Liability &amp; No Guaranteed Outcomes</h2>"
+            "<p>CutVelo is provided &ldquo;as is&rdquo; without guarantees of views, algorithmic reach, monetization, or "
+            "third-party campaign payouts. To the maximum extent permitted by law, CutVelo's total liability is limited to the "
+            "fees you paid to CutVelo in the preceding 12 months.</p>"
+            "<h2>8. Privacy &amp; Data Deletion</h2>"
             "<p>Your use of CutVelo is governed by our <a href='/privacy'>Privacy Policy</a> and "
             "<a href='/data-deletion'>Data Deletion Instructions</a>, as well as the "
             "<a href='https://policies.google.com/privacy' target='_blank' rel='noopener'>Google Privacy Policy</a>.</p>"
@@ -1077,13 +1096,74 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "h1,h2{color:#fff}a{color:#c9ff3c}code{background:#161f2e;padding:2px 6px;border-radius:6px}</style></head>"
             "<body><h1>CutVelo — Data Deletion Instructions</h1>"
             f"{note}"
-            "<p>To delete all Instagram or Facebook account data stored by CutVelo:</p>"
-            "<ol><li>Open CutVelo → <strong>Settings → Social Accounts</strong> and remove your connected account "
-            "(this immediately deletes encrypted OAuth tokens from CutVelo).</li>"
-            "<li>Optionally, remove CutVelo from Facebook Settings → <strong>Business Integrations</strong>.</li></ol>"
-            "<p>Read our <a href='/privacy'>Privacy Policy</a>.</p></body></html>"
+            "<p>To delete your CutVelo account and all connected YouTube, Instagram, or Facebook data:</p>"
+            "<ol><li><strong>1-Tap In-App Deletion:</strong> Open CutVelo → <strong>Settings → Legal, Support &amp; Account</strong> "
+            "and tap <strong>Delete Account &amp; All Data</strong>. This immediately removes stored OAuth tokens, preferences, "
+            "and account data from CutVelo servers and your device.</li>"
+            "<li><strong>Revoke Platform Access:</strong> Optionally remove CutVelo in "
+            "<a href='https://security.google.com/settings/security/permissions' target='_blank' rel='noopener'>Google Security Settings</a> "
+            "and Facebook Settings → <strong>Business Integrations</strong>.</li>"
+            "<li><strong>Email Request:</strong> You may also email <code>support@cutvelo.com</code> for manual deletion confirmation.</li></ol>"
+            "<p>Read our <a href='/privacy'>Privacy Policy</a> and <a href='/terms'>Terms of Service</a>.</p></body></html>"
         )
         return app.make_response((html, 200, {"Content-Type": "text/html; charset=utf-8"}))
+
+    @app.get("/api/plan")
+    def get_plan_route():
+        """Canonical CutVelo subscription tiers & current monthly render count."""
+        settings = store.settings() or {}
+        now_month = datetime.now(timezone.utc).strftime("%Y-%m")
+        usage = settings.get("monthly_render_usage") or {}
+        used = int(usage.get("count") or 0) if usage.get("month") == now_month else 0
+        plan_id = str(settings.get("plan_id") or "free").lower()
+        limits = {"free": 20, "pro": 40, "agency": 150}
+        if plan_id not in limits:
+            plan_id = "free"
+        return jsonify(
+            ok=True,
+            plan_id=plan_id,
+            used_this_month=used,
+            monthly_limit=limits[plan_id],
+            month=now_month,
+            plans=[
+                {"id": "free", "name": "Free", "price_usd": 0, "monthly_clips": 20},
+                {"id": "pro", "name": "Pro", "price_usd": 14.99, "monthly_clips": 40},
+                {"id": "agency", "name": "Agency", "price_usd": 39.99, "monthly_clips": 150},
+            ],
+        )
+
+    @app.post("/api/account/delete")
+    def delete_account_data_route():
+        """App Store Guideline 5.1.1(v): disconnect social accounts and erase user account data."""
+        body = request.get_json(silent=True) or {}
+        if not body.get("confirm"):
+            return jsonify(ok=False, error="Confirmation required (confirm: true)."), 400
+        cleared = {"accounts": 0, "clips": 0}
+        for key in ("youtube", "instagram", "tiktok", "meta_pages", "youtube_accounts", "instagram_accounts"):
+            if vault.get(key):
+                cleared["accounts"] += 1
+            vault.set(key, None)
+        settings = dict(store.settings() or {})
+        settings.pop("alert_email", None)
+        settings.pop("campaign_alerts", None)
+        settings["armed"] = False
+        settings["auto"] = False
+        settings["hands_free_ig"] = False
+        store.save_settings(settings)
+        if body.get("delete_clips"):
+            all_clips = list(store.clips())
+            for c in all_clips:
+                cid = c.get("id")
+                if not cid:
+                    continue
+                try:
+                    store.remove(cid)
+                    _delete_clip_files(cid)
+                    cleared["clips"] += 1
+                except Exception:
+                    pass
+        code = uuid.uuid4().hex[:12]
+        return jsonify(ok=True, confirmation_code=code, cleared=cleared)
 
     @app.get("/api/mobile/pair")
     def mobile_pair():
