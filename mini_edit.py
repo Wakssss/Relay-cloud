@@ -678,8 +678,9 @@ def apply_mini_edit_to_file(
         raise ValueError("Choose a valid Mini-Edit style.")
 
     song_mode = "drop_only" if str(song_mode or "").strip().lower() == "drop_only" else "buildup"
+    has_music_track = bool(track_id and str(track_id).strip())
     if isolate_vocals is None:
-        use_vocal_iso = style_id in ("hopecore_cinema", "square_cinema")
+        use_vocal_iso = has_music_track or style_id in ("hopecore_cinema", "square_cinema")
     else:
         use_vocal_iso = bool(isolate_vocals)
     try:
