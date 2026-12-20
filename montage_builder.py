@@ -54,6 +54,15 @@ MONTAGE_STYLES = [
         "default_shots": 24,
     },
     {
+        "id": "aura_blackout",
+        "name": "Aura Blackout VFX",
+        "badge": "New · 60fps Style",
+        "summary": "1 blackout = 1 new scene, beat zoom cut-ins, overexposed white flash slams & square PiP pop-in on drop.",
+        "default_hook_music_vol": 14,
+        "default_music_vol": 115,
+        "default_shots": 24,
+    },
+    {
         "id": "square_cinema",
         "name": "Square Cinema 1:1",
         "badge": "Anime Edit",
@@ -617,6 +626,45 @@ def _shot_video_filter(
             "[hb][hg]blend=all_mode=screen:all_opacity=0.25"
         )
         use_fc = True
+    elif style_id == "aura_blackout":
+        # Tall razor-sharp vertical framing (54% crop on 16:9 anime), crisp line-art, zero soft bloom
+        if is_landscape:
+            crop_part = f"crop=iw*0.54:ih:(iw-iw*0.54)/2:0"
+        else:
+            crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}"
+        if is_hook:
+            base = (
+                f"{crop_part},scale={out_w}:{out_h}:flags=lanczos,setsar=1,"
+                "eq=contrast=1.14:saturation=1.12:brightness=0.01,unsharp=5:5:0.80:5:5:0.0"
+            )
+        else:
+            # Beat-synced zoom cut-in (1.22x -> 1.00x punch over 0.22s, or tight 1.28x alternate punch)
+            zoom_w = int(round(out_w * 1.24))
+            zoom_h = int(round(out_h * 1.24))
+            if seg_idx % 3 == 1:
+                # Tight high-impact close-up punch
+                zoom_expr = f"scale={zoom_w}:{zoom_h}:flags=lanczos,crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42,setsar=1"
+            else:
+                # Snappy dynamic zoom cut-in settling smoothly over 0.24s
+                zoom_expr = (
+                    f"scale={zoom_w}:{zoom_h}:flags=lanczos,"
+                    f"crop=w='if(lt(t,0.24),{out_w}*(1.22-0.22*t/0.24),{out_w})':"
+                    f"h='if(lt(t,0.24),{out_h}*(1.22-0.22*t/0.24),{out_h})':"
+                    f"x='(iw-ow)/2':y='(ih-oh)*0.42',"
+                    f"scale={out_w}:{out_h}:flags=lanczos,setsar=1"
+                )
+            # Alternate moody dark-teal aura vs crisp vivid brightness
+            if seg_idx % 2 == 0:
+                grade = "colorbalance=bs=0.05:bm=0.03:gs=0.01:rs=-0.04:rm=-0.02,eq=contrast=1.20:saturation=0.96:brightness=-0.04"
+            else:
+                grade = "eq=contrast=1.16:saturation=1.18:brightness=0.01"
+            base = f"{crop_part},{zoom_expr},{grade},unsharp=5:5:0.85:5:5:0.0"
+            # Major drop/climax beats -> overexposed white flash blowout; every other new scene -> crisp 2-frame (0.055s) pure blackout slam!
+            if seg_idx == 0 or seg_idx % 5 == 0:
+                base += ",fade=t=in:st=0:d=0.11:color=white"
+            else:
+                base += ",drawbox=x=0:y=0:w=iw:h=ih:color=black@1.0:t=fill:enable='lt(t,0.055)'"
+        use_fc = False
     elif style_id == "dark_aura":
         base = (
             f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1,"
