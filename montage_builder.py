@@ -1,0 +1,1175 @@
+"""CutVelo Multi-Clip Montage Builder.
+
+Turns 1-10 uploaded clips or full episodes (from Clip Studio Sources and/or Library Clips)
+plus a Music Library track into a beat-synced cinema edit:
+- Act 1: Uncut dialogue hook from a chosen source with automatic vocal isolation
+  (RNNoise sh.rnnn + dialoguenhance + noise gate on Render; auto-upgrades to MDX-Net if configured)
+  and optional glowing Cinzel serif opening-line caption (1st line only).
+- Act 2: Automatically hunts & scores the most cinematic, high-contrast, non-duplicate frames
+  across all selected clips/episodes (skipping anime OP/ED on long videos) and cuts them onto
+  the song's exact beat drop grid in Hopecore Cinema, Square Cinema 1:1, Dark Aura, or Velocity Ramp.
+"""
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+from flask import jsonify, request
+import numpy as np
+from PIL import Image
+
+from content import make_cover, metadata, probe
+from mini_edit import (
+    _decode_mono_f32,
+    _encode_args,
+    _ffmpeg,
+    _has_audio_stream,
+    _render_hook_caption_png,
+    detect_song_drop,
+)
+
+
+MONTAGE_STYLES = [
+    {
+        "id": "hopecore_cinema",
+        "name": "Hopecore Cinema",
+        "badge": "Recommended",
+        "summary": "Full-screen tall vertical framing, warm golden-hour halation glow, whisper-soft speech bed & clean beat cuts.",
+        "default_hook_music_vol": 14,
+        "default_music_vol": 112,
+        "default_shots": 24,
+    },
+    {
+        "id": "square_cinema",
+        "name": "Square Cinema 1:1",
+        "badge": "Anime Edit",
+        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art & beat-synced velocity cuts.",
+        "default_hook_music_vol": 14,
+        "default_music_vol": 105,
+        "default_shots": 20,
+    },
+    {
+        "id": "dark_aura",
+        "name": "Dark Aura / Phonk",
+        "badge": "Hard Edit",
+        "summary": "Moody high-contrast dark grade, vignette & crisp white impact flashes on major drop beats.",
+        "default_hook_music_vol": 12,
+        "default_music_vol": 110,
+        "default_shots": 22,
+    },
+    {
+        "id": "velocity_drop",
+        "name": "Velocity Ramp",
+        "badge": "TikTok Edit",
+        "summary": "Vivid crisp framing with alternating slow-mo & speed-ramp cuts locked to the song's BPM.",
+        "default_hook_music_vol": 16,
+        "default_music_vol": 105,
+        "default_shots": 20,
+    },
+]
+VALID_MONTAGE_STYLES = {s["id"] for s in MONTAGE_STYLES}
+
+
+def _is_render_constrained() -> bool:
+    return bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN")) and not os.environ.get("CUTVELO_HIGH_FPS")
+
+
+def _target_fps() -> int:
+    return 60 if os.environ.get("CUTVELO_HIGH_FPS") == "1" else 30
+
+
+def _studio_rows(store) -> list[dict]:
+    try:
+        with store.connect() as db:
+            rows = db.execute("SELECT body FROM studio ORDER BY rowid DESC").fetchall()
+        return [json.loads(r["body"]) for r in rows]
+    except Exception:
+        return []
+
+
+def resolve_input_source(store, source_type: str, source_id: str) -> dict | None:
+    """Resolve either a Studio Source ('studio') or a Library Clip ('clip') to a local video descriptor."""
+    st = str(source_type or "").strip().lower()
+    sid = str(source_id or "").strip()
+    if not sid:
+        return None
+    if st == "studio":
+        for src in _studio_rows(store):
+            if str(src.get("id")) == sid:
+                vpath = Path(src.get("video") or "")
+                if not vpath.is_file():
+                    return None
+                info = src.get("info") or {}
+                dur = float(info.get("duration") or 0.0)
+                if dur <= 0:
+                    try:
+                        info = probe(vpath)
+                        dur = float(info.get("duration") or 0.0)
+                    except Exception:
+                        return None
+                return {
+                    "source_type": "studio",
+                    "source_id": sid,
+                    "name": src.get("name") or src.get("title") or vpath.name,
+                    "path": vpath,
+                    "duration": round(dur, 2),
+                    "width": int(info.get("width") or 1280),
+                    "height": int(info.get("height") or 720),
+                    "cues": src.get("cues") if isinstance(src.get("cues"), list) else [],
+                }
+        return None
+    if st == "clip":
+        clip = store.get(sid)
+        if not clip:
+            return None
+        vpath = Path(clip.get("video") or "")
+        if not vpath.is_file():
+            return None
+        info = clip.get("info") or {}
+        dur = float(info.get("duration") or 0.0)
+        if dur <= 0:
+            try:
+                info = probe(vpath)
+                dur = float(info.get("duration") or 0.0)
+            except Exception:
+                return None
+        meta = clip.get("metadata") or {}
+        return {
+            "source_type": "clip",
+            "source_id": sid,
+            "name": meta.get("youtube_title") or meta.get("title") or clip.get("filename") or vpath.name,
+            "path": vpath,
+            "duration": round(dur, 2),
+            "width": int(info.get("width") or 1080),
+            "height": int(info.get("height") or 1920),
+            "cues": clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else [],
+        }
+    return None
+
+
+def list_montage_inputs(store) -> dict:
+    """List all locally available Studio Sources and Library Clips usable in the Montage Builder."""
+    studio_items = []
+    for src in _studio_rows(store):
+        vpath = Path(src.get("video") or "")
+        if not vpath.is_file():
+            continue
+        info = src.get("info") or {}
+        dur = float(info.get("duration") or 0.0)
+        if dur < 2.0:
+            continue
+        cues = src.get("cues") if isinstance(src.get("cues"), list) else []
+        studio_items.append({
+            "source_type": "studio",
+            "source_id": str(src["id"]),
+            "name": str(src.get("name") or src.get("title") or vpath.name),
+            "duration": round(dur, 2),
+            "width": int(info.get("width") or 1280),
+            "height": int(info.get("height") or 720),
+            "has_transcript": len(cues) > 0,
+            "cue_count": len(cues),
+        })
+
+    clip_items = []
+    for clip in store.clips():
+        if clip.get("state") in ("invalid", "preparing"):
+            continue
+        vpath = Path(clip.get("video") or "")
+        if not vpath.is_file():
+            continue
+        info = clip.get("info") or {}
+        dur = float(info.get("duration") or 0.0)
+        if dur < 2.0:
+            continue
+        cues = clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else []
+        meta = clip.get("metadata") or {}
+        clip_items.append({
+            "source_type": "clip",
+            "source_id": str(clip["id"]),
+            "name": str(meta.get("youtube_title") or meta.get("title") or clip.get("filename") or vpath.name),
+            "filename": str(clip.get("filename") or ""),
+            "duration": round(dur, 2),
+            "width": int(info.get("width") or 1080),
+            "height": int(info.get("height") or 1920),
+            "has_transcript": len(cues) > 0,
+            "cue_count": len(cues),
+        })
+
+    return {"studio": studio_items, "clips": clip_items}
+
+
+def _clean_caption_line(text: str) -> str:
+    txt = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(txt) <= 58:
+        return txt
+    cut = txt[:58].rsplit(" ", 1)[0]
+    return (cut or txt[:56]).rstrip(",;:-") + "..."
+
+
+def suggest_speech_hooks(src: dict, max_results: int = 3) -> list[dict]:
+    """Suggest the strongest Act 1 dialogue windows from a Studio episode or Library clip."""
+    dur = float(src["duration"])
+    cues = src.get("cues") or []
+    suggestions: list[dict] = []
+
+    # 1. Transcript-powered iconic speech scoring (when Clip Studio or Library transcript exists)
+    clean_cues = []
+    for c in cues:
+        if not isinstance(c, dict):
+            continue
+        try:
+            s = float(c.get("start", 0))
+            e = float(c.get("end", s))
+            t = re.sub(r"\s+", " ", str(c.get("text") or "")).strip()
+        except (TypeError, ValueError):
+            continue
+        if t and e > s and s >= 0 and e <= dur + 0.5:
+            clean_cues.append((s, e, t))
+
+    if clean_cues:
+        # Skip OP/ED on long episodes (>180s)
+        lo_t = dur * 0.08 if dur > 180 else 0.0
+        hi_t = dur * 0.90 if dur > 180 else dur
+        emotional_words = (
+            "dream", "friend", "strongest", "never", "forget", "alone", "hurt", "pain",
+            "promise", "believe", "protect", "world", "power", "become", "heart", "why",
+            "who", "always", "sacrifice", "fear", "hope", "remember", "enough", "fight",
+        )
+        scored = []
+        for i, (s0, e0, t0) in enumerate(clean_cues):
+            if s0 < lo_t or s0 > hi_t - 6.0:
+                continue
+            end_t = e0
+            texts = [t0]
+            word_count = len(t0.split())
+            j = i + 1
+            while j < len(clean_cues):
+                sj, ej, tj = clean_cues[j]
+                if ej - s0 > 18.5:
+                    break
+                if sj - end_t > 2.6:
+                    break
+                end_t = ej
+                texts.append(tj)
+                word_count += len(tj.split())
+                j += 1
+            span = end_t - s0
+            if span < 5.0 and dur > 12.0:
+                continue
+            joined = " ".join(texts)
+            low = joined.lower()
+            emo_hits = sum(1 for w in emotional_words if w in low)
+            ideal_len_bonus = max(0.0, 1.0 - abs(span - 13.0) / 10.0)
+            q_bonus = 0.6 if ("?" in t0 or "!" in joined) else 0.0
+            density = min(2.5, word_count / max(span, 1.0))
+            score = emo_hits * 1.4 + ideal_len_bonus * 2.0 + density * 0.8 + q_bonus
+            scored.append((score, s0, min(dur, end_t + 0.35), t0, joined))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        for sc, s0, e0, first_line, full_txt in scored:
+            if any(abs(s0 - prev["start"]) < 14.0 for prev in suggestions):
+                continue
+            suggestions.append({
+                "start": round(max(0.0, s0 - 0.15), 2),
+                "duration": round(max(4.0, min(22.0, e0 - max(0.0, s0 - 0.15))), 2),
+                "opening_line": _clean_caption_line(first_line),
+                "preview_text": full_txt[:150] + ("…" if len(full_txt) > 150 else ""),
+                "reason": "High-impact dialogue window",
+            })
+            if len(suggestions) >= max_results:
+                break
+
+    # 2. Fast audio speech-energy fallback when no transcript is available
+    if not suggestions:
+        if dur <= 28.0:
+            hook_dur = round(max(3.5, min(14.0, dur * 0.55)), 2)
+            suggestions.append({
+                "start": 0.0,
+                "duration": hook_dur,
+                "opening_line": "",
+                "preview_text": f"Opening speech hook (0.0s – {hook_dur:.1f}s)",
+                "reason": "Short clip opening dialogue",
+            })
+            if dur >= 14.0:
+                mid = round(max(0.0, dur * 0.25), 2)
+                suggestions.append({
+                    "start": mid,
+                    "duration": round(min(12.0, dur - mid), 2),
+                    "opening_line": "",
+                    "preview_text": f"Mid-clip dialogue ({mid:.1f}s – {min(dur, mid + 12.0):.1f}s)",
+                    "reason": "Alternate mid-clip dialogue",
+                })
+        else:
+            # Sample 3 windows across the episode (skip OP/ED) and pick steady speech energy
+            anchors = [dur * 0.18, dur * 0.42, dur * 0.66, dur * 0.78]
+            cand = []
+            for a in anchors:
+                a0 = max(0.0, min(dur - 16.0, a))
+                samples = _decode_mono_f32(src["path"], sr=8000, start=a0, max_seconds=28.0)
+                if len(samples) < 8000 * 6:
+                    continue
+                win = 8000
+                n_w = len(samples) // win
+                frames = samples[: n_w * win].reshape(n_w, win)
+                rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-10)
+                # Look for 12s span with clear speech energy (neither silent nor slammed explosion)
+                best_off = 0
+                best_sc = -1.0
+                for off in range(0, max(1, n_w - 12)):
+                    seg = rms[off : off + 12]
+                    mean_r = float(np.mean(seg))
+                    active = float(np.mean(seg > max(0.012, np.percentile(rms, 35))))
+                    sc = active * 2.0 + (1.0 if 0.015 <= mean_r <= 0.25 else 0.3)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_off = off
+                cand.append((best_sc, round(a0 + best_off, 2)))
+            cand.sort(key=lambda x: x[0], reverse=True)
+            for idx, (_, st_sec) in enumerate(cand[:max_results]):
+                suggestions.append({
+                    "start": st_sec,
+                    "duration": 12.5,
+                    "opening_line": "",
+                    "preview_text": f"Scene {idx + 1} ({int(st_sec // 60)}:{int(st_sec % 60):02d} – {int((st_sec + 12.5) // 60)}:{int((st_sec + 12.5) % 60):02d})",
+                    "reason": "Active speech window (no transcript)",
+                })
+
+    if not suggestions:
+        suggestions.append({
+            "start": 0.0,
+            "duration": round(min(12.0, max(3.0, dur * 0.5)), 2),
+            "opening_line": "",
+            "preview_text": "Default opening hook",
+            "reason": "Fallback hook window",
+        })
+    return suggestions[:max_results]
+
+
+def _grab_small_rgb(video_path: Path, ts: float, w: int = 160, h: int = 90) -> np.ndarray | None:
+    """Grab a single tiny 160x90 RGB frame via FFmpeg (< 50 KB RAM)."""
+    cmd = [
+        _ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-ss", f"{max(0.0, ts):.3f}", "-i", str(video_path),
+        "-frames:v", "1", "-vf", f"scale={w}:{h}:flags=fast_bilinear",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    try:
+        raw = subprocess.check_output(cmd, timeout=12)
+        if len(raw) != w * h * 3:
+            return None
+        return np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3)
+    except Exception:
+        return None
+
+
+def _score_cinematic_frame(rgb: np.ndarray) -> tuple[float, np.ndarray]:
+    """Compute a fast Visual Cinema Score + 24-bin color signature for deduplication."""
+    f = rgb.astype(np.float32)
+    r, g, b = f[:, :, 0], f[:, :, 1], f[:, :, 2]
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    mean_l = float(np.mean(luma))
+    std_l = float(np.std(luma))
+
+    # Reject black fades, white flashes, and flat solid frames
+    if mean_l < 22.0 or mean_l > 238.0 or std_l < 16.0:
+        return -1.0, np.zeros(24, dtype=np.float32)
+
+    # Color vibrancy / saturation
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    sat = float(np.mean((cmax - cmin) / np.maximum(cmax, 1.0)))
+
+    # Edge sharpness (anime line-art / scenic detail density)
+    gx = np.abs(luma[:, 1:] - luma[:, :-1])
+    gy = np.abs(luma[1:, :] - luma[:-1, :])
+    edge = float(np.mean(gx) + np.mean(gy))
+
+    # Penalize heavy bright text blocks along the very bottom strip (subtitles / credits)
+    bottom = luma[int(luma.shape[0] * 0.80) :, :]
+    bottom_white_ratio = float(np.mean(bottom > 225.0))
+    sub_penalty = 1.6 if bottom_white_ratio > 0.16 else 0.0
+
+    # Ideal cinema luminance (not pitch-dark, not washed out)
+    luma_balance = max(0.0, 1.0 - abs(mean_l - 118.0) / 110.0)
+    contrast_sc = min(1.5, std_l / 46.0)
+    edge_sc = min(1.5, edge / 22.0)
+    sat_sc = min(1.5, sat / 0.36)
+
+    score = (
+        contrast_sc * 2.2
+        + sat_sc * 2.0
+        + edge_sc * 1.6
+        + luma_balance * 1.4
+        - sub_penalty
+    )
+
+    # 24-bin normalized RGB color histogram signature for visual diversity
+    sig = np.concatenate([
+        np.histogram(r, bins=8, range=(0, 256))[0],
+        np.histogram(g, bins=8, range=(0, 256))[0],
+        np.histogram(b, bins=8, range=(0, 256))[0],
+    ]).astype(np.float32)
+    sig /= float(np.sum(sig) + 1e-6)
+    return round(float(score), 3), sig
+
+
+def _rgb_to_thumb_b64(rgb: np.ndarray) -> str:
+    im = Image.fromarray(rgb)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=68, optimize=True)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def scan_cinematic_shots(
+    sources: list[dict],
+    target_shots: int = 24,
+    beat_sec: float = 0.50,
+    exclude_window: tuple[str, str, float, float] | None = None,
+    thumb_preview: bool = True,
+    seed_offset: int = 0,
+) -> list[dict]:
+    """Scan 1-10 episodes/clips and auto-select `target_shots` visually rich, distinct shots."""
+    if not sources:
+        return []
+    target_shots = max(6, min(36, int(target_shots or 24)))
+    shot_dur = round(max(0.35, min(1.25, float(beat_sec or 0.50))), 3)
+
+    # Total candidate budget kept Render-friendly (~54 fast single-frame grabs -> ~3-5s)
+    total_candidates = max(target_shots * 2, min(64, target_shots * 2 + 12))
+    per_src = max(4, math.ceil(total_candidates / len(sources)))
+
+    candidates: list[dict] = []
+    for s_idx, src in enumerate(sources):
+        dur = float(src["duration"])
+        # Skip anime OP/ED on full episodes (>180s)
+        lo = dur * 0.09 if dur > 180 else min(0.4, dur * 0.05)
+        hi = (dur * 0.89 if dur > 180 else max(lo + 0.5, dur - shot_dur - 0.2))
+        span = max(0.5, hi - lo)
+        # Small deterministic jitter when user clicks "Rescan" (seed_offset > 0)
+        jitter = ((seed_offset * 0.37 + s_idx * 0.19) % 1.0) * (span / max(per_src, 1)) * 0.75
+
+        for k in range(per_src):
+            frac = (k + 0.5) / per_src
+            ts = lo + frac * span + jitter
+            if ts > hi - shot_dur:
+                ts = max(lo, hi - shot_dur - 0.1)
+            # Avoid overlapping Act 1 speech hook on the exact same source when we have plenty of video
+            if exclude_window and dur > 35.0:
+                ex_type, ex_id, ex_s, ex_e = exclude_window
+                if src["source_type"] == ex_type and src["source_id"] == ex_id:
+                    if ex_s - 1.0 <= ts <= ex_e + 1.0:
+                        continue
+            rgb = _grab_small_rgb(src["path"], ts)
+            if rgb is None:
+                continue
+            score, sig = _score_cinematic_frame(rgb)
+            if score < 0:
+                continue
+            candidates.append({
+                "src_idx": s_idx,
+                "source_type": src["source_type"],
+                "source_id": src["source_id"],
+                "source_name": src["name"],
+                "start": round(ts, 2),
+                "duration": shot_dur,
+                "score": score,
+                "sig": sig,
+                "rgb": rgb,
+            })
+
+    if not candidates:
+        # Emergency fallback: evenly spaced shots if every frame was unusually dark
+        fallback = []
+        for i in range(target_shots):
+            src = sources[i % len(sources)]
+            dur = float(src["duration"])
+            ts = round(((i + 0.5) / target_shots) * max(0.5, dur - shot_dur - 0.2), 2)
+            fallback.append({
+                "source_type": src["source_type"],
+                "source_id": src["source_id"],
+                "source_name": src["name"],
+                "start": ts,
+                "duration": shot_dur,
+                "score": 1.0,
+                "thumb": "",
+            })
+        return fallback
+
+    # Greedy diversity-aware selection: pick high-scoring frames while avoiding near-duplicate scenes
+    ranked = sorted(candidates, key=lambda c: c["score"], reverse=True)
+    picked: list[dict] = []
+    min_gap = 2.0
+    for relax in (0.14, 0.08, 0.0):
+        for c in ranked:
+            if len(picked) >= target_shots:
+                break
+            if any(
+                p["source_id"] == c["source_id"]
+                and p["source_type"] == c["source_type"]
+                and abs(p["start"] - c["start"]) < min_gap
+                for p in picked
+            ):
+                continue
+            if relax > 0 and any(float(np.sum(np.abs(p["sig"] - c["sig"]))) < relax for p in picked):
+                continue
+            picked.append(c)
+        if len(picked) >= target_shots:
+            break
+
+    # If still short (e.g. a single short 10s clip), allow closer spacing to fill target_shots
+    if len(picked) < target_shots:
+        for c in ranked:
+            if len(picked) >= target_shots:
+                break
+            if c not in picked:
+                picked.append(c)
+
+    # Order cleanly: preserve story arc progression across sources (or chronological within 1 source)
+    if len(sources) == 1:
+        picked.sort(key=lambda c: c["start"])
+    else:
+        # Interleave sources smoothly while progressing chronologically within each source
+        buckets: dict[int, list[dict]] = {}
+        for c in picked:
+            buckets.setdefault(c["src_idx"], []).append(c)
+        for b in buckets.values():
+            b.sort(key=lambda c: c["start"])
+        ordered: list[dict] = []
+        idx_order = sorted(buckets.keys())
+        while len(ordered) < len(picked):
+            progressed = False
+            for s_i in idx_order:
+                if buckets[s_i]:
+                    ordered.append(buckets[s_i].pop(0))
+                    progressed = True
+            if not progressed:
+                break
+        picked = ordered
+
+    # Linger slightly longer on the final emotional payoff shot (+0.55s)
+    result = []
+    for idx, c in enumerate(picked):
+        dur_i = round(shot_dur + 0.55, 3) if idx == len(picked) - 1 else shot_dur
+        result.append({
+            "source_type": c["source_type"],
+            "source_id": c["source_id"],
+            "source_name": c["source_name"],
+            "start": c["start"],
+            "duration": dur_i,
+            "score": c["score"],
+            "thumb": _rgb_to_thumb_b64(c["rgb"]) if thumb_preview else "",
+        })
+    return result
+
+
+def _shot_video_filter(
+    style_id: str,
+    src_w: int,
+    src_h: int,
+    out_w: int,
+    out_h: int,
+    fps: int,
+    seg_idx: int = 0,
+    is_hook: bool = False,
+    fade_in: float = 0.0,
+    fade_out_st: float | None = None,
+    fade_out_d: float = 0.70,
+) -> tuple[str, bool]:
+    """Build style-accurate FFmpeg video filter for Act 1 hook or Act 2 beat shots.
+    Returns (filter_string, needs_filter_complex).
+    """
+    is_landscape = src_w > src_h
+    if style_id == "square_cinema":
+        sq = (min(out_w, out_h) // 2) * 2
+        y_pad = max(0, (out_h - sq) // 2)
+        base = (
+            f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1,"
+            "colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
+            "eq=contrast=1.14:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
+            f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+        )
+        use_fc = False
+    elif style_id == "hopecore_cinema":
+        # Tall aesthetic 66% crop on 16:9 anime (like @zenixwoahh / JJK / Naruto); clean fill on 9:16
+        if is_landscape:
+            crop_part = f"crop=iw*0.66:ih:(iw-iw*0.66)/2:0,scale={out_w}:{out_h}:flags=lanczos,setsar=1"
+        else:
+            crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1"
+        base = (
+            f"{crop_part},"
+            "colorbalance=rs=0.04:rm=0.05:rh=0.06:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
+            "eq=contrast=1.08:saturation=1.18:brightness=0.015,unsharp=5:5:0.60:5:5:0.0,"
+            "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,156),(val-156)*2.2,0)',gblur=sigma=14[hg];"
+            "[hb][hg]blend=all_mode=screen:all_opacity=0.25"
+        )
+        use_fc = True
+    elif style_id == "dark_aura":
+        base = (
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1,"
+            "eq=contrast=1.18:saturation=0.92:brightness=-0.04,unsharp=5:5:0.65:5:5:0.0,vignette=PI/3.8"
+        )
+        if not is_hook and (seg_idx == 0 or seg_idx % 4 == 0):
+            base += ",fade=t=in:st=0:d=0.11:color=white"
+        use_fc = False
+    else:  # velocity_drop
+        base = (
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1,"
+            "eq=contrast=1.10:saturation=1.14,unsharp=5:5:0.55:5:5:0.0"
+        )
+        use_fc = False
+
+    # Velocity speed-ramp for square_cinema / velocity_drop Act 2 shots
+    speed_prefix = ""
+    if not is_hook and style_id in ("square_cinema", "velocity_drop"):
+        speed = 0.74 if (seg_idx % 2 == 0) else 1.32
+        speed_prefix = f"setpts=PTS/{speed:.3f},"
+
+    tail = [f"fps={fps}"]
+    if fade_in > 0:
+        tail.append(f"fade=t=in:st=0:d={fade_in:.2f}")
+    if fade_out_st is not None and fade_out_st > 0:
+        tail.append(f"fade=t=out:st={fade_out_st:.2f}:d={fade_out_d:.2f}")
+    tail.append("format=yuv420p")
+    return speed_prefix + base + "," + ",".join(tail), use_fc
+
+
+def render_montage(
+    *,
+    store,
+    data_dir: Path,
+    out_video: Path,
+    style: str = "hopecore_cinema",
+    hook_source_type: str,
+    hook_source_id: str,
+    hook_start: float = 0.0,
+    hook_duration: float = 12.0,
+    shots: list[dict],
+    track_id: str | None = None,
+    song_drop_sec: float | None = None,
+    hook_music_volume: float = 14.0,
+    edit_music_volume: float = 112.0,
+    isolate_vocals: bool = True,
+    hook_caption: str = "",
+    hook_caption_duration: float | None = None,
+    on_progress=None,
+) -> dict:
+    """Render a complete multi-clip beat-synced Montage MP4 from Act 1 hook + Act 2 shots + Music track."""
+    def prog(pct: int, step: str):
+        if callable(on_progress):
+            try:
+                on_progress(int(pct), str(step))
+            except Exception:
+                pass
+
+    ffmpeg = _ffmpeg()
+    style_id = str(style or "hopecore_cinema").strip().lower()
+    if style_id not in VALID_MONTAGE_STYLES:
+        raise ValueError("Choose a valid Montage style.")
+
+    hook_src = resolve_input_source(store, hook_source_type, hook_source_id)
+    if not hook_src:
+        raise ValueError("Selected Act 1 speech source was not found.")
+    h_start = max(0.0, float(hook_start or 0.0))
+    h_dur = max(3.0, min(26.0, float(hook_duration or 12.0)))
+    if h_start + h_dur > hook_src["duration"]:
+        h_dur = max(2.5, hook_src["duration"] - h_start)
+    if h_dur < 2.5:
+        raise ValueError("Act 1 speech window is too short (need at least 2.5s).")
+
+    if not shots or not isinstance(shots, list):
+        raise ValueError("Add at least 4 montage shots for Act 2.")
+    resolved_shots = []
+    cache: dict[tuple[str, str], dict | None] = {}
+    for sh in shots[:36]:
+        key = (str(sh.get("source_type") or ""), str(sh.get("source_id") or ""))
+        if key not in cache:
+            cache[key] = resolve_input_source(store, key[0], key[1])
+        src_obj = cache[key]
+        if not src_obj:
+            continue
+        s0 = max(0.0, float(sh.get("start") or 0.0))
+        sd = max(0.32, min(2.5, float(sh.get("duration") or 0.50)))
+        if s0 + sd > src_obj["duration"]:
+            s0 = max(0.0, src_obj["duration"] - sd - 0.05)
+        resolved_shots.append((src_obj, round(s0, 3), round(sd, 3)))
+
+    if len(resolved_shots) < 2:
+        raise ValueError("Could not resolve enough valid Act 2 montage shots.")
+
+    hook_mvol = max(0.0, min(60.0, float(hook_music_volume if hook_music_volume is not None else 14.0)))
+    edit_mvol = max(10.0, min(130.0, float(edit_music_volume if edit_music_volume is not None else 112.0)))
+
+    # Resolve optional Music Library track & drop offset
+    track = None
+    track_path = None
+    eff_song_drop = 0.0
+    if track_id and str(track_id).strip():
+        from background_music import get_track
+        track = get_track(data_dir, str(track_id).strip())
+        if not track or not track.get("path") or not Path(track["path"]).is_file():
+            raise ValueError("Selected music track was not found in CutVelo Music Library.")
+        track_path = Path(track["path"])
+        prog(6, "Analyzing song drop & BPM...")
+        sa = detect_song_drop(track_path)
+        if song_drop_sec is None or str(song_drop_sec).strip() == "":
+            eff_song_drop = float(sa["song_drop_sec"])
+        else:
+            eff_song_drop = max(0.0, float(song_drop_sec))
+
+    # Render-friendly 720x1280 @ 30fps on free 512MB tier; crisp 1080x1920 @ 60fps on dedicated worker!
+    if _is_render_constrained():
+        out_w, out_h, fps = 720, 1280, 30
+    else:
+        out_w, out_h, fps = 1080, 1920, _target_fps()
+    in_threads, enc_args, threads = _encode_args(fps)
+
+    out_video.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        parts: list[Path] = []
+
+        # Optional glowing Cinzel opening-line caption PNG
+        clean_cap = re.sub(r"[^\x20-\x7E]", "", str(hook_caption or "")).strip()[:96]
+        cap_png = _render_hook_caption_png(clean_cap, td / "hook_cap.png", width=out_w, height=out_h) if clean_cap else None
+        try:
+            cap_dur = float(hook_caption_duration) if (hook_caption_duration is not None and str(hook_caption_duration).strip() != "") else min(5.5, max(2.0, h_dur * 0.40))
+        except (TypeError, ValueError):
+            cap_dur = min(5.5, max(2.0, h_dur * 0.40))
+        cap_dur = round(max(1.2, min(h_dur - 0.15, cap_dur)), 2)
+
+        # 1. Render Act 1 (uncut speech hook + optional opening Cinzel caption)
+        prog(12, "Rendering Act 1 speech hook...")
+        p0 = td / "part_000.mp4"
+        hook_vf, use_fc_hook = _shot_video_filter(
+            style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
+            seg_idx=0, is_hook=True, fade_in=0.35,
+        )
+        cmd0 = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            *in_threads, "-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"]),
+        ]
+        if cap_png:
+            fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
+            cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
+            fc0 = (
+                f"[0:v]{hook_vf}[vhook];"
+                f"[1:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
+                f"fade=t=in:st=0.12:d=0.20:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap];"
+                f"[vhook][hcap]overlay=0:0:enable='between(t,0.12,{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
+            )
+            cmd0 += ["-filter_complex", fc0, "-map", "[vout]"]
+        elif use_fc_hook:
+            cmd0 += ["-filter_complex", f"[0:v]{hook_vf}[vout]", "-map", "[vout]"]
+        else:
+            cmd0 += ["-vf", hook_vf]
+        cmd0 += [
+            "-t", f"{h_dur:.3f}", *enc_args,
+            "-r", str(fps), "-video_track_timescale", "30000",
+            "-threads", threads, "-an", str(p0),
+        ]
+        r0 = subprocess.run(cmd0, capture_output=True, text=True, timeout=180)
+        if r0.returncode != 0 or not p0.is_file():
+            raise ValueError(f"Montage Act 1 render failed: {(r0.stderr or '')[:220]}")
+        parts.append(p0)
+
+        # 2. Render Act 2 beat-synced shots across all selected clips/episodes
+        n_shots = len(resolved_shots)
+        for idx, (src_obj, s0, sd) in enumerate(resolved_shots):
+            pct = 18 + int((idx / max(1, n_shots)) * 62)
+            prog(pct, f"Rendering shot {idx + 1}/{n_shots}...")
+            pi = td / f"part_{idx + 1:03d}.mp4"
+            is_last = idx == n_shots - 1
+            vf_i, use_fc_i = _shot_video_filter(
+                style_id, src_obj["width"], src_obj["height"], out_w, out_h, fps,
+                seg_idx=idx, is_hook=False,
+                fade_out_st=(max(0.1, sd - 0.65) if is_last else None),
+                fade_out_d=0.65,
+            )
+            # Read slightly more source footage when speed-ramping > 1x
+            read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(sd + 0.12, 3)
+            cmd_i = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                *in_threads, "-ss", f"{s0:.3f}", "-t", f"{read_dur:.3f}", "-i", str(src_obj["path"]),
+            ]
+            if use_fc_i:
+                cmd_i += ["-filter_complex", f"[0:v]{vf_i}[vout]", "-map", "[vout]"]
+            else:
+                cmd_i += ["-vf", vf_i]
+            cmd_i += [
+                "-t", f"{sd:.3f}", *enc_args,
+                "-r", str(fps), "-video_track_timescale", "30000",
+                "-threads", threads, "-an", str(pi),
+            ]
+            ri = subprocess.run(cmd_i, capture_output=True, text=True, timeout=120)
+            if ri.returncode != 0 or not pi.is_file():
+                raise ValueError(f"Montage shot {idx + 1} render failed: {(ri.stderr or '')[:220]}")
+            parts.append(pi)
+
+        concat_txt = td / "concat.txt"
+        concat_txt.write_text("\n".join(f"file '{p}'" for p in parts), encoding="utf-8")
+        act2_dur = sum(x[2] for x in resolved_shots)
+        total_dur = round(h_dur + act2_dur, 3)
+
+        # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
+        prog(85, "Isolating speech vocals & mixing drop...")
+        has_hook_audio = _has_audio_stream(hook_src["path"])
+        audio_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
+        next_idx = 1
+        hook_a_idx = None
+        song_a_idx = None
+
+        if has_hook_audio:
+            hook_a_idx = next_idx
+            audio_inputs += ["-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"])]
+            next_idx += 1
+
+        song_delay_ms = 0
+        if track_path is not None:
+            song_a_idx = next_idx
+            if eff_song_drop >= h_dur:
+                song_seek = round(eff_song_drop - h_dur, 3)
+            else:
+                song_seek = 0.0
+                song_delay_ms = int(round((h_dur - eff_song_drop) * 1000))
+            audio_inputs += ["-stream_loop", "-1", "-ss", f"{song_seek:.3f}", "-i", str(track_path)]
+            next_idx += 1
+
+        af_parts = []
+        mix_labels = []
+        if hook_a_idx is not None:
+            rnnoise_model = Path(__file__).resolve().parent / "models" / "sh.rnnn"
+            iso_chain = ""
+            if isolate_vocals:
+                rnn_part = ""
+                if rnnoise_model.is_file():
+                    esc_m = str(rnnoise_model).replace("\\", "/").replace(":", "\\:")
+                    rnn_part = f"arnndn=m='{esc_m}':mix=0.85,"
+                iso_chain = (
+                    "dialoguenhance=original=0.85:enhance=2.0:voice=2.2,"
+                    "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=95,lowpass=f=7600,"
+                    f"{rnn_part}afftdn=nr=12:nf=-40:tn=1,"
+                    "agate=threshold=-42dB:ratio=6:attack=6:release=140,"
+                    "equalizer=f=2600:t=q:w=1.2:g=2.5,"
+                    "dynaudnorm=f=150:g=15:p=0.75:m=7,volume=0.92,"
+                )
+            af_parts.append(
+                f"[{hook_a_idx}:a]atrim=0:{h_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"aresample=48000,{iso_chain}aformat=channel_layouts=stereo,"
+                f"afade=t=in:st=0:d=0.10,afade=t=out:st={max(0.1, h_dur - 0.22):.3f}:d=0.22,"
+                f"apad=whole_dur={total_dur:.3f}[va]"
+            )
+            mix_labels.append("[va]")
+
+        if song_a_idx is not None:
+            delay_f = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
+            hook_gain = round(hook_mvol / 100.0, 4)
+            drop_gain = round(edit_mvol / 100.0, 4)
+            if hook_gain <= 0.001:
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume='if(lt(t,{max(0.0, h_dur - 0.02):.3f}),0.0,{drop_gain:.4f})':eval=frame,"
+                    f"afade=t=out:st={max(0.2, total_dur - 0.90):.3f}:d=0.90[sa]"
+                )
+            else:
+                rise_v = min(drop_gain * 0.42, round(hook_gain * 1.45, 4))
+                post_dur = max(0.2, total_dur - h_dur)
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=channel_layouts=stereo,asplit=2[sp_pre][sp_post];"
+                    f"[sp_pre]atrim=0:{h_dur:.3f},asetpts=PTS-STARTPTS,lowpass=f=3000,"
+                    f"volume='{hook_gain:.4f}+({rise_v - hook_gain:.4f})*t/{max(0.1, h_dur):.3f}':eval=frame,"
+                    f"afade=t=in:st=0:d=0.50,afade=t=out:st={max(0.0, h_dur - 0.14):.3f}:d=0.14[sa_pre];"
+                    f"[sp_post]atrim={h_dur:.3f}:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"volume={drop_gain:.4f},afade=t=in:st=0:d=0.08,"
+                    f"afade=t=out:st={max(0.1, post_dur - 0.95):.3f}:d=0.95[sa_post];"
+                    "[sa_pre][sa_post]concat=n=2:v=0:a=1[sa]"
+                )
+            mix_labels.append("[sa]")
+
+        mux_cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *audio_inputs]
+        if mix_labels:
+            if len(mix_labels) == 2:
+                af_parts.append(
+                    f"{''.join(mix_labels)}amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                    "alimiter=limit=0.94:attack=4:release=60[aout]"
+                )
+            else:
+                af_parts.append(f"{mix_labels[0]}alimiter=limit=0.94:attack=4:release=60[aout]")
+            mux_cmd += [
+                "-filter_complex", ";".join(af_parts),
+                "-map", "0:v:0", "-map", "[aout]",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            ]
+        else:
+            mux_cmd += ["-map", "0:v:0", "-c:v", "copy", "-an"]
+        mux_cmd += ["-movflags", "+faststart", "-shortest", str(out_video)]
+
+        rm = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=180)
+        if rm.returncode != 0 or not out_video.is_file():
+            raise ValueError(f"Montage final mux failed: {(rm.stderr or '')[:220]}")
+
+    prog(96, "Saving montage to Library...")
+    return {
+        "style": style_id,
+        "hook_duration": round(h_dur, 2),
+        "shot_count": len(resolved_shots),
+        "duration": total_dur,
+        "width": out_w,
+        "height": out_h,
+        "fps": fps,
+        "track_id": track["id"] if track else None,
+        "track_name": track["name"] if track else None,
+        "isolate_vocals": bool(isolate_vocals),
+        "hook_caption": clean_cap,
+    }
+
+
+def install_montage(app, store, data: Path, persist_clip, public_clip):
+    """Install CutVelo Multi-Clip Montage Builder API routes onto the Flask app."""
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="montage")
+    jobs: dict[str, dict] = {}
+    jobs_lock = threading.RLock()
+
+    @app.get("/api/montage/sources")
+    def montage_sources_route():
+        from background_music import list_tracks
+        inputs = list_montage_inputs(store)
+        tracks = [
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "duration": t.get("duration", 0),
+                "category": t.get("category", "Music"),
+            }
+            for t in list_tracks(data)
+        ]
+        return jsonify(
+            ok=True,
+            studio=inputs["studio"],
+            clips=inputs["clips"],
+            tracks=tracks,
+            styles=MONTAGE_STYLES,
+        )
+
+    @app.post("/api/montage/plan")
+    def montage_plan_route():
+        body = request.get_json(silent=True) or {}
+        hook_ref = body.get("hook_source") or {}
+        montage_refs = body.get("montage_sources") or []
+        track_id = str(body.get("track_id") or "").strip() or None
+        style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
+        target_shots = int(body.get("target_shots") or (24 if style_id == "hopecore_cinema" else 20))
+        seed_offset = int(body.get("seed_offset") or 0)
+
+        hook_src = resolve_input_source(store, hook_ref.get("source_type", ""), hook_ref.get("source_id", ""))
+        montage_srcs = []
+        for ref in montage_refs[:10]:
+            s_obj = resolve_input_source(store, ref.get("source_type", ""), ref.get("source_id", ""))
+            if s_obj:
+                montage_srcs.append(s_obj)
+        if not montage_srcs and hook_src:
+            montage_srcs = [hook_src]
+        if not hook_src and montage_srcs:
+            hook_src = montage_srcs[0]
+        if not hook_src:
+            raise ValueError("Select at least one Studio video or Library clip first.")
+
+        song_info = None
+        beat_sec = 0.50
+        if track_id:
+            from background_music import get_track
+            t = get_track(data, track_id)
+            if t and t.get("path") and Path(t["path"]).is_file():
+                sa = detect_song_drop(Path(t["path"]))
+                bpm = float(sa.get("bpm") or 120.0)
+                beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
+                song_info = {
+                    "track_id": t["id"],
+                    "name": t["name"],
+                    "song_drop_sec": sa["song_drop_sec"],
+                    "bpm": round(bpm, 1),
+                    "beat_sec": beat_sec,
+                    "reason": sa.get("reason", ""),
+                }
+
+        hooks = suggest_speech_hooks(hook_src, max_results=3)
+        best_h = hooks[0]
+        exclude_win = (
+            hook_src["source_type"],
+            hook_src["source_id"],
+            float(best_h["start"]),
+            float(best_h["start"] + best_h["duration"]),
+        )
+        shots = scan_cinematic_shots(
+            montage_srcs,
+            target_shots=target_shots,
+            beat_sec=beat_sec,
+            exclude_window=exclude_win,
+            thumb_preview=True,
+            seed_offset=seed_offset,
+        )
+        return jsonify(
+            ok=True,
+            hook_suggestions=hooks,
+            shots=shots,
+            song_info=song_info,
+            beat_sec=beat_sec,
+        )
+
+    def _run_job(job_id: str, payload: dict):
+        def update(pct: int, step: str, **extra):
+            with jobs_lock:
+                j = jobs.get(job_id)
+                if j:
+                    j["progress"] = pct
+                    j["step"] = step
+                    j.update(extra)
+
+        clip_id = uuid.uuid4().hex
+        folder = data / "clips" / clip_id
+        folder.mkdir(parents=True, exist_ok=True)
+        out_mp4 = folder / "video.mp4"
+        try:
+            update(4, "Preparing sources...")
+            hook_ref = payload.get("hook_source") or {}
+            shots = payload.get("shots") or []
+            style_id = str(payload.get("style") or "hopecore_cinema").strip().lower()
+            track_id = str(payload.get("track_id") or "").strip() or None
+
+            # Auto-plan shots if caller passed montage_sources without explicit shots
+            if not shots:
+                m_srcs = []
+                for ref in (payload.get("montage_sources") or [])[:10]:
+                    s_obj = resolve_input_source(store, ref.get("source_type", ""), ref.get("source_id", ""))
+                    if s_obj:
+                        m_srcs.append(s_obj)
+                if not m_srcs:
+                    h_obj = resolve_input_source(store, hook_ref.get("source_type", ""), hook_ref.get("source_id", ""))
+                    if h_obj:
+                        m_srcs = [h_obj]
+                update(8, "Scanning cinematic montage shots...")
+                beat_sec = float(payload.get("beat_sec") or 0.52)
+                shots = scan_cinematic_shots(
+                    m_srcs,
+                    target_shots=int(payload.get("target_shots") or 20),
+                    beat_sec=beat_sec,
+                    thumb_preview=False,
+                )
+
+            montage_meta = render_montage(
+                store=store,
+                data_dir=data,
+                out_video=out_mp4,
+                style=style_id,
+                hook_source_type=hook_ref.get("source_type", ""),
+                hook_source_id=hook_ref.get("source_id", ""),
+                hook_start=float(payload.get("hook_start") or 0.0),
+                hook_duration=float(payload.get("hook_duration") or 12.0),
+                shots=shots,
+                track_id=track_id,
+                song_drop_sec=payload.get("song_drop_sec"),
+                hook_music_volume=float(payload.get("hook_music_volume") if payload.get("hook_music_volume") is not None else 14.0),
+                edit_music_volume=float(payload.get("edit_music_volume") if payload.get("edit_music_volume") is not None else 112.0),
+                isolate_vocals=True if payload.get("isolate_vocals") is None else bool(payload.get("isolate_vocals")),
+                hook_caption=str(payload.get("hook_caption") or ""),
+                hook_caption_duration=payload.get("hook_caption_duration"),
+                on_progress=lambda p, s: update(p, s),
+            )
+
+            with out_mp4.open("rb") as fp:
+                digest = hashlib.file_digest(fp, "sha256").hexdigest()
+            info = probe(out_mp4)
+            raw_title = str(payload.get("title") or "").strip()
+            if not raw_title:
+                cap_hint = str(payload.get("hook_caption") or "").strip()
+                style_label = next((s["name"] for s in MONTAGE_STYLES if s["id"] == style_id), "Cinema Montage")
+                raw_title = (f"{cap_hint[:60]} | {style_label}" if cap_hint else f"CutVelo {style_label} Edit")
+            safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_title).strip("_")[:48] or f"Montage_{clip_id[:6]}"
+            filename = f"{safe_slug}_{clip_id[:6]}.mp4"
+            meta = metadata(raw_title[:95], "", "", raw_title[:95])
+            cover_time = make_cover(out_mp4, folder, info, meta["cover_text"])
+            cover = folder / "cover.jpg"
+            platforms = list(store.settings().get("platforms", ["youtube", "instagram"]))
+            vis = "unlisted" if store.settings().get("youtube_unlisted_for_studio") else "public"
+            clip = {
+                "id": clip_id,
+                "hash": digest,
+                "backend": "direct",
+                "state": "ready" if platforms else "manual_ready",
+                "filename": filename,
+                "metadata": meta,
+                "info": info,
+                "video": str(out_mp4),
+                "cover": str(cover),
+                "cover_time": cover_time,
+                "platforms": platforms,
+                "request_id": "mtg-" + clip_id,
+                "visibility": vis,
+                "auto_requested": False,
+                "scheduled_at": None,
+                "made_for_kids": False,
+                "ai_generated": False,
+                "paid_promotion": False,
+                "own_brand": False,
+                "results": {},
+                "error": "",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "origin": "montage-builder",
+                "montage": montage_meta,
+            }
+            store.add(clip)
+            persist_clip(clip)
+            update(100, "Ready in Library!", status="done", clip_id=clip_id, clip=public_clip(clip))
+        except Exception as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            update(100, "Failed", status="error", error=str(exc) or "Montage render failed.")
+
+    @app.post("/api/montage/render")
+    def montage_render_route():
+        body = request.get_json(silent=True) or {}
+        hook_ref = body.get("hook_source") or {}
+        if not hook_ref.get("source_id"):
+            raise ValueError("Choose an Act 1 speech source first.")
+        job_id = uuid.uuid4().hex[:12]
+        with jobs_lock:
+            # Prune old finished jobs (>30 entries)
+            if len(jobs) > 30:
+                oldest = list(jobs.keys())[: len(jobs) - 20]
+                for k in oldest:
+                    if jobs[k].get("status") != "running":
+                        jobs.pop(k, None)
+            jobs[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "progress": 2,
+                "step": "Queued...",
+                "clip_id": None,
+                "clip": None,
+                "error": "",
+                "created_at": time.time(),
+            }
+        pool.submit(_run_job, job_id, body)
+        return jsonify(ok=True, job_id=job_id), 202
+
+    @app.get("/api/montage/jobs/<job_id>")
+    def montage_job_status_route(job_id):
+        with jobs_lock:
+            j = jobs.get(job_id)
+            if not j:
+                return jsonify(ok=False, error="Montage job not found."), 404
+            return jsonify(ok=True, **j)
