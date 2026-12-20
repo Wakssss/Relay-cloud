@@ -45,6 +45,15 @@ from mini_edit import (
 
 MONTAGE_STYLES = [
     {
+        "id": "noisy_cinema",
+        "name": "Noisy Film Edit",
+        "badge": "Noisy · HDR",
+        "summary": "Prestige 4:3 film frame on pure black, brooding opening title scene into hard beat-synced HDR cuts at exact 1.0x song speed (built for Noisy campaigns).",
+        "default_hook_music_vol": 95,
+        "default_music_vol": 112,
+        "default_shots": 14,
+    },
+    {
         "id": "beauty_reflection",
         "name": "Beauty of... HDR",
         "badge": "New · Intro VFX",
@@ -816,7 +825,20 @@ def _shot_video_filter(
     is_landscape = src_w > src_h
     hdr_core = "cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1'"
 
-    if style_id == "beauty_reflection":
+    if style_id == "noisy_cinema":
+        # Prestige 4:3 cinema frame on pure black (exact Noisy film-edit look: zero cropping of wide movie shots!)
+        fw = (out_w // 2) * 2
+        fh = (int(round(out_w * 0.82)) // 2) * 2
+        y_pad = max(0, (out_h - fh) // 2)
+        base = (
+            f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1,"
+            f"{hdr_core},"
+            "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
+            "eq=contrast=1.16:saturation=1.12:brightness=-0.01,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.5,"
+            f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+        )
+        use_fc = False
+    elif style_id == "beauty_reflection":
         # Painterly HDR-Enhanced full-screen vertical shots + dreamy vertical motion-blur cut edges (ZERO blackouts!)
         crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1"
         zoom_w = int(round(out_w * 1.06))
@@ -1125,9 +1147,9 @@ def render_montage(
         total_dur = round(h_dur + act2_dur, 3)
 
         # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
-        prog(85, "Mixing atmospheric audio & HDR master..." if style_id == "beauty_reflection" else "Isolating speech vocals & mixing drop...")
-        # Beauty Reflection uses pure atmospheric music (zero episode dialogue clutter, matching @vandal.fxx!)
-        has_hook_audio = (style_id != "beauty_reflection") and _has_audio_stream(hook_src["path"])
+        prog(85, "Mixing exact-speed Noisy soundtrack & HDR master..." if style_id in ("beauty_reflection", "noisy_cinema") else "Isolating speech vocals & mixing drop...")
+        # Beauty Reflection & Noisy Film Edit use pure exact soundtrack (zero episode BGM/dialogue clutter!)
+        has_hook_audio = (style_id not in ("beauty_reflection", "noisy_cinema")) and _has_audio_stream(hook_src["path"])
         audio_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
         next_idx = 1
         hook_a_idx = None
@@ -1179,7 +1201,15 @@ def render_montage(
             delay_f = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
             hook_gain = round(hook_mvol / 100.0, 4)
             drop_gain = round(edit_mvol / 100.0, 4)
-            if style_id == "beauty_reflection":
+            if style_id == "noisy_cinema":
+                # Exact 1.00x unmodified song speed & tone (strictly compliant with Noisy Exact TT Sound!)
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    "aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume={min(1.15, max(0.85, drop_gain)):.4f},"
+                    f"afade=t=in:st=0:d=0.20,afade=t=out:st={max(0.2, total_dur - 0.80):.3f}:d=0.80[sa]"
+                )
+            elif style_id == "beauty_reflection":
                 # Smooth lush atmospheric swell across the 4.80s glossy reflection intro -> full bloom on Shot 1!
                 intro_g = max(0.58, min(0.85, hook_gain if hook_gain > 0.25 else 0.68))
                 af_parts.append(
@@ -1284,7 +1314,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
         montage_refs = body.get("montage_sources") or []
         track_id = str(body.get("track_id") or "").strip() or None
         style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
-        default_n = 11 if style_id == "beauty_reflection" else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20)
+        default_n = 14 if style_id == "noisy_cinema" else (11 if style_id == "beauty_reflection" else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20))
         target_shots = int(body.get("target_shots") or default_n)
         seed_offset = int(body.get("seed_offset") or 0)
 
@@ -1302,7 +1332,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             raise ValueError("Select at least one Studio video or Library clip first.")
 
         song_info = None
-        beat_sec = 1.20 if style_id == "beauty_reflection" else 0.50
+        beat_sec = 0.95 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50)
         if track_id:
             from background_music import get_track
             t = get_track(data, track_id)
@@ -1311,6 +1341,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                 bpm = float(sa.get("bpm") or 120.0)
                 if style_id == "beauty_reflection":
                     beat_sec = 1.20
+                elif style_id == "noisy_cinema":
+                    beat_sec = 0.95
                 else:
                     beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
                 song_info = {
