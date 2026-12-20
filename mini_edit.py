@@ -525,8 +525,10 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
             f"'clip((ih-{sq})/2+if(lt(t,0.38),{sy}*cos(40*t)*exp(-11*t),0),0,ih-{sq})'"
         )
         parts.append(
+            f"cas=0.45,"
+            f"curves=master='0/0 0.14/0.10 0.50/0.52 0.85/0.91 1/1',"
             f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
-            f"eq=contrast=1.15:saturation=1.10:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,"
+            f"eq=contrast=1.16:saturation=1.14:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,"
             f"unsharp=5:5:0.75:5:5:0.0,vignette=PI/4.6"
         )
         parts.append(f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1")
@@ -544,15 +546,16 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         return ",".join(parts)
 
     if style_id == "hopecore_cinema":
-        # Clean hard cuts (zero shake/flash) + warm golden-hour halation screen glow
+        # Clean hard cuts (zero shake/flash) + HDR-enhanced dynamic range + warm golden-hour halation screen glow
         return (
             f"setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1,"
+            "cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',"
             "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
-            "eq=contrast=1.08:saturation=1.18:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,"
+            "eq=contrast=1.12:saturation=1.22:brightness=0.012,unsharp=5:5:0.55:5:5:0.0,"
             "split=2[hbase][hhi];"
-            "[hhi]lutyuv=y='if(gt(val,158),(val-158)*2.2,0)',gblur=sigma=14[hglow];"
-            f"[hbase][hglow]blend=all_mode=screen:all_opacity=0.24,fps={fps},format=yuv420p"
+            "[hhi]lutyuv=y='if(gt(val,156),(val-156)*2.3,0)',gblur=sigma=14[hglow];"
+            f"[hbase][hglow]blend=all_mode=screen:all_opacity=0.26,fps={fps},format=yuv420p"
         )
 
     if style_id == "dark_aura":
@@ -563,7 +566,7 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         sy = 11 if is_drop else 6
         flash = 0.44 if is_drop else 0.15
         f_decay = 16.0 if is_drop else 22.0
-        grade = f"eq=contrast=1.18:saturation=0.82:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.06,-0.06)':eval=frame,vignette=PI/3.8"
+        grade = f"cas=0.45,curves=master='0/0 0.15/0.09 0.50/0.51 0.85/0.92 1/1',eq=contrast=1.20:saturation=0.92:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.05,-0.05)':eval=frame,unsharp=5:5:0.60:5:5:0.0,vignette=PI/3.8"
     elif style_id == "velocity_drop":
         base_z = 1.04
         z_amp = 0.17 if is_drop else 0.11
@@ -572,14 +575,14 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         sy = 8 if is_drop else 5
         flash = 0.40 if is_drop else 0.14
         f_decay = 16.0 if is_drop else 22.0
-        grade = f"eq=contrast=1.12:saturation=1.18:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.02,-0.02)':eval=frame"
+        grade = f"cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.14:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,unsharp=5:5:0.55:5:5:0.0"
     elif style_id == "clean_punch":
         base_z = 1.03
         z_amp = 0.11 if is_drop else 0.075
         z_decay = 11.0 if is_drop else 15.0
         sx = (5 if is_drop else 3) * direction
         sy = 3 if is_drop else 2
-        grade = "eq=contrast=1.06:saturation=1.10"
+        grade = "cas=0.42,curves=master='0/0 0.14/0.11 0.50/0.52 0.85/0.91 1/1',eq=contrast=1.10:saturation=1.16,unsharp=5:5:0.50:5:5:0.0"
     else:  # beat_drop (default)
         base_z = 1.035
         z_amp = 0.16 if is_drop else 0.10
@@ -588,7 +591,7 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         sy = 9 if is_drop else 5
         flash = 0.40 if is_drop else 0.13
         f_decay = 17.0 if is_drop else 22.0
-        grade = f"eq=contrast=1.10:saturation=1.15:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.02,-0.02)':eval=frame"
+        grade = f"cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.14:saturation=1.20:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,unsharp=5:5:0.55:5:5:0.0"
 
     parts = []
     if abs(speed - 1.0) > 0.02:
@@ -598,7 +601,7 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
 
     # Skip redundant pre-scale when source is already exact target WxH
     if not already_sized:
-        parts.append(f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1")
+        parts.append(f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1")
     else:
         parts.append("setsar=1")
 
@@ -635,14 +638,22 @@ def _encode_args(fps):
     cloud = _is_cloud()
     threads = "1" if cloud else "4"
     in_threads = ["-threads", "1"] if cloud else []
+    bt709 = [
+        "-colorspace", "bt709", "-color_primaries", "bt709",
+        "-color_trc", "bt709", "-color_range", "tv",
+    ]
     enc = (
         [
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-profile:v", "high",
-            "-x264-params", "rc-lookahead=4:sync-lookahead=0:bframes=0:ref=1:threads=1",
-            "-maxrate", "10M", "-bufsize", "14M",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-profile:v", "high",
+            "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=1:ref=1:threads=1",
+            "-maxrate", "14M", "-bufsize", "18M",
+            *bt709,
         ]
         if cloud
-        else ["-c:v", "libx264", "-preset", "superfast", "-crf", "20", "-profile:v", "high"]
+        else [
+            "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-profile:v", "high", "-level", "4.2",
+            *bt709,
+        ]
     )
     return in_threads, enc, threads
 

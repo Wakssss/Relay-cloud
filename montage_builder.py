@@ -30,7 +30,7 @@ import uuid
 
 from flask import jsonify, request
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from content import make_cover, metadata, probe
 from mini_edit import (
@@ -45,10 +45,19 @@ from mini_edit import (
 
 MONTAGE_STYLES = [
     {
+        "id": "beauty_reflection",
+        "name": "Beauty of... HDR",
+        "badge": "New · Intro VFX",
+        "summary": "Rotating glossy chrome-glass blade intro with rapid memory flashes & zooming Gothic title, bursting into slow HDR painterly shots with soft vertical motion-blur.",
+        "default_hook_music_vol": 68,
+        "default_music_vol": 115,
+        "default_shots": 11,
+    },
+    {
         "id": "hopecore_cinema",
         "name": "Hopecore Cinema",
         "badge": "Recommended",
-        "summary": "Full-screen tall vertical framing, warm golden-hour halation glow, whisper-soft speech bed & clean beat cuts.",
+        "summary": "Full-screen tall HDR framing, warm golden-hour halation glow, whisper-soft speech bed & clean beat cuts.",
         "default_hook_music_vol": 14,
         "default_music_vol": 112,
         "default_shots": 24,
@@ -56,8 +65,8 @@ MONTAGE_STYLES = [
     {
         "id": "aura_blackout",
         "name": "Aura Blackout VFX",
-        "badge": "New · 60fps Style",
-        "summary": "1 blackout = 1 new scene, beat zoom cut-ins, overexposed white flash slams & square PiP pop-in on drop.",
+        "badge": "Action · HDR",
+        "summary": "1 blackout = 1 new scene, beat zoom cut-ins, overexposed white flash slams & crisp high-contrast HDR cuts.",
         "default_hook_music_vol": 14,
         "default_music_vol": 115,
         "default_shots": 24,
@@ -66,7 +75,7 @@ MONTAGE_STYLES = [
         "id": "square_cinema",
         "name": "Square Cinema 1:1",
         "badge": "Anime Edit",
-        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art & beat-synced velocity cuts.",
+        "summary": "1:1 square on pure black canvas, cold silver-cyan HDR CC, sharp line-art & beat-synced velocity cuts.",
         "default_hook_music_vol": 14,
         "default_music_vol": 105,
         "default_shots": 20,
@@ -75,7 +84,7 @@ MONTAGE_STYLES = [
         "id": "dark_aura",
         "name": "Dark Aura / Phonk",
         "badge": "Hard Edit",
-        "summary": "Moody high-contrast dark grade, vignette & crisp white impact flashes on major drop beats.",
+        "summary": "Moody high-contrast HDR dark grade, vignette & crisp white impact flashes on major drop beats.",
         "default_hook_music_vol": 12,
         "default_music_vol": 110,
         "default_shots": 22,
@@ -84,7 +93,7 @@ MONTAGE_STYLES = [
         "id": "velocity_drop",
         "name": "Velocity Ramp",
         "badge": "TikTok Edit",
-        "summary": "Vivid crisp framing with alternating slow-mo & speed-ramp cuts locked to the song's BPM.",
+        "summary": "Vivid HDR crisp framing with alternating slow-mo & speed-ramp cuts locked to the song's BPM.",
         "default_hook_music_vol": 16,
         "default_music_vol": 105,
         "default_shots": 20,
@@ -585,6 +594,207 @@ def scan_cinematic_shots(
     return result
 
 
+def _render_beauty_reflection_intro(
+    *,
+    ffmpeg: str,
+    resolved_shots: list[tuple[dict, float, float]],
+    title_text: str,
+    out_path: Path,
+    out_w: int,
+    out_h: int,
+    fps: int,
+    enc_args: list[str],
+    threads: str,
+    intro_dur: float = 4.80,
+) -> float:
+    """Render the @vandal.fxx rotating glossy chrome-glass blade reflection intro (0 -> 4.80s)
+    using PIL + numpy + FFmpeg (Render 512MB RAM-safe, zero OpenCV dependency):
+    - Curved liquid-chrome blade rotating diagonally (-27 deg -> +23 deg) with luminous HDR rim glow
+    - Up to 16 rapid memory flashes reflected inside the metallic glass surface
+    - Dead-center glowing Gothic/Cinzel title smoothly zooming toward camera into a golden HDR burst
+    """
+    n_frames = max(24, int(round(intro_dur * fps)))
+    n_flashes = min(16, max(4, len(resolved_shots)))
+
+    # 1. Grab crisp vertical HDR memory frames from selected shots
+    flash_imgs: list[np.ndarray] = []
+    for i in range(n_flashes):
+        src_obj, ts, _ = resolved_shots[i % len(resolved_shots)]
+        vf_f = (
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={out_w}:{out_h},setsar=1,cas=0.48,"
+            "curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1',"
+            "eq=contrast=1.14:saturation=1.22"
+        )
+        cmd_f = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-ss", f"{ts:.3f}", "-i", str(src_obj["path"]),
+            "-frames:v", "1", "-vf", vf_f,
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ]
+        try:
+            raw = subprocess.check_output(cmd_f, timeout=20)
+            if len(raw) >= out_w * out_h * 3:
+                arr = np.frombuffer(raw[:out_w * out_h * 3], dtype=np.uint8).reshape(out_h, out_w, 3)
+                flash_imgs.append(arr.copy())
+        except Exception:
+            continue
+    if not flash_imgs:
+        flash_imgs.append(np.full((out_h, out_w, 3), 24, dtype=np.uint8))
+
+    # 2. Pre-build glossy chrome blade mask + luminous champagne-white HDR rim bevel (scaled to out_w)
+    bw, bh = int(round(out_w * 2.04)), int(round(out_h * 0.52))
+    pad_y = int(round(bh * 0.19))
+    rad = int(round(bh * 0.31))
+    outer_pil = Image.new("L", (bw, bh), 0)
+    ImageDraw.Draw(outer_pil).rounded_rectangle([int(bw * 0.11), pad_y, bw + 180, bh - pad_y], radius=rad, fill=255)
+    outer_pil = outer_pil.filter(ImageFilter.GaussianBlur(radius=2))
+
+    rim_core = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    dc = ImageDraw.Draw(rim_core)
+    gx0, gy0, gx1, gy1 = int(bw * 0.20), pad_y + int(bh * 0.135), bw + 140, bh - pad_y - int(bh * 0.135)
+    dc.rounded_rectangle([int(bw * 0.11) + 2, pad_y + 2, bw + 170, bh - pad_y - 2], radius=rad - 2, outline=(255, 250, 232, 255), width=max(6, int(out_w * 0.011)))
+    dc.rounded_rectangle([gx0, gy0, gx1, gy1], radius=max(20, int(bh * 0.175)), outline=(255, 248, 230, 240), width=max(4, int(out_w * 0.007)))
+
+    rim_halo = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    dh = ImageDraw.Draw(rim_halo)
+    dh.rounded_rectangle([int(bw * 0.11) + 4, pad_y + 4, bw + 170, bh - pad_y - 4], radius=rad - 4, outline=(255, 212, 145, 210), width=max(12, int(out_w * 0.022)))
+    dh.rounded_rectangle([gx0, gy0, gx1, gy1], radius=max(20, int(bh * 0.175)), outline=(255, 220, 165, 185), width=max(8, int(out_w * 0.014)))
+
+    rim_combined = Image.alpha_composite(
+        rim_halo.filter(ImageFilter.GaussianBlur(radius=max(10, int(out_w * 0.022)))),
+        rim_core.filter(ImageFilter.GaussianBlur(radius=max(2, int(out_w * 0.004)))),
+    )
+
+    # 3. Pre-build centered Gothic/Cinzel glowing title logo
+    fonts_dir = Path(__file__).resolve().parent / "fonts"
+    goth_ttf = fonts_dir / "UnifrakturMaguntia.ttf"
+    cinzel_ttf = fonts_dir / "Cinzel-Bold.ttf"
+    font_path = goth_ttf if goth_ttf.is_file() else (cinzel_ttf if cinzel_ttf.is_file() else None)
+
+    clean_title = re.sub(r"[^\x20-\x7E]", "", str(title_text or "")).strip().upper()
+    if not clean_title:
+        clean_title = "CINEMA"
+    words = clean_title.split()
+    if len(words) >= 2:
+        mid = max(1, len(words) // 2)
+        lines = [" ".join(words[:mid]), " ".join(words[mid:])]
+    else:
+        lines = [clean_title[:16]]
+
+    lw, lh = int(round(out_w * 0.92)), int(round(out_h * 0.34))
+    base_fs = max(38, int(round(out_w * (0.175 if max(len(x) for x in lines) <= 7 else 0.125))))
+    try:
+        font = ImageFont.truetype(str(font_path), base_fs) if font_path else ImageFont.load_default()
+    except Exception:
+        font = ImageFont.load_default()
+
+    logo_shadow = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    logo_glow = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    logo_fg = Image.new("RGBA", (lw, lh), (0, 0, 0, 0))
+    ds, dg, df = ImageDraw.Draw(logo_shadow), ImageDraw.Draw(logo_glow), ImageDraw.Draw(logo_fg)
+    line_step = int(base_fs * 1.05)
+    start_y = max(10, (lh - line_step * len(lines)) // 2)
+    for li, txt in enumerate(lines):
+        bb = df.textbbox((0, 0), txt, font=font)
+        tx = (lw - (bb[2] - bb[0])) // 2 - bb[0]
+        ty = start_y + li * line_step
+        ds.text((tx, ty + 4), txt, font=font, fill=(6, 1, 1, 245))
+        dg.text((tx, ty), txt, font=font, fill=(245, 58, 32, 185))
+        df.text((tx, ty), txt, font=font, fill=(242, 76, 48, 255))
+
+    logo_rgba = Image.alpha_composite(
+        Image.alpha_composite(
+            logo_shadow.filter(ImageFilter.GaussianBlur(radius=10)),
+            logo_glow.filter(ImageFilter.GaussianBlur(radius=18)),
+        ),
+        logo_fg,
+    )
+
+    # 4. Pre-compute warm blurred dark backdrops & vignette
+    dark_bgs = []
+    for arr in flash_imgs:
+        sm = Image.fromarray(arr).resize((max(32, out_w // 8), max(32, out_h // 8)), Image.Resampling.BILINEAR)
+        sm = sm.filter(ImageFilter.GaussianBlur(radius=5)).resize((out_w, out_h), Image.Resampling.BILINEAR)
+        b_np = np.asarray(sm, dtype=np.float32) * (1.0 / 255.0)
+        b_np[:, :, 0] *= 0.28
+        b_np[:, :, 1] *= 0.21
+        b_np[:, :, 2] *= 0.16
+        dark_bgs.append(b_np)
+
+    first_shot_f32 = flash_imgs[0].astype(np.float32) * (1.0 / 255.0)
+
+    # 5. Stream intro frames straight into FFmpeg
+    ff_cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "pipe:0",
+        *enc_args, "-pix_fmt", "yuv420p", "-r", str(fps), "-video_track_timescale", "30000",
+        "-threads", threads, "-an", str(out_path),
+    ]
+    proc = subprocess.Popen(ff_cmd, stdin=subprocess.PIPE)
+    assert proc.stdin is not None
+
+    try:
+        for fi in range(n_frames):
+            p = fi / max(1, n_frames - 1)
+            pe = p * p * (3.0 - 2.0 * p)
+            fidx = min(len(flash_imgs) - 1, int(p * len(flash_imgs)))
+            mem = flash_imgs[fidx].astype(np.float32) * (1.0 / 255.0)
+            bg = dark_bgs[fidx]
+
+            angle = 27.0 - 50.0 * pe
+            b_scale = 0.88 + 0.44 * pe + (0.60 * max(0.0, (p - 0.88) / 0.12) ** 2)
+            rw, rh = max(16, int(round(bw * b_scale))), max(16, int(round(bh * b_scale)))
+
+            m_rot = outer_pil.resize((rw, rh), Image.Resampling.BILINEAR).rotate(angle, resample=Image.Resampling.BILINEAR, expand=True)
+            r_rot = rim_combined.resize((rw, rh), Image.Resampling.BILINEAR).rotate(angle, resample=Image.Resampling.BILINEAR, expand=True)
+
+            # Center-paste mask & rim onto out_w x out_h canvas
+            m_canvas = Image.new("L", (out_w, out_h), 0)
+            r_canvas = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+            ox = (out_w - m_rot.width) // 2 + int(out_w * 0.06)
+            oy = (out_h - m_rot.height) // 2
+            m_canvas.paste(m_rot, (ox, oy))
+            r_canvas.paste(r_rot, (ox, oy))
+
+            m_np = (np.asarray(m_canvas, dtype=np.float32) * (1.0 / 255.0))[:, :, None]
+            r_np = np.asarray(r_canvas, dtype=np.float32) * (1.0 / 255.0)
+            r_add = r_np[:, :, :3] * r_np[:, :, 3:4]
+
+            # Liquid chrome reflection inside blade + luminous rim flare
+            mem_refl = np.clip(mem * 0.78 + 0.11, 0.0, 1.0)
+            comp = np.clip(bg * (1.0 - m_np) + mem_refl * m_np + r_add * 0.95, 0.0, 1.0)
+
+            # Zooming Gothic/Cinzel center title
+            l_scale = 0.46 + 0.72 * (p ** 1.35)
+            tlw, tlh = max(16, int(round(lw * l_scale))), max(16, int(round(lh * l_scale)))
+            l_res = np.asarray(logo_rgba.resize((tlw, tlh), Image.Resampling.BILINEAR), dtype=np.float32) * (1.0 / 255.0)
+            l_alpha_mul = min(1.0, p / 0.06) * (1.0 - max(0.0, (p - 0.92) / 0.08))
+            x0, y0 = (out_w - tlw) // 2, (out_h - tlh) // 2
+            sx0, sy0 = max(0, -x0), max(0, -y0)
+            dx0, dy0 = max(0, x0), max(0, y0)
+            cwl, chl = min(tlw - sx0, out_w - dx0), min(tlh - sy0, out_h - dy0)
+            if cwl > 0 and chl > 0:
+                patch = l_res[sy0:sy0 + chl, sx0:sx0 + cwl]
+                al = patch[:, :, 3:4] * l_alpha_mul
+                comp[dy0:dy0 + chl, dx0:dx0 + cwl] = comp[dy0:dy0 + chl, dx0:dx0 + cwl] * (1.0 - al) + patch[:, :, :3] * al
+
+            # Final golden HDR bloom burst into Shot 1
+            if p > 0.92:
+                bp = (p - 0.92) / 0.08
+                bp_e = bp * bp * (3.0 - 2.0 * bp)
+                comp = np.clip(comp * (1.0 - bp_e) + first_shot_f32 * bp_e + math.sin(bp * math.pi) * 0.34, 0.0, 1.0)
+
+            proc.stdin.write(np.clip(comp * 255.0, 0, 255).astype(np.uint8).tobytes())
+    finally:
+        proc.stdin.close()
+        rc = proc.wait(timeout=120)
+    if rc != 0 or not out_path.is_file():
+        raise ValueError(f"Beauty Reflection intro render failed (rc={rc})")
+    return round(n_frames / fps, 3)
+
+
 def _shot_video_filter(
     style_id: str,
     src_w: int,
@@ -597,18 +807,43 @@ def _shot_video_filter(
     fade_in: float = 0.0,
     fade_out_st: float | None = None,
     fade_out_d: float = 0.70,
+    shot_dur: float = 1.20,
 ) -> tuple[str, bool]:
-    """Build style-accurate FFmpeg video filter for Act 1 hook or Act 2 beat shots.
+    """Build Studio HDR-Enhanced FFmpeg video filter for Act 1 hook or Act 2 shots.
+    Every preset applies AMD CAS Contrast-Adaptive Sharpening + HDR dynamic-range tone curve.
     Returns (filter_string, needs_filter_complex).
     """
     is_landscape = src_w > src_h
-    if style_id == "square_cinema":
+    hdr_core = "cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1'"
+
+    if style_id == "beauty_reflection":
+        # Painterly HDR-Enhanced full-screen vertical shots + dreamy vertical motion-blur cut edges (ZERO blackouts!)
+        crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1"
+        zoom_w = int(round(out_w * 1.06))
+        zoom_h = int(round(out_h * 1.06))
+        # Silky subtle Ken Burns drift
+        kb = (
+            f"scale={zoom_w}:{zoom_h}:flags=lanczos,"
+            f"crop=w={out_w}:h={out_h}:x='(iw-{out_w})/2':y='(ih-{out_h})/2',setsar=1"
+        )
+        # Soft vertical directional motion-blur whip right at entry (0..0.14s) for seamless painterly transitions
+        blur_in = "avgblur=sizeX=1:sizeY=22:enable='lt(t,0.13)'" if seg_idx > 0 else "null"
+        base = (
+            f"{crop_part},{kb},{hdr_core},"
+            "colorbalance=rs=0.03:rm=0.02:rh=0.03:bs=0.02:bm=0.01,"
+            "eq=contrast=1.15:saturation=1.24:brightness=0.008,unsharp=5:5:0.65:5:5:0.0,"
+            "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,154),(val-154)*2.4,0)',gblur=sigma=14[hg];"
+            f"[hb][hg]blend=all_mode=screen:all_opacity=0.28,{blur_in},vignette=PI/4.8"
+        )
+        use_fc = True
+    elif style_id == "square_cinema":
         sq = (min(out_w, out_h) // 2) * 2
         y_pad = max(0, (out_h - sq) // 2)
         base = (
-            f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1,"
+            f"scale={sq}:{sq}:force_original_aspect_ratio=increase:flags=lanczos,crop={sq}:{sq},setsar=1,"
+            f"{hdr_core},"
             "colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
-            "eq=contrast=1.14:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
+            "eq=contrast=1.16:saturation=1.12,unsharp=5:5:0.75:5:5:0.0,vignette=PI/4.6,"
             f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
         )
         use_fc = False
@@ -617,35 +852,32 @@ def _shot_video_filter(
         if is_landscape:
             crop_part = f"crop=iw*0.66:ih:(iw-iw*0.66)/2:0,scale={out_w}:{out_h}:flags=lanczos,setsar=1"
         else:
-            crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1"
+            crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1"
         base = (
-            f"{crop_part},"
+            f"{crop_part},{hdr_core},"
             "colorbalance=rs=0.04:rm=0.05:rh=0.06:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
-            "eq=contrast=1.08:saturation=1.18:brightness=0.015,unsharp=5:5:0.60:5:5:0.0,"
-            "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,156),(val-156)*2.2,0)',gblur=sigma=14[hg];"
-            "[hb][hg]blend=all_mode=screen:all_opacity=0.25"
+            "eq=contrast=1.12:saturation=1.22:brightness=0.012,unsharp=5:5:0.65:5:5:0.0,"
+            "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,154),(val-154)*2.3,0)',gblur=sigma=14[hg];"
+            "[hb][hg]blend=all_mode=screen:all_opacity=0.27"
         )
         use_fc = True
     elif style_id == "aura_blackout":
-        # Tall razor-sharp vertical framing (54% crop on 16:9 anime), crisp line-art, zero soft bloom
+        # Tall razor-sharp vertical framing (54% crop on 16:9 anime), HDR crisp line-art
         if is_landscape:
             crop_part = f"crop=iw*0.54:ih:(iw-iw*0.54)/2:0"
         else:
-            crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}"
+            crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h}"
         if is_hook:
             base = (
-                f"{crop_part},scale={out_w}:{out_h}:flags=lanczos,setsar=1,"
-                "eq=contrast=1.14:saturation=1.12:brightness=0.01,unsharp=5:5:0.80:5:5:0.0"
+                f"{crop_part},scale={out_w}:{out_h}:flags=lanczos,setsar=1,{hdr_core},"
+                "eq=contrast=1.16:saturation=1.18:brightness=0.01,unsharp=5:5:0.80:5:5:0.0"
             )
         else:
-            # Beat-synced zoom cut-in (1.22x -> 1.00x punch over 0.22s, or tight 1.28x alternate punch)
             zoom_w = int(round(out_w * 1.24))
             zoom_h = int(round(out_h * 1.24))
             if seg_idx % 3 == 1:
-                # Tight high-impact close-up punch
                 zoom_expr = f"scale={zoom_w}:{zoom_h}:flags=lanczos,crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42,setsar=1"
             else:
-                # Snappy dynamic zoom cut-in settling smoothly over 0.24s
                 zoom_expr = (
                     f"scale={zoom_w}:{zoom_h}:flags=lanczos,"
                     f"crop=w='if(lt(t,0.24),{out_w}*(1.22-0.22*t/0.24),{out_w})':"
@@ -653,13 +885,11 @@ def _shot_video_filter(
                     f"x='(iw-ow)/2':y='(ih-oh)*0.42',"
                     f"scale={out_w}:{out_h}:flags=lanczos,setsar=1"
                 )
-            # Alternate moody dark-teal aura vs crisp vivid brightness
             if seg_idx % 2 == 0:
-                grade = "colorbalance=bs=0.05:bm=0.03:gs=0.01:rs=-0.04:rm=-0.02,eq=contrast=1.20:saturation=0.96:brightness=-0.04"
+                grade = f"{hdr_core},colorbalance=bs=0.05:bm=0.03:gs=0.01:rs=-0.04:rm=-0.02,eq=contrast=1.22:saturation=1.02:brightness=-0.03"
             else:
-                grade = "eq=contrast=1.16:saturation=1.18:brightness=0.01"
+                grade = f"{hdr_core},eq=contrast=1.18:saturation=1.22:brightness=0.01"
             base = f"{crop_part},{zoom_expr},{grade},unsharp=5:5:0.85:5:5:0.0"
-            # Major drop/climax beats -> overexposed white flash blowout; every other new scene -> crisp 2-frame (0.055s) pure blackout slam!
             if seg_idx == 0 or seg_idx % 5 == 0:
                 base += ",fade=t=in:st=0:d=0.11:color=white"
             else:
@@ -667,16 +897,18 @@ def _shot_video_filter(
         use_fc = False
     elif style_id == "dark_aura":
         base = (
-            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1,"
-            "eq=contrast=1.18:saturation=0.92:brightness=-0.04,unsharp=5:5:0.65:5:5:0.0,vignette=PI/3.8"
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1,"
+            f"{hdr_core},"
+            "eq=contrast=1.20:saturation=0.98:brightness=-0.03,unsharp=5:5:0.70:5:5:0.0,vignette=PI/3.8"
         )
         if not is_hook and (seg_idx == 0 or seg_idx % 4 == 0):
             base += ",fade=t=in:st=0:d=0.11:color=white"
         use_fc = False
     else:  # velocity_drop
         base = (
-            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1,"
-            "eq=contrast=1.10:saturation=1.14,unsharp=5:5:0.55:5:5:0.0"
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1,"
+            f"{hdr_core},"
+            "eq=contrast=1.14:saturation=1.20,unsharp=5:5:0.65:5:5:0.0"
         )
         use_fc = False
 
@@ -799,46 +1031,65 @@ def render_montage(
             cap_dur = min(5.5, max(2.0, h_dur * 0.40))
         cap_dur = round(max(1.2, min(h_dur - 0.15, cap_dur)), 2)
 
-        # 1. Render Act 1 (uncut speech hook + optional opening Cinzel caption)
-        prog(12, "Rendering Act 1 speech hook...")
+        # 1. Render Act 1: either Rotating Glossy Blade Reflection Intro (beauty_reflection) or Uncut Speech Hook
         p0 = td / "part_000.mp4"
-        hook_vf, use_fc_hook = _shot_video_filter(
-            style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
-            seg_idx=0, is_hook=True, fade_in=0.35,
-        )
-        cmd0 = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            *in_threads, "-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"]),
-        ]
-        if cap_png:
-            fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
-            cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
-            fc0 = (
-                f"[0:v]{hook_vf}[vhook];"
-                f"[1:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
-                f"fade=t=in:st=0.12:d=0.20:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap];"
-                f"[vhook][hcap]overlay=0:0:enable='between(t,0.12,{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
+        if style_id == "beauty_reflection":
+            prog(12, "Rendering glossy HDR reflection intro...")
+            fallback_title = re.sub(r"[_.\-]+", " ", Path(str(hook_src.get("name") or "CINEMA")).stem)
+            fallback_title = " ".join(fallback_title.split()[:3]) or "CINEMA"
+            intro_title = clean_cap if clean_cap else fallback_title
+            h_dur = _render_beauty_reflection_intro(
+                ffmpeg=ffmpeg,
+                resolved_shots=resolved_shots,
+                title_text=intro_title,
+                out_path=p0,
+                out_w=out_w,
+                out_h=out_h,
+                fps=fps,
+                enc_args=enc_args,
+                threads=threads,
+                intro_dur=4.80,
             )
-            cmd0 += ["-filter_complex", fc0, "-map", "[vout]"]
-        elif use_fc_hook:
-            cmd0 += ["-filter_complex", f"[0:v]{hook_vf}[vout]", "-map", "[vout]"]
+            parts.append(p0)
         else:
-            cmd0 += ["-vf", hook_vf]
-        cmd0 += [
-            "-t", f"{h_dur:.3f}", *enc_args,
-            "-r", str(fps), "-video_track_timescale", "30000",
-            "-threads", threads, "-an", str(p0),
-        ]
-        r0 = subprocess.run(cmd0, capture_output=True, text=True, timeout=180)
-        if r0.returncode != 0 or not p0.is_file():
-            raise ValueError(f"Montage Act 1 render failed: {(r0.stderr or '')[:220]}")
-        parts.append(p0)
+            prog(12, "Rendering Act 1 speech hook...")
+            hook_vf, use_fc_hook = _shot_video_filter(
+                style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
+                seg_idx=0, is_hook=True, fade_in=0.35,
+            )
+            cmd0 = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                *in_threads, "-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"]),
+            ]
+            if cap_png:
+                fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
+                cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
+                fc0 = (
+                    f"[0:v]{hook_vf}[vhook];"
+                    f"[1:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
+                    f"fade=t=in:st=0.12:d=0.20:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap];"
+                    f"[vhook][hcap]overlay=0:0:enable='between(t,0.12,{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
+                )
+                cmd0 += ["-filter_complex", fc0, "-map", "[vout]"]
+            elif use_fc_hook:
+                cmd0 += ["-filter_complex", f"[0:v]{hook_vf}[vout]", "-map", "[vout]"]
+            else:
+                cmd0 += ["-vf", hook_vf]
+            cmd0 += [
+                "-t", f"{h_dur:.3f}", *enc_args,
+                "-r", str(fps), "-video_track_timescale", "30000",
+                "-threads", threads, "-an", str(p0),
+            ]
+            r0 = subprocess.run(cmd0, capture_output=True, text=True, timeout=180)
+            if r0.returncode != 0 or not p0.is_file():
+                raise ValueError(f"Montage Act 1 render failed: {(r0.stderr or '')[:220]}")
+            parts.append(p0)
 
         # 2. Render Act 2 beat-synced shots across all selected clips/episodes
         n_shots = len(resolved_shots)
         for idx, (src_obj, s0, sd) in enumerate(resolved_shots):
             pct = 18 + int((idx / max(1, n_shots)) * 62)
-            prog(pct, f"Rendering shot {idx + 1}/{n_shots}...")
+            prog(pct, f"Rendering HDR shot {idx + 1}/{n_shots}...")
             pi = td / f"part_{idx + 1:03d}.mp4"
             is_last = idx == n_shots - 1
             vf_i, use_fc_i = _shot_video_filter(
@@ -846,6 +1097,7 @@ def render_montage(
                 seg_idx=idx, is_hook=False,
                 fade_out_st=(max(0.1, sd - 0.65) if is_last else None),
                 fade_out_d=0.65,
+                shot_dur=sd,
             )
             # Read slightly more source footage when speed-ramping > 1x
             read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(sd + 0.12, 3)
@@ -873,8 +1125,9 @@ def render_montage(
         total_dur = round(h_dur + act2_dur, 3)
 
         # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
-        prog(85, "Isolating speech vocals & mixing drop...")
-        has_hook_audio = _has_audio_stream(hook_src["path"])
+        prog(85, "Mixing atmospheric audio & HDR master..." if style_id == "beauty_reflection" else "Isolating speech vocals & mixing drop...")
+        # Beauty Reflection uses pure atmospheric music (zero episode dialogue clutter, matching @vandal.fxx!)
+        has_hook_audio = (style_id != "beauty_reflection") and _has_audio_stream(hook_src["path"])
         audio_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
         next_idx = 1
         hook_a_idx = None
@@ -926,7 +1179,17 @@ def render_montage(
             delay_f = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
             hook_gain = round(hook_mvol / 100.0, 4)
             drop_gain = round(edit_mvol / 100.0, 4)
-            if hook_gain <= 0.001:
+            if style_id == "beauty_reflection":
+                # Smooth lush atmospheric swell across the 4.80s glossy reflection intro -> full bloom on Shot 1!
+                intro_g = max(0.58, min(0.85, hook_gain if hook_gain > 0.25 else 0.68))
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    "aresample=48000,aformat=channel_layouts=stereo,"
+                    "aecho=0.84:0.86:48|88:0.20|0.12,"
+                    f"volume='if(lt(t,{h_dur:.3f}),{intro_g:.4f}+({drop_gain - intro_g:.4f})*t/{max(0.1, h_dur):.3f},{drop_gain:.4f})':eval=frame,"
+                    f"afade=t=in:st=0:d=0.35,afade=t=out:st={max(0.2, total_dur - 0.85):.3f}:d=0.85[sa]"
+                )
+            elif hook_gain <= 0.001:
                 af_parts.append(
                     f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
                     f"aresample=48000,aformat=channel_layouts=stereo,"
@@ -961,7 +1224,7 @@ def render_montage(
             mux_cmd += [
                 "-filter_complex", ";".join(af_parts),
                 "-map", "0:v:0", "-map", "[aout]",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
             ]
         else:
             mux_cmd += ["-map", "0:v:0", "-c:v", "copy", "-an"]
@@ -1021,7 +1284,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
         montage_refs = body.get("montage_sources") or []
         track_id = str(body.get("track_id") or "").strip() or None
         style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
-        target_shots = int(body.get("target_shots") or (24 if style_id == "hopecore_cinema" else 20))
+        default_n = 11 if style_id == "beauty_reflection" else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20)
+        target_shots = int(body.get("target_shots") or default_n)
         seed_offset = int(body.get("seed_offset") or 0)
 
         hook_src = resolve_input_source(store, hook_ref.get("source_type", ""), hook_ref.get("source_id", ""))
@@ -1038,14 +1302,17 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             raise ValueError("Select at least one Studio video or Library clip first.")
 
         song_info = None
-        beat_sec = 0.50
+        beat_sec = 1.20 if style_id == "beauty_reflection" else 0.50
         if track_id:
             from background_music import get_track
             t = get_track(data, track_id)
             if t and t.get("path") and Path(t["path"]).is_file():
                 sa = detect_song_drop(Path(t["path"]))
                 bpm = float(sa.get("bpm") or 120.0)
-                beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
+                if style_id == "beauty_reflection":
+                    beat_sec = 1.20
+                else:
+                    beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
                 song_info = {
                     "track_id": t["id"],
                     "name": t.get("title") or t.get("name") or t["id"],
