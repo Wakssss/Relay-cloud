@@ -30,6 +30,7 @@ DEFAULT_CONFIG = {
     "interval_minutes": 15,
     "sources": ["content_rewards", "vyro"],
     "min_rate": 0.0,
+    "max_age_hours": 48,
     "include_pools": True,
     "skip_locked_vyro": True,
     "alert_on_vyro_unlock": True,
@@ -144,9 +145,22 @@ def _parse_email_list(raw: str) -> list[str]:
     return out[:5]
 
 
+def _campaign_age_hours(item: dict) -> float | None:
+    """Return how many hours ago a campaign was released, or None if unknown."""
+    if isinstance(item.get("age_hours"), (int, float)) and item["age_hours"] >= 0:
+        return float(item["age_hours"])
+    try:
+        from campaigns import campaign_age_seconds
+        secs = campaign_age_seconds(item)
+        return round(secs / 3600.0, 2) if secs is not None else None
+    except Exception:
+        return None
+
+
 def _campaign_summary_record(item: dict, reason: str = "new", discovered_at: str | None = None) -> dict:
     _, _, rate_txt = _parse_rate_info(item)
     src = "vyro" if _is_vyro(item) else "content_rewards"
+    age_h = _campaign_age_hours(item)
     return {
         "id": str(item.get("id") or ""),
         "title": str(item.get("title") or "Untitled Campaign").strip(),
@@ -160,6 +174,9 @@ def _campaign_summary_record(item: dict, reason: str = "new", discovered_at: str
         "url": str(item.get("url") or "").strip(),
         "thumbnail_url": item.get("thumbnail_url"),
         "status": str(item.get("status") or "Accepting clips"),
+        "start_date": item.get("start_date"),
+        "listed_age": item.get("listed_age"),
+        "age_hours": age_h,
         "reason": reason,
         "discovered_at": discovered_at or _now_iso(),
         "notified_channels": [],
@@ -387,6 +404,12 @@ class CampaignAlertMonitor:
                 except (TypeError, ValueError):
                     raise ValueError("Minimum rate must be a number (e.g. 0, 1, 1.5, 2).")
                 cfg["min_rate"] = max(0.0, min(100.0, round(mr, 2)))
+            if "max_age_hours" in body:
+                try:
+                    mah = int(body["max_age_hours"])
+                except (TypeError, ValueError):
+                    raise ValueError("Max campaign age must be a number of hours (6–168).")
+                cfg["max_age_hours"] = max(6, min(168, mah))
             if "include_pools" in body:
                 cfg["include_pools"] = bool(body["include_pools"])
             if "skip_locked_vyro" in body:
@@ -528,6 +551,17 @@ class CampaignAlertMonitor:
         allowed_sources = cfg.get("sources") or list(VALID_SOURCES)
         if src not in allowed_sources:
             return False
+        # Strict freshness gate: never alert on stale / week-old campaigns that rotated back into a scrape
+        max_age_h = float(cfg.get("max_age_hours") or 48.0)
+        age_h = _campaign_age_hours(item)
+        if age_h is not None:
+            limit_h = max_age_h if reason == "new" else max(72.0, max_age_h * 1.5)
+            if age_h > limit_h:
+                self._log(
+                    f"Skipped stale campaign '{str(item.get('title') or '')[:60]}' "
+                    f"(age ~{age_h:.1f}h > {limit_h:.0f}h limit)."
+                )
+                return False
         if src == "vyro":
             locked = _is_vyro_locked(item)
             if reason == "new" and locked and cfg.get("skip_locked_vyro", True):
@@ -640,6 +674,12 @@ class CampaignAlertMonitor:
                         prev["status"] = str(item.get("status") or "")
                         seen[cid] = prev
                         seen_changed = True
+
+            # Order newly alertable drops newest-first
+            if newly_alertable:
+                newly_alertable.sort(
+                    key=lambda r: float(r["age_hours"]) if isinstance(r.get("age_hours"), (int, float)) else float("inf")
+                )
 
             # Safety cap: if a listing parser glitch ever dropped >25 brand-new IDs at once after init,
             # record them silently rather than blasting 25+ spam pings.

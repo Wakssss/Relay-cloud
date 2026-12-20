@@ -414,8 +414,8 @@ class NoisyDirectory:
                         raw_ended = []
                 live_items = [x for x in (parse_noisy_campaign(r, ended=False) for r in raw_live) if x]
                 ended_items = [x for x in (parse_noisy_campaign(r, ended=True) for r in raw_ended) if x]
-                # Sort live by highest base CPM, then remaining budget
-                live_items.sort(key=lambda c: (c.get("best_cpm_usd") or 0.0, c.get("budget_remaining") or 0.0), reverse=True)
+                # Sort live newest-first (auto-incrementing Noisy campaign ID descending)
+                live_items.sort(key=lambda c: (int(c.get("noisy_id") or 0), c.get("best_cpm_usd") or 0.0), reverse=True)
                 result = {
                     "data": live_items,
                     "ended": ended_items,

@@ -189,6 +189,55 @@ def _relative_age(iso_str):
     return f'{months}mo'
 
 
+_AGE_TOKEN_RE=re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mon|month|months|y|yr|yrs|year|years)\b',re.I)
+
+
+def campaign_age_seconds(item,now=None):
+    """Return campaign age in seconds (smaller = newer), or None if release date/age is unknown."""
+    if not isinstance(item,dict):return None
+    ref=now or datetime.now(timezone.utc)
+    for key in ('start_date','created_at','createdAt','startDate','published_at'):
+        val=item.get(key)
+        if isinstance(val,str) and val.strip():
+            try:
+                dt=datetime.fromisoformat(val.strip().replace('Z','+00:00'))
+                if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+                return max(0.0,(ref-dt).total_seconds())
+            except ValueError:
+                pass
+    raw_age=str(item.get('listed_age') or '').strip().lower()
+    if raw_age:
+        if 'just now' in raw_age or raw_age in ('now','new','today'):
+            return 60.0
+        if 'yesterday' in raw_age:
+            return 86400.0
+        m=_AGE_TOKEN_RE.match(raw_age)
+        if m:
+            num=float(m.group(1));unit=m.group(2).lower()
+            if unit.startswith('mo'):mult=30*86400
+            elif unit.startswith('y'):mult=365*86400
+            elif unit.startswith('w'):mult=7*86400
+            elif unit.startswith('d'):mult=86400
+            elif unit.startswith('h'):mult=3600
+            elif unit.startswith('m'):mult=60
+            else:mult=1
+            return max(0.0,num*mult)
+    return None
+
+
+def sort_campaigns_newest(items):
+    """Sort campaigns with newest released on top and older descending downward; stamps age_hours."""
+    now=datetime.now(timezone.utc)
+    enriched=[]
+    for idx,item in enumerate(items or []):
+        row=dict(item)
+        secs=campaign_age_seconds(row,now=now)
+        row['age_hours']=round(secs/3600.0,2) if secs is not None else None
+        enriched.append((secs if secs is not None else float('inf'),idx,row))
+    enriched.sort(key=lambda t:(t[0],t[1]))
+    return [t[2] for t in enriched]
+
+
 def _vyro_platforms(raw_platforms):
     out=[]
     for p in (raw_platforms or []):
@@ -547,7 +596,7 @@ class CampaignDirectory:
         src=str(source or 'all').strip().lower()
         if src=='content_rewards':
             cr=self.listing_cr(force=force)
-            data=cr.get('data') or []
+            data=sort_campaigns_newest(cr.get('data') or [])
             return {
                 **cr,
                 'data':data,
@@ -557,7 +606,7 @@ class CampaignDirectory:
             }
         if src=='vyro':
             vy=self.listing_vyro(force=force)
-            data=vy.get('data') or []
+            data=sort_campaigns_newest(vy.get('data') or [])
             return {
                 **vy,
                 'data':data,
@@ -572,7 +621,7 @@ class CampaignDirectory:
             vy=f_vy.result()
         cr_items=cr.get('data') or []
         vy_items=vy.get('data') or []
-        combined=cr_items+vy_items
+        combined=sort_campaigns_newest(cr_items+vy_items)
         source_errors={}
         if cr.get('error'):source_errors['content_rewards']=cr['error']
         if vy.get('error'):source_errors['vyro']=vy['error']
