@@ -1958,6 +1958,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 edit_music_volume=body.get("edit_music_volume", 85),
                 edit_clip_volume=body.get("edit_clip_volume", 35),
                 hook_music_volume=body.get("hook_music_volume"),
+                isolate_vocals=body.get("isolate_vocals"),
+                hook_caption=body.get("hook_caption", ""),
+                hook_caption_duration=body.get("hook_caption_duration"),
                 impact_text=body.get("impact_text", ""),
                 cues=cues,
             )

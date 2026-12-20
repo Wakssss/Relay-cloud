@@ -392,6 +392,99 @@ def _render_impact_title_png(text, out_path, width=1080):
     return {"path": str(out_path), "width": img_w, "height": img_h, "text": clean}
 
 
+def _render_hook_caption_png(text, out_path, width=1080, height=1920):
+    """Render gallery-style Cinzel serif opening-line caption (feathered dark halo + icy-cyan hero glow)."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    raw = re.sub(r"[^\x20-\x7E]", "", str(text or "")).strip()[:96]
+    if not raw:
+        return None
+    root = Path(__file__).resolve().parent
+    font_candidates = [
+        root / "fonts" / "Cinzel-Bold.ttf",
+        Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
+    ]
+    font_path = next((p for p in font_candidates if p.is_file()), None)
+    if not font_path:
+        return None
+
+    scale = width / 1080.0
+    f_small = ImageFont.truetype(str(font_path), max(22, int(round(40 * scale))))
+    f_hero = ImageFont.truetype(str(font_path), max(30, int(round(58 * scale))))
+
+    # Split cleanly into 2 balanced lines; highlight last 1-2 punch words in icy-cyan hero glow
+    words = raw.upper().split()
+    if len(words) <= 3:
+        line1, line2 = [], words
+    else:
+        split_at = max(1, (len(words) + 1) // 2)
+        line1, line2 = words[:split_at], words[split_at:]
+    hero_count = 2 if len(line2) >= 3 else 1
+    lines = []
+    if line1:
+        lines.append([("  ".join(line1), "small")])
+    if len(line2) > hero_count:
+        prefix = "  ".join(line2[:-hero_count]) + "  "
+        hero = "  ".join(line2[-hero_count:])
+        lines.append([(prefix, "small"), (hero, "hero")])
+    else:
+        lines.append([("  ".join(line2), "hero")])
+
+    dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    max_w_limit = int(width * 0.88)
+    # Auto-shrink slightly if line is very wide
+    for _ in range(5):
+        widths = [sum(int(dummy.textlength(t, font=(f_hero if st == "hero" else f_small))) for t, st in segs) for segs in lines]
+        if max(widths) <= max_w_limit:
+            break
+        f_small = ImageFont.truetype(str(font_path), max(18, int(f_small.size * 0.88)))
+        f_hero = ImageFont.truetype(str(font_path), max(24, int(f_hero.size * 0.88)))
+
+    line_metrics = []
+    for segs in lines:
+        tot_w = sum(int(dummy.textlength(t, font=(f_hero if st == "hero" else f_small))) for t, st in segs)
+        max_h = max((int(f_hero.size * 1.12) if st == "hero" else int(f_small.size * 1.15)) for _, st in segs)
+        line_metrics.append((tot_w, max_h))
+    max_w = max(w for w, _ in line_metrics)
+    gap = int(round(16 * scale))
+    block_h = sum(h for _, h in line_metrics) + gap * max(0, len(lines) - 1)
+
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    cx, cy = width // 2, int(height * 0.67)
+    pad_x = max_w // 2 + int(round(84 * scale))
+    pad_y = block_h // 2 + int(round(50 * scale))
+    ImageDraw.Draw(shadow).ellipse([cx - pad_x, cy - pad_y, cx + pad_x, cy + pad_y], fill=(6, 10, 18, 178))
+    canvas = Image.alpha_composite(canvas, shadow.filter(ImageFilter.GaussianBlur(radius=max(12, int(round(44 * scale))))))
+
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    txt_l = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gdr = ImageDraw.Draw(glow)
+    tdr = ImageDraw.Draw(txt_l)
+
+    y = cy - block_h // 2
+    for (lw, lh), segs in zip(line_metrics, lines):
+        x = cx - lw // 2
+        for txt, st in segs:
+            f = f_hero if st == "hero" else f_small
+            y_adj = y + (lh - f.size) // 2
+            if st == "hero":
+                gdr.text((x, y_adj), txt, font=f, fill=(75, 225, 255, 240), stroke_width=max(2, int(round(6 * scale))), stroke_fill=(45, 200, 255, 240))
+                tdr.text((x, y_adj), txt, font=f, fill=(235, 252, 255, 255), stroke_width=max(1, int(round(2 * scale))), stroke_fill=(10, 26, 44, 210))
+            else:
+                gdr.text((x, y_adj), txt, font=f, fill=(225, 238, 255, 130), stroke_width=max(1, int(round(2 * scale))), stroke_fill=(200, 225, 255, 130))
+                tdr.text((x, y_adj), txt, font=f, fill=(248, 250, 255, 245), stroke_width=max(1, int(round(2 * scale))), stroke_fill=(12, 16, 26, 200))
+            x += int(dummy.textlength(txt, font=f))
+        y += lh + gap
+
+    canvas = Image.alpha_composite(canvas, glow.filter(ImageFilter.GaussianBlur(radius=max(6, int(round(16 * scale))))))
+    canvas = Image.alpha_composite(canvas, glow.filter(ImageFilter.GaussianBlur(radius=max(3, int(round(6 * scale))))))
+    canvas = Image.alpha_composite(canvas, txt_l)
+    canvas.save(str(out_path), "PNG")
+    return {"path": str(out_path), "text": raw}
+
+
 def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=None, already_sized=False):
     """Build fast, jitter-free per-frame FFmpeg video filter for a single post-drop beat segment."""
     is_drop = seg_idx == 0
@@ -451,16 +544,16 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         return ",".join(parts)
 
     if style_id == "hopecore_cinema":
-        # Clean hard cuts (zero shake/flash), tall vertical crop, warm dreamy golden halation glow
-        parts = [
-            "setpts=PTS-STARTPTS",
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
+        # Clean hard cuts (zero shake/flash) + warm golden-hour halation screen glow
+        return (
+            f"setpts=PTS-STARTPTS,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,"
             "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
-            "eq=contrast=1.08:saturation=1.18:brightness=0.015,unsharp=5:5:0.45:5:5:0.0",
-            f"fps={fps}",
-            "format=yuv420p",
-        ]
-        return ",".join(parts)
+            "eq=contrast=1.08:saturation=1.18:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,"
+            "split=2[hbase][hhi];"
+            "[hhi]lutyuv=y='if(gt(val,158),(val-158)*2.2,0)',gblur=sigma=14[hglow];"
+            f"[hbase][hglow]blend=all_mode=screen:all_opacity=0.24,fps={fps},format=yuv420p"
+        )
 
     if style_id == "dark_aura":
         base_z = 1.04
@@ -566,6 +659,9 @@ def apply_mini_edit_to_file(
     edit_music_volume=85,
     edit_clip_volume=35,
     hook_music_volume=None,
+    isolate_vocals=None,
+    hook_caption="",
+    hook_caption_duration=None,
     impact_text="",
     cues=None,
     clip_start=0.0,
@@ -582,6 +678,10 @@ def apply_mini_edit_to_file(
         raise ValueError("Choose a valid Mini-Edit style.")
 
     song_mode = "drop_only" if str(song_mode or "").strip().lower() == "drop_only" else "buildup"
+    if isolate_vocals is None:
+        use_vocal_iso = style_id in ("hopecore_cinema", "square_cinema")
+    else:
+        use_vocal_iso = bool(isolate_vocals)
     try:
         music_vol = float(edit_music_volume if edit_music_volume is not None else 85)
         clip_vol = float(edit_clip_volume if edit_clip_volume is not None else 35)
@@ -663,8 +763,18 @@ def apply_mini_edit_to_file(
         clean_impact = re.sub(r"[^\x20-\x7E]", "", str(impact_text or "")).strip()[:32]
         impact_png = _render_impact_title_png(clean_impact, tmp_dir / "impact.png", width=width) if clean_impact else None
 
+        # Optional stylistic opening-line Cinzel serif caption (shown ONLY on the opening line, then clean!)
+        clean_hook_cap = re.sub(r"[^\x20-\x7E]", "", str(hook_caption or "")).strip()[:96]
+        hook_cap_png = _render_hook_caption_png(clean_hook_cap, tmp_dir / "hook_cap.png", width=width, height=height) if clean_hook_cap else None
+        try:
+            cap_dur = float(hook_caption_duration) if (hook_caption_duration is not None and str(hook_caption_duration).strip() != "") else min(6.0, max(1.6, drop_sec - 0.25))
+        except (TypeError, ValueError):
+            cap_dur = min(6.0, max(1.6, drop_sec - 0.25))
+        cap_dur = round(max(1.2, min(drop_sec - 0.1, cap_dur)), 2)
+
         # Part 0: Raw, clean Hook (0 -> drop_sec)
         hook_part = tmp_dir / "part_000.mp4"
+        use_fc_hook = False
         if style_id == "square_cinema":
             sq = (min(width, height) // 2) * 2
             y_pad = max(0, (height - sq) // 2)
@@ -672,25 +782,45 @@ def apply_mini_edit_to_file(
                 f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1,"
                 f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
                 f"eq=contrast=1.13:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
-                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,fps={fps},format=yuv420p"
+                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,fps={fps}"
             )
         elif style_id == "hopecore_cinema":
+            use_fc_hook = True
             hook_vf = (
                 f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,"
                 "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
-                f"eq=contrast=1.07:saturation=1.16:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,fps={fps},format=yuv420p"
+                "eq=contrast=1.07:saturation=1.16:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,"
+                "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,158),(val-158)*2.2,0)',gblur=sigma=14[hg];"
+                f"[hb][hg]blend=all_mode=screen:all_opacity=0.24,fps={fps}"
             )
         else:
             hook_vf = (
-                f"setsar=1,fps={fps},format=yuv420p"
+                f"setsar=1,fps={fps}"
                 if already_sized
-                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps},format=yuv420p"
+                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps}"
             )
+
         hook_cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             *in_threads,
             "-ss", "0.000", "-i", str(src_path), "-t", f"{drop_sec:.3f}",
-            "-vf", hook_vf,
+        ]
+        if hook_cap_png:
+            fade_out_c = max(0.3, round(cap_dur - 0.24, 3))
+            hook_cmd += ["-loop", "1", "-i", str(hook_cap_png["path"])]
+            hook_fc = (
+                f"[0:v]{hook_vf}[vhook];"
+                f"[1:v]format=rgba,trim=0:{cap_dur + 0.1:.3f},setpts=PTS-STARTPTS,"
+                f"fade=t=in:st=0:d=0.18:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.24:alpha=1[hcap];"
+                f"[vhook][hcap]overlay=0:0:enable='lte(t,{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
+            )
+            hook_cmd += ["-filter_complex", hook_fc, "-map", "[vout]"]
+        elif use_fc_hook:
+            hook_cmd += ["-filter_complex", f"[0:v]{hook_vf},format=yuv420p[vout]", "-map", "[vout]"]
+        else:
+            hook_cmd += ["-vf", f"{hook_vf},format=yuv420p"]
+        hook_cmd += [
+            "-t", f"{drop_sec:.3f}",
             *enc_args,
             "-r", str(fps), "-video_track_timescale", "30000",
             "-threads", threads, "-an", str(hook_part),
@@ -739,8 +869,11 @@ def apply_mini_edit_to_file(
                 *in_threads,
                 "-ss", f"{src_seg_start:.3f}", "-i", str(src_path), "-t", f"{read_dur:.3f}",
             ]
-            if idx == 0 and impact_png:
-                cmd += ["-filter_complex", vf_spec, "-map", "[vout]"]
+            if (idx == 0 and impact_png) or style_id == "hopecore_cinema":
+                if style_id == "hopecore_cinema":
+                    cmd += ["-filter_complex", f"[0:v]{vf_spec}[vout]", "-map", "[vout]"]
+                else:
+                    cmd += ["-filter_complex", vf_spec, "-map", "[vout]"]
             else:
                 cmd += ["-vf", vf_spec]
             cmd += [
@@ -762,7 +895,7 @@ def apply_mini_edit_to_file(
         )
         total_out_dur = round(drop_sec + actual_edit_dur, 3)
 
-        # Build audio mixgraph: raw 100% hook -> ducked clip + song drop slammed right at drop_sec!
+        # Build audio mixgraph: raw/isolated speech -> ducked clip + song drop slammed right at drop_sec!
         mux_cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-f", "concat", "-safe", "0", "-i", str(concat_txt),
@@ -802,15 +935,29 @@ def apply_mini_edit_to_file(
         music_post_gain = round(music_vol / 100.0, 4)
 
         if clip_a_idx is not None:
-            # 100% volume during hook (t < drop_sec), smooth 0.14s duck to edit_clip_volume on the drop
-            # In velocity_drop mode, fade original clip down cleaner if clip_post_gain is low
+            # Optional neural vocal isolation (RNNoise sh.rnnn + dialoguenhance + noise gate) strips episode BGM & crowd noise!
+            rnnoise_model = Path(__file__).resolve().parent / "models" / "sh.rnnn"
+            iso_chain = ""
+            if use_vocal_iso:
+                rnn_part = ""
+                if rnnoise_model.is_file():
+                    esc_m = str(rnnoise_model).replace("\\", "/").replace(":", "\\:")
+                    rnn_part = f"arnndn=m='{esc_m}':mix=0.88,"
+                iso_chain = (
+                    f"dialoguenhance=original=0.85:enhance=2.0:voice=2.2,"
+                    f"pan=mono|c0=0.5*c0+0.5*c1,highpass=f=100,lowpass=f=7600,"
+                    f"{rnn_part}afftdn=nr=14:nf=-38:tn=1,"
+                    f"agate=threshold=-40dB:ratio=6:attack=8:release=140,"
+                    f"equalizer=f=2800:t=q:w=1.2:g=2.5,"
+                    f"acompressor=threshold=-22dB:ratio=2.8:attack=6:release=120,volume=1.65,"
+                )
             duck_expr = (
                 f"if(lt(t,{drop_sec:.3f}),1.0,"
                 f"if(lt(t,{drop_sec + 0.14:.3f}),1.0-(1.0-{clip_post_gain:.4f})*(t-{drop_sec:.3f})/0.14,{clip_post_gain:.4f}))"
             )
             af_parts.append(
                 f"[{clip_a_idx}:a]atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                f"aresample=48000,aformat=channel_layouts=stereo,"
+                f"aresample=48000,{iso_chain}aformat=channel_layouts=stereo,"
                 f"volume='{duck_expr}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.40[va]"
             )
             mix_labels.append("[va]")
@@ -819,20 +966,28 @@ def apply_mini_edit_to_file(
             delay_filter = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
             hook_gain = round(hook_music_vol / 100.0, 4)
             if song_mode == "drop_only" or hook_gain <= 0.001:
-                # Pure silence during speech/hook -> slams in loudly right on drop_sec
                 song_env = f"if(lt(t,{max(0.0, drop_sec - 0.02):.3f}),0.0,{music_post_gain:.4f})"
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
+                )
             elif style_id in ("square_cinema", "hopecore_cinema"):
-                # Whisper-soft music under speech (hook_music_vol), swelling subtly right before slamming full-volume at drop_sec
+                # Warm low-pass muffled soft music bed under isolated speech -> bursts full-spectrum & LOUD at drop_sec!
                 rise_v = min(music_post_gain * 0.45, round(hook_gain * 1.35, 4))
-                ramp_st = max(0.0, drop_sec - 0.16)
-                song_env = (
-                    f"if(lt(t,{ramp_st:.3f}),"
-                    f"{hook_gain:.4f}+({rise_v - hook_gain:.4f})*t/{max(0.1, ramp_st):.3f},"
-                    f"if(lt(t,{drop_sec:.3f}),{rise_v:.4f}+({music_post_gain - rise_v:.4f})*(t-{ramp_st:.3f})/0.16,"
-                    f"{music_post_gain:.4f}))"
+                post_dur = max(0.2, total_out_dur - drop_sec)
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=channel_layouts=stereo,asplit=2[sp_pre][sp_post];"
+                    f"[sp_pre]atrim=0:{drop_sec:.3f},asetpts=PTS-STARTPTS,lowpass=f=3200,"
+                    f"volume='{hook_gain:.4f}+({rise_v - hook_gain:.4f})*t/{max(0.1, drop_sec):.3f}':eval=frame,"
+                    f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(0.0, drop_sec - 0.14):.3f}:d=0.14[sa_pre];"
+                    f"[sp_post]atrim={drop_sec:.3f}:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"volume={music_post_gain:.4f},afade=t=in:st=0:d=0.10,"
+                    f"afade=t=out:st={max(0.0, post_dur - 0.45):.3f}:d=0.45[sa_post];"
+                    "[sa_pre][sa_post]concat=n=2:v=0:a=1[sa]"
                 )
             else:
-                # Soft anticipation buildup under speech using adjustable hook_music_vol, then full slam on drop_sec
                 pre_start = max(0.0, drop_sec - 2.6)
                 low_v = round(hook_gain * 0.75, 4)
                 rise_v = min(music_post_gain * 0.55, round(hook_gain * 1.45, 4))
@@ -841,11 +996,11 @@ def apply_mini_edit_to_file(
                     f"if(lt(t,{drop_sec:.3f}),{low_v:.4f}+({rise_v - low_v:.4f})*(t-{pre_start:.3f})/{max(0.1, drop_sec - pre_start):.3f},"
                     f"{music_post_gain:.4f}))"
                 )
-            af_parts.append(
-                f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                f"aresample=48000,aformat=channel_layouts=stereo,"
-                f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
-            )
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
+                )
             mix_labels.append("[sa]")
 
         temp_out = out_file.parent / f"{out_file.stem}.miniedit.tmp.mp4"
@@ -889,6 +1044,9 @@ def apply_mini_edit_to_file(
         "edit_music_volume": round(music_vol),
         "edit_clip_volume": round(clip_vol),
         "hook_music_volume": round(hook_music_vol),
+        "isolate_vocals": bool(use_vocal_iso),
+        "hook_caption": clean_hook_cap,
+        "hook_caption_duration": cap_dur if clean_hook_cap else None,
         "impact_text": clean_impact,
         "applied_at": datetime.now(timezone.utc).isoformat(),
     }
