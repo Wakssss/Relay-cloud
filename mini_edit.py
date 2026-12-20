@@ -43,6 +43,14 @@ MINI_EDIT_STYLES = [
         "default_music_vol": 90,
     },
     {
+        "id": "square_cinema",
+        "name": "Square Cinema 1:1",
+        "badge": "Anime Edit",
+        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, rising music bed & beat-synced velocity drop.",
+        "default_clip_vol": 0,
+        "default_music_vol": 95,
+    },
+    {
         "id": "clean_punch",
         "name": "Clean Punch",
         "badge": "Brand Safe",
@@ -281,8 +289,8 @@ def _select_cut_beats(rel_beats, edit_duration, style_id="beat_drop", bpm=124.0)
     """Pick clean, punchy beat-hit intervals across the post-drop section (never jittery or over-cut)."""
     edit_dur = max(1.0, float(edit_duration))
     # Target rhythmic spacing: every 2 beats (~0.85s–1.35s) for punchy edits, max 11 segments for fast Render speed
-    min_gap = 0.72 if style_id in ("velocity_drop", "dark_aura") else 0.85
-    max_gap = 1.45 if style_id in ("velocity_drop", "dark_aura") else 1.75
+    min_gap = 0.72 if style_id in ("velocity_drop", "dark_aura", "square_cinema") else 0.85
+    max_gap = 1.15 if style_id == "square_cinema" else (1.45 if style_id in ("velocity_drop", "dark_aura") else 1.75)
 
     beats = [0.0]
     for b in rel_beats:
@@ -378,6 +386,59 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
     """Build fast, jitter-free per-frame FFmpeg video filter for a single post-drop beat segment."""
     is_drop = seg_idx == 0
     direction = 1 if (seg_idx % 2 == 0) else -1
+
+    if style_id == "square_cinema":
+        sq = (min(width, height) // 2) * 2
+        y_pad = max(0, (height - sq) // 2)
+        base_z = 1.05
+        z_amp = 0.28 if is_drop else 0.17
+        z_decay = 9.0 if is_drop else 12.5
+        # Alternating directional whip-shift inside the 1:1 square viewport
+        whip_axis = seg_idx % 4
+        if whip_axis == 0:
+            sx, sy = (34 if is_drop else 24) * direction, 12
+        elif whip_axis == 1:
+            sx, sy = -28, 10
+        elif whip_axis == 2:
+            sx, sy = 12, 26 * direction
+        else:
+            sx, sy = 26, -16
+        flash = 0.44 if is_drop else 0.18
+        f_decay = 14.0 if is_drop else 20.0
+        parts = []
+        if abs(speed - 1.0) > 0.02:
+            parts.append(f"setpts=(PTS-STARTPTS)/{speed:.4f}")
+        else:
+            parts.append("setpts=PTS-STARTPTS")
+        parts.append(f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1")
+        tail_sq = (int(sq * base_z) // 2) * 2
+        parts.append(
+            f"scale=w='if(lt(t,0.42),trunc({sq}*({base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t))/2)*2,{tail_sq})':"
+            f"h='if(lt(t,0.42),trunc({sq}*({base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t))/2)*2,{tail_sq})':eval=frame:flags=fast_bilinear"
+        )
+        parts.append(
+            f"crop={sq}:{sq}:"
+            f"'clip((iw-{sq})/2+if(lt(t,0.38),{sx}*sin(44*t)*exp(-11*t),0),0,iw-{sq})':"
+            f"'clip((ih-{sq})/2+if(lt(t,0.38),{sy}*cos(40*t)*exp(-11*t),0),0,ih-{sq})'"
+        )
+        parts.append(
+            f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
+            f"eq=contrast=1.15:saturation=1.10:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,"
+            f"unsharp=5:5:0.75:5:5:0.0,vignette=PI/4.6"
+        )
+        parts.append(f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1")
+        parts.append(f"fps={fps}")
+        if is_drop and impact_png:
+            png_escaped = str(impact_png["path"]).replace("\\", "/").replace(":", "\\:")
+            base_chain = ",".join(parts)
+            return (
+                f"[0:v]{base_chain}[vmain];"
+                f"movie='{png_escaped}',loop=-1:size=1,setpts=N/({fps}*TB),format=rgba,"
+                f"fade=t=out:st=0.58:d=0.27:alpha=1[itxt];"
+                f"[vmain][itxt]overlay=(W-w)/2:(H-h)/2-H*0.04:shortest=1:enable='lte(t,0.88)',format=yuv420p[vout]"
+            )
+        parts.append("format=yuv420p")
+        return ",".join(parts)
 
     if style_id == "dark_aura":
         base_z = 1.04
@@ -577,11 +638,21 @@ def apply_mini_edit_to_file(
 
         # Part 0: Raw, clean Hook (0 -> drop_sec)
         hook_part = tmp_dir / "part_000.mp4"
-        hook_vf = (
-            f"setsar=1,fps={fps},format=yuv420p"
-            if already_sized
-            else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps},format=yuv420p"
-        )
+        if style_id == "square_cinema":
+            sq = (min(width, height) // 2) * 2
+            y_pad = max(0, (height - sq) // 2)
+            hook_vf = (
+                f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1,"
+                f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
+                f"eq=contrast=1.13:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
+                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,fps={fps},format=yuv420p"
+            )
+        else:
+            hook_vf = (
+                f"setsar=1,fps={fps},format=yuv420p"
+                if already_sized
+                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps},format=yuv420p"
+            )
         hook_cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             *in_threads,
@@ -608,6 +679,12 @@ def apply_mini_edit_to_file(
             if style_id == "velocity_drop":
                 speed = 0.68 if (idx % 2 == 0) else 1.42
                 # Trim output duration to match the beat window so the next cut STILL lands right on the song beat!
+                out_seg_dur = src_seg_dur
+                read_dur = min(duration - src_seg_start, src_seg_dur * speed + 0.12)
+                if read_dur < 0.25:
+                    break
+            elif style_id == "square_cinema":
+                speed = 1.15
                 out_seg_dur = src_seg_dur
                 read_dur = min(duration - src_seg_start, src_seg_dur * speed + 0.12)
                 if read_dur < 0.25:
@@ -710,6 +787,15 @@ def apply_mini_edit_to_file(
             if song_mode == "drop_only":
                 # Pure silence during hook -> slams in cleanly on drop_sec
                 song_env = f"if(lt(t,{max(0.0, drop_sec - 0.02):.3f}),0.0,{music_post_gain:.4f})"
+            elif style_id == "square_cinema":
+                # Continuous moody music bed under the entire Act 1 monologue, rising into the drop slam!
+                low_v = round(music_post_gain * 0.28, 4)
+                rise_v = round(music_post_gain * 0.36, 4)
+                song_env = (
+                    f"if(lt(t,{drop_sec:.3f}),"
+                    f"{low_v:.4f}+({rise_v - low_v:.4f})*t/{max(0.1, drop_sec):.3f},"
+                    f"{music_post_gain:.4f})"
+                )
             else:
                 # Subtle anticipation buildup during last 2.2s of hook, then full slam on drop_sec
                 pre_start = max(0.0, drop_sec - 2.2)
