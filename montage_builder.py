@@ -933,7 +933,7 @@ def render_montage(
         "height": out_h,
         "fps": fps,
         "track_id": track["id"] if track else None,
-        "track_name": track["name"] if track else None,
+        "track_name": (track.get("title") or track.get("name")) if track else None,
         "isolate_vocals": bool(isolate_vocals),
         "hook_caption": clean_cap,
     }
@@ -952,7 +952,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
         tracks = [
             {
                 "id": t["id"],
-                "name": t["name"],
+                "name": t.get("title") or t.get("name") or t["id"],
                 "duration": t.get("duration", 0),
                 "category": t.get("category", "Music"),
             }
@@ -1000,7 +1000,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                 beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
                 song_info = {
                     "track_id": t["id"],
-                    "name": t["name"],
+                    "name": t.get("title") or t.get("name") or t["id"],
                     "song_drop_sec": sa["song_drop_sec"],
                     "bpm": round(bpm, 1),
                     "beat_sec": beat_sec,
