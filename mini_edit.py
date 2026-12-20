@@ -46,9 +46,19 @@ MINI_EDIT_STYLES = [
         "id": "square_cinema",
         "name": "Square Cinema 1:1",
         "badge": "Anime Edit",
-        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, rising music bed & beat-synced velocity drop.",
+        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, soft speech bed & beat-synced velocity drop.",
         "default_clip_vol": 0,
-        "default_music_vol": 95,
+        "default_music_vol": 100,
+        "default_hook_music_vol": 14,
+    },
+    {
+        "id": "hopecore_cinema",
+        "name": "Hopecore Cinema",
+        "badge": "Emotional",
+        "summary": "Tall full-screen framing, warm golden halation glow, whisper-soft music under speech & loud clean-cut drop montage.",
+        "default_clip_vol": 0,
+        "default_music_vol": 115,
+        "default_hook_music_vol": 14,
     },
     {
         "id": "clean_punch",
@@ -289,8 +299,8 @@ def _select_cut_beats(rel_beats, edit_duration, style_id="beat_drop", bpm=124.0)
     """Pick clean, punchy beat-hit intervals across the post-drop section (never jittery or over-cut)."""
     edit_dur = max(1.0, float(edit_duration))
     # Target rhythmic spacing: every 2 beats (~0.85s–1.35s) for punchy edits, max 11 segments for fast Render speed
-    min_gap = 0.72 if style_id in ("velocity_drop", "dark_aura", "square_cinema") else 0.85
-    max_gap = 1.15 if style_id == "square_cinema" else (1.45 if style_id in ("velocity_drop", "dark_aura") else 1.75)
+    min_gap = 0.48 if style_id == "hopecore_cinema" else (0.72 if style_id in ("velocity_drop", "dark_aura", "square_cinema") else 0.85)
+    max_gap = 0.85 if style_id == "hopecore_cinema" else (1.15 if style_id == "square_cinema" else (1.45 if style_id in ("velocity_drop", "dark_aura") else 1.75))
 
     beats = [0.0]
     for b in rel_beats:
@@ -440,6 +450,18 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         parts.append("format=yuv420p")
         return ",".join(parts)
 
+    if style_id == "hopecore_cinema":
+        # Clean hard cuts (zero shake/flash), tall vertical crop, warm dreamy golden halation glow
+        parts = [
+            "setpts=PTS-STARTPTS",
+            f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
+            "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
+            "eq=contrast=1.08:saturation=1.18:brightness=0.015,unsharp=5:5:0.45:5:5:0.0",
+            f"fps={fps}",
+            "format=yuv420p",
+        ]
+        return ",".join(parts)
+
     if style_id == "dark_aura":
         base_z = 1.04
         z_amp = 0.18 if is_drop else 0.11
@@ -543,6 +565,7 @@ def apply_mini_edit_to_file(
     song_mode="buildup",
     edit_music_volume=85,
     edit_clip_volume=35,
+    hook_music_volume=None,
     impact_text="",
     cues=None,
     clip_start=0.0,
@@ -562,10 +585,14 @@ def apply_mini_edit_to_file(
     try:
         music_vol = float(edit_music_volume if edit_music_volume is not None else 85)
         clip_vol = float(edit_clip_volume if edit_clip_volume is not None else 35)
+        if hook_music_volume is not None and str(hook_music_volume).strip() != "":
+            hook_music_vol = float(hook_music_volume)
+        else:
+            hook_music_vol = 14.0 if style_id in ("square_cinema", "hopecore_cinema") else 18.0
     except (TypeError, ValueError):
         raise ValueError("Enter valid numbers for music and clip volume.") from None
-    if not (0 <= music_vol <= 100) or not (0 <= clip_vol <= 100):
-        raise ValueError("Volumes must be between 0% and 100%.")
+    if not (0 <= music_vol <= 130) or not (0 <= clip_vol <= 100) or not (0 <= hook_music_vol <= 60):
+        raise ValueError("Volumes out of range (music 0-130%, speech music 0-60%, clip 0-100%).")
 
     info = probe(src_path)
     duration = float(info.get("duration") or 0.0)
@@ -646,6 +673,12 @@ def apply_mini_edit_to_file(
                 f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
                 f"eq=contrast=1.13:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
                 f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,fps={fps},format=yuv420p"
+            )
+        elif style_id == "hopecore_cinema":
+            hook_vf = (
+                f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,"
+                "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
+                f"eq=contrast=1.07:saturation=1.16:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,fps={fps},format=yuv420p"
             )
         else:
             hook_vf = (
@@ -784,23 +817,25 @@ def apply_mini_edit_to_file(
 
         if song_a_idx is not None:
             delay_filter = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
-            if song_mode == "drop_only":
-                # Pure silence during hook -> slams in cleanly on drop_sec
+            hook_gain = round(hook_music_vol / 100.0, 4)
+            if song_mode == "drop_only" or hook_gain <= 0.001:
+                # Pure silence during speech/hook -> slams in loudly right on drop_sec
                 song_env = f"if(lt(t,{max(0.0, drop_sec - 0.02):.3f}),0.0,{music_post_gain:.4f})"
-            elif style_id == "square_cinema":
-                # Continuous moody music bed under the entire Act 1 monologue, rising into the drop slam!
-                low_v = round(music_post_gain * 0.28, 4)
-                rise_v = round(music_post_gain * 0.36, 4)
+            elif style_id in ("square_cinema", "hopecore_cinema"):
+                # Whisper-soft music under speech (hook_music_vol), swelling subtly right before slamming full-volume at drop_sec
+                rise_v = min(music_post_gain * 0.45, round(hook_gain * 1.35, 4))
+                ramp_st = max(0.0, drop_sec - 0.16)
                 song_env = (
-                    f"if(lt(t,{drop_sec:.3f}),"
-                    f"{low_v:.4f}+({rise_v - low_v:.4f})*t/{max(0.1, drop_sec):.3f},"
-                    f"{music_post_gain:.4f})"
+                    f"if(lt(t,{ramp_st:.3f}),"
+                    f"{hook_gain:.4f}+({rise_v - hook_gain:.4f})*t/{max(0.1, ramp_st):.3f},"
+                    f"if(lt(t,{drop_sec:.3f}),{rise_v:.4f}+({music_post_gain - rise_v:.4f})*(t-{ramp_st:.3f})/0.16,"
+                    f"{music_post_gain:.4f}))"
                 )
             else:
-                # Subtle anticipation buildup during last 2.2s of hook, then full slam on drop_sec
-                pre_start = max(0.0, drop_sec - 2.2)
-                low_v = round(music_post_gain * 0.14, 4)
-                rise_v = round(music_post_gain * 0.32, 4)
+                # Soft anticipation buildup under speech using adjustable hook_music_vol, then full slam on drop_sec
+                pre_start = max(0.0, drop_sec - 2.6)
+                low_v = round(hook_gain * 0.75, 4)
+                rise_v = min(music_post_gain * 0.55, round(hook_gain * 1.45, 4))
                 song_env = (
                     f"if(lt(t,{pre_start:.3f}),0.0,"
                     f"if(lt(t,{drop_sec:.3f}),{low_v:.4f}+({rise_v - low_v:.4f})*(t-{pre_start:.3f})/{max(0.1, drop_sec - pre_start):.3f},"
@@ -853,6 +888,7 @@ def apply_mini_edit_to_file(
         "beat_cuts": max(1, len(cut_points) - 1),
         "edit_music_volume": round(music_vol),
         "edit_clip_volume": round(clip_vol),
+        "hook_music_volume": round(hook_music_vol),
         "impact_text": clean_impact,
         "applied_at": datetime.now(timezone.utc).isoformat(),
     }
