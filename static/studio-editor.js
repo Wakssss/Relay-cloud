@@ -18,7 +18,19 @@
   for(const node of [...form.children])if(node!==header)inspector.append(node);
   const styles=make('fieldset');styles.append(make('legend','','Live caption preview'));
   const presetLabel=make('label','','Caption style preset'),preset=make('select');
-  for(const [val,txt] of [['standard','Standard · custom size & position'],['clean_reveal','Clean word-reveal · uppercase centred'],['highlight_reveal','Active-word highlight · yellow emphasis'],['bold_pop','Bold Pop · large outline'],['mint_focus','Mint Focus · mint active words'],['cinema','Cinema · lower dark panel'],['comic_punch','Comic Punch · warm yellow bold']])preset.add(new Option(txt,val));
+  for(const [val,txt] of [
+    ['standard','Standard · custom size & position'],
+    ['clean_reveal','Clean word-reveal · uppercase centred'],
+    ['highlight_reveal','Active-word highlight · yellow emphasis'],
+    ['doom_editorial','Doom Editorial · Cinzel serif + emerald highlight'],
+    ['cinema_serif','Cinema Serif · tracked metallic Cinzel'],
+    ['editorial_italic','Editorial Italic · cinema dialogue serif'],
+    ['gothic_aura','Gothic Aura · blackletter + crimson highlight'],
+    ['bold_pop','Bold Pop · large outline'],
+    ['mint_focus','Mint Focus · mint active words'],
+    ['cinema','Cinema · lower dark panel'],
+    ['comic_punch','Comic Punch · warm yellow bold'],
+  ])preset.add(new Option(txt,val));
   presetLabel.append(preset);styles.append(presetLabel);
   for(const [name,title,min,max,value] of [['caption_size','Text size',24,80,48],['caption_y','Vertical position (%)',15,85,58.33]]){const label=make('label','',title),input=make('input');input.type='number';input.min=min;input.max=max;input.step=1;input.name=name;input.value=value;label.append(input);styles.append(label);}
   const colorLabel=make('label','','Text colour'),color=make('select');color.name='caption_color';color.add(new Option('White','white'));color.add(new Option('Yellow','yellow'));colorLabel.append(color);styles.append(colorLabel);
@@ -56,23 +68,27 @@
     caption.hidden=!raw;
     if(!raw)return;
     const style=preset.value,scale=screen.clientWidth/1080;
-    caption.style.background='';caption.style.padding='';caption.style.webkitTextStroke='';caption.style.textShadow='';caption.style.transform='';
-    const text=(style==='cinema'||style==='standard')?raw:raw.toUpperCase();
+    caption.style.background='';caption.style.padding='';caption.style.webkitTextStroke='';caption.style.textShadow='';caption.style.transform='';caption.style.fontFamily='';caption.style.fontStyle='';caption.style.letterSpacing='';
+    const text=(style==='cinema'||style==='standard'||style==='editorial_italic')?raw:raw.toUpperCase();
     if(style==='standard'){
       caption.textContent=text;caption.style.top=value('caption_y')+'%';caption.style.fontSize=(value('caption_size')*scale)+'px';caption.style.color=color.value;caption.style.background='#00000073';caption.style.padding='4px 8px';
       return;
     }
-    caption.style.top=style==='cinema'?'74%':'50%';caption.style.transform='translateY(-50%)';
-    caption.style.fontSize=Math.max(11,(style==='bold_pop'||style==='comic_punch'?54:style==='cinema'?36:44)*scale)+'px';
+    caption.style.top=(style==='cinema'||style==='doom_editorial'||style==='cinema_serif'||style==='editorial_italic'||style==='gothic_aura')?'72%':'50%';caption.style.transform='translateY(-50%)';
+    caption.style.fontSize=Math.max(11,(style==='bold_pop'||style==='comic_punch'||style==='gothic_aura'?54:style==='cinema'?36:46)*scale)+'px';
     caption.style.color=style==='comic_punch'?'#ffe066':'white';
-    caption.style.background=style==='cinema'?'#00000099':'transparent';
-    caption.style.padding=style==='cinema'?'6px 10px':'0';
+    if(style==='doom_editorial'||style==='cinema_serif'){caption.style.fontFamily='Georgia,serif';caption.style.letterSpacing='0.12em';}
+    if(style==='editorial_italic'){caption.style.fontFamily='Georgia,serif';caption.style.fontStyle='italic';}
+    if(style==='gothic_aura'){caption.style.fontFamily='Georgia,serif';caption.style.letterSpacing='0.06em';}
+    caption.style.background=(style==='cinema'||style==='doom_editorial'||style==='editorial_italic')?'#00000066':'transparent';
+    caption.style.padding=(style==='cinema'||style==='doom_editorial'||style==='editorial_italic')?'6px 12px':'0';
     if(style==='bold_pop'||style==='comic_punch'){caption.style.webkitTextStroke='1px black';caption.style.textShadow='2px 2px 0 black';}
-    else caption.style.textShadow='1px 2px 3px #000b';
-    if(style==='highlight_reveal'||style==='mint_focus'){
+    else caption.style.textShadow='1px 2px 5px #000d';
+    if(style==='highlight_reveal'||style==='mint_focus'||style==='doom_editorial'||style==='gothic_aura'){
       const words=text.split(' ');const activeIdx=cue?Math.min(words.length-1,Math.floor(((now-cue.start)/Math.max(.1,cue.end-cue.start))*words.length)):words.length-1;
       caption.replaceChildren();
-      words.forEach((w,idx)=>{const sp=make('span','',w+(idx<words.length-1?' ':''));if(idx===activeIdx)sp.style.color=style==='mint_focus'?'#83ffbf':'yellow';caption.append(sp);});
+      const hiCol=style==='mint_focus'?'#83ffbf':style==='doom_editorial'?'#50f0a4':style==='gothic_aura'?'#f24c30':'yellow';
+      words.forEach((w,idx)=>{const sp=make('span','',w+(idx<words.length-1?' ':''));if(idx===activeIdx)sp.style.color=hiCol;caption.append(sp);});
     }else caption.textContent=text;
   }
   const timeline=make('section','edit-timeline'),ruler=make('div','edit-ruler'),track=make('div','edit-track'),selection=make('div','edit-selection'),head=make('div','edit-head'),left=make('button','edit-handle','IN'),right=make('button','edit-handle','OUT');

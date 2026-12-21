@@ -20,7 +20,16 @@ from content import metadata, probe, make_cover, _display_dimensions
 from engagement import Engagement, features, predict
 from studio_campaign import campaign_plan, topic_match, check_campaign
 from sound_effects import catalog as sound_catalog,validate_events,suggest_events,audio_graph
-from caption_styles import reveal_cues,DYNAMIC_STYLES,ALL_STYLES,preset_appearance,reserve_caption_style
+from caption_styles import (
+    reveal_cues,
+    DYNAMIC_STYLES,
+    ALL_STYLES,
+    ACTIVE_HIGHLIGHT_STYLES,
+    MIXED_CASE_STYLES,
+    preset_appearance,
+    reserve_caption_style,
+    font_for_style,
+)
 from music_beats import detect_beats,music_block_reason,settings as music_settings,track_path,relative_beats
 import wave
 import numpy as np
@@ -566,7 +575,7 @@ def render_pair(source, moment, folder, with_captions=True):
                     text=lambda items:''.join(''.join(c['text'].split()) for c in items)
                     if text(recovered)==text(caption_source):caption_source=recovered
                 except (OSError,ValueError,KeyError,TypeError):pass
-        visual_cues=reveal_cues(caption_source,moment['start'],moment['end']) if with_captions and style in DYNAMIC_STYLES else cues
+        visual_cues=reveal_cues(caption_source,moment['start'],moment['end'],preserve_case=(style in MIXED_CASE_STYLES)) if with_captions and style in DYNAMIC_STYLES else cues
         if mini_edit_cfg and mini_edit_cfg.get('hide_captions_after_drop', True) and isinstance(mini_edit_cfg.get('drop_time'), (int, float)):
             cutoff = max(0.5, float(mini_edit_cfg['drop_time']) - 0.04)
             visual_cues = [dict(c, end=min(float(c['end']), cutoff)) for c in visual_cues if float(c['start']) < cutoff - 0.05]
@@ -576,15 +585,7 @@ def render_pair(source, moment, folder, with_captions=True):
 
         caption_filter = []
         if cues:
-            font_candidates = [
-                Path("C:/Windows/Fonts/seguibl.ttf"),
-                Path("C:/Windows/Fonts/ariblk.ttf"),
-                Path("C:/Windows/Fonts/arialbd.ttf"),
-                Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
-                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-                Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
-            ]
-            font = next((p for p in font_candidates if p.exists()), None)
+            font = font_for_style(style)
             if not font:
                 raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
             shutil.copyfile(font, folder / "caption-font.ttf")
@@ -602,7 +603,7 @@ def render_pair(source, moment, folder, with_captions=True):
                 preset=preset_appearance(style,cue['text'],width,height)
                 if preset:appearance=preset['filter'];size=preset['size']
                 caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-{i}.txt:expansion=none:{appearance}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
-                if style in ('highlight_reveal','mint_focus'):
+                if style in ACTIVE_HIGHLIGHT_STYLES:
                     from PIL import ImageFont
                     active=cue.get('active_text',cue['text'])
                     (folder/f'caption-active-{i}.txt').write_text(active,encoding='utf-8')

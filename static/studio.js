@@ -280,11 +280,14 @@ $('caption-style').parentElement.after(captionStyleDemo);
 function updateCaptionStyleDemo(){
   const style=$('caption-style').value,wording=el('span');
   wording.style.cssText='font-family:Arial,sans-serif;font-weight:800;font-size:24px;color:white;line-height:1.3;';
-  wording.textContent=style==='cinema'?'This is the moment.':'THIS IS THE MOMENT';
+  wording.textContent=(style==='cinema'||style==='editorial_italic')?'This is the moment.':'THIS IS THE MOMENT';
   if(style==='bold_pop'||style==='comic_punch')wording.style.cssText+='font-size:30px;-webkit-text-stroke:1px black;text-shadow:2px 3px 0 black;';
   if(style==='comic_punch')wording.style.color='#ffe066';
-  if(style==='cinema'||style==='standard')wording.style.cssText+='background:#0009;padding:8px 12px;font-size:21px;';
-  if(style==='mint_focus'||style==='highlight_reveal'){wording.replaceChildren(document.createTextNode('THIS IS THE '));const active=el('span','','MOMENT');active.style.color=style==='mint_focus'?'#83ffbf':'yellow';wording.append(active);}
+  if(style==='doom_editorial'||style==='cinema_serif')wording.style.cssText+='font-family:Georgia,serif;letter-spacing:0.12em;text-shadow:0 2px 6px #000c;';
+  if(style==='editorial_italic')wording.style.cssText+='font-family:Georgia,serif;font-style:italic;background:#0006;padding:6px 12px;text-shadow:0 2px 5px #000c;';
+  if(style==='gothic_aura')wording.style.cssText+='font-family:Georgia,serif;font-size:28px;text-shadow:0 2px 8px #000d;';
+  if(style==='cinema'||style==='standard'||style==='doom_editorial')wording.style.cssText+='background:#0007;padding:8px 12px;font-size:21px;';
+  if(style==='mint_focus'||style==='highlight_reveal'||style==='doom_editorial'||style==='gothic_aura'){wording.replaceChildren(document.createTextNode('THIS IS THE '));const active=el('span','','MOMENT');active.style.color=style==='mint_focus'?'#83ffbf':style==='doom_editorial'?'#50f0a4':style==='gothic_aura'?'#f24c30':'yellow';wording.append(active);}
   captionStyleDemo.replaceChildren(wording);captionStyleDemo.title='Appearance preview only. Exports rotate through all caption styles automatically; actual captions follow transcript timing and export resolution.';
 }
 $('caption-style').addEventListener('change',updateCaptionStyleDemo);updateCaptionStyleDemo();

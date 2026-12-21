@@ -468,6 +468,7 @@ def scan_cinematic_shots(
     exclude_window: tuple[str, str, float, float] | None = None,
     thumb_preview: bool = True,
     seed_offset: int = 0,
+    pacing_mode: str = "rapid_beats",
 ) -> list[dict]:
     """Scan 1-10 episodes/clips and auto-select `target_shots` visually rich, distinct shots."""
     if not sources:
@@ -587,10 +588,16 @@ def scan_cinematic_shots(
                 break
         picked = ordered
 
-    # Linger slightly longer on the final emotional payoff shot (+0.55s)
+    # Linger slightly longer on the final emotional payoff shot (+0.55s) or ride major drop bars
+    major_pattern = (3, 2, 2, 1, 2, 2, 1, 1, 2)
+    use_major = str(pacing_mode or "").strip().lower() == "major_drops"
     result = []
     for idx, c in enumerate(picked):
-        dur_i = round(shot_dur + 0.55, 3) if idx == len(picked) - 1 else shot_dur
+        if use_major:
+            mult = 2 if idx == len(picked) - 1 else major_pattern[idx % len(major_pattern)]
+            dur_i = round(max(0.45, min(2.20, shot_dur * mult)), 3)
+        else:
+            dur_i = round(shot_dur + 0.55, 3) if idx == len(picked) - 1 else shot_dur
         result.append({
             "source_type": c["source_type"],
             "source_id": c["source_id"],
@@ -817,6 +824,7 @@ def _shot_video_filter(
     fade_out_st: float | None = None,
     fade_out_d: float = 0.70,
     shot_dur: float = 1.20,
+    aspect_mode: str = "full_916",
 ) -> tuple[str, bool]:
     """Build Studio HDR-Enhanced FFmpeg video filter for Act 1 hook or Act 2 shots.
     Every preset applies AMD CAS Contrast-Adaptive Sharpening + HDR dynamic-range tone curve.
@@ -826,26 +834,27 @@ def _shot_video_filter(
     hdr_core = "cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1'"
 
     if style_id == "noisy_cinema":
-        # Prestige 4:3 HDR cinema frame on pure black + ALL 5 Viral Edit Rules:
-        # - Punch-in zoom on every hard cut (1.18x -> 1.00x over 0.18s)
-        # - Shake + white flash on impact beats ONLY (drop, every 4th beat, & final beat)
-        # - Subtle alternating velocity ramp (0.85x / 1.22x) into next cut
+        # Full 9:16 edge-to-edge (default) OR Prestige 4:3 cinema frame on pure black:
+        # - Natural 1.00x playback (NEVER sped up!)
+        # - Punch-in zoom on every hard cut (1.16x -> 1.00x over 0.18s)
+        # - Shake + white flash on impact beats ONLY (drop, every <=3 cuts, & final beat)
+        use_full = str(aspect_mode or "full_916").strip().lower() != "cinema_43"
         fw = (out_w // 2) * 2
-        fh = (int(round(out_w * 0.84)) // 2) * 2
-        y_pad = max(0, (out_h - fh) // 2)
+        fh = (out_h // 2) * 2 if use_full else (int(round(out_w * 0.84)) // 2) * 2
+        y_pad = 0 if use_full else max(0, (out_h - fh) // 2)
+        pad_tail = "" if use_full else f",pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
         if is_hook:
-            # Hook Rule: instant clear face/mask on frame 1 (no slow dark fade-in!) with subtle punch
+            # Hook Rule: instant clear face/mask on frame 1 (no slow dark fade-in!)
             base = (
                 f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1,"
                 f"{hdr_core},"
                 "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
-                "eq=contrast=1.16:saturation=1.16:brightness=0.005,unsharp=5:5:0.72:5:5:0.0,vignette=PI/4.8,"
-                f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+                f"eq=contrast=1.15:saturation=1.16:brightness=0.005,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.8{pad_tail}"
             )
         else:
             is_impact = (seg_idx == 0) or (seg_idx % 3 == 0)
-            zw = (int(round(fw * 1.22)) // 2) * 2
-            zh = (int(round(fh * 1.22)) // 2) * 2
+            zw = (int(round(fw * 1.20)) // 2) * 2
+            zh = (int(round(fh * 1.20)) // 2) * 2
             if is_impact:
                 # Impact beat: snappy punch-in zoom + micro impact shake + crisp white flash
                 shake_x = f"(iw-ow)/2+if(lt(t,0.16),12*sin(58*t)*exp(-14*t),0)"
@@ -857,17 +866,16 @@ def _shot_video_filter(
                 flash_f = ""
             punch_expr = (
                 f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop=w='if(lt(t,0.18),{fw}*(1.18-0.18*t/0.18),{fw})':"
-                f"h='if(lt(t,0.18),{fh}*(1.18-0.18*t/0.18),{fh})':"
+                f"crop=w='if(lt(t,0.18),{fw}*(1.16-0.16*t/0.18),{fw})':"
+                f"h='if(lt(t,0.18),{fh}*(1.16-0.16*t/0.18),{fh})':"
                 f"x='clip({shake_x},0,iw-ow)':y='clip({shake_y},0,ih-oh)',"
                 f"scale={fw}:{fh}:flags=lanczos,setsar=1"
             )
             base = (
                 f"{punch_expr},{hdr_core},"
                 "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
-                "eq=contrast=1.16:saturation=1.16:brightness=0.005,unsharp=5:5:0.72:5:5:0.0,vignette=PI/4.8"
-                f"{flash_f},"
-                f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+                "eq=contrast=1.15:saturation=1.16:brightness=0.005,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.8"
+                f"{flash_f}{pad_tail}"
             )
         use_fc = False
     elif style_id == "beauty_reflection":
@@ -999,6 +1007,10 @@ def render_montage(
     isolate_vocals: bool = True,
     hook_caption: str = "",
     hook_caption_duration: float | None = None,
+    hook_caption_style: str = "doom_editorial",
+    aspect_mode: str = "full_916",
+    keep_hook_speech: bool = True,
+    burn_hook_transcript: bool = True,
     on_progress=None,
 ) -> dict:
     """Render a complete multi-clip beat-synced Montage MP4 from Act 1 hook + Act 2 shots + Music track."""
@@ -1013,6 +1025,10 @@ def render_montage(
     style_id = str(style or "hopecore_cinema").strip().lower()
     if style_id not in VALID_MONTAGE_STYLES:
         raise ValueError("Choose a valid Montage style.")
+    eff_aspect = str(aspect_mode or "full_916").strip().lower()
+    if eff_aspect not in ("full_916", "cinema_43"):
+        eff_aspect = "full_916"
+    cap_style = str(hook_caption_style or ("doom_editorial" if style_id == "noisy_cinema" else "cinema_serif")).strip().lower()
 
     hook_src = resolve_input_source(store, hook_source_type, hook_source_id)
     if not hook_src:
@@ -1076,14 +1092,75 @@ def render_montage(
         td = Path(tmp)
         parts: list[Path] = []
 
-        # Optional glowing Cinzel opening-line caption PNG
+        # Optional styled opening-line caption PNG (supports all CutVelo bundled fonts & styles)
         clean_cap = re.sub(r"[^\x20-\x7E]", "", str(hook_caption or "")).strip()[:96]
-        cap_png = _render_hook_caption_png(clean_cap, td / "hook_cap.png", width=out_w, height=out_h) if clean_cap else None
+        cap_png = _render_hook_caption_png(
+            clean_cap, td / "hook_cap.png", width=out_w, height=out_h, caption_style=cap_style
+        ) if clean_cap else None
         try:
             cap_dur = float(hook_caption_duration) if (hook_caption_duration is not None and str(hook_caption_duration).strip() != "") else min(5.5, max(2.0, h_dur * 0.40))
         except (TypeError, ValueError):
             cap_dur = min(5.5, max(2.0, h_dur * 0.40))
         cap_dur = round(max(1.2, min(h_dur - 0.15, cap_dur)), 2)
+
+        # Build optional CutVelo-transcribed word-synced Act 1 caption drawtext filters
+        hook_dt_filters: list[str] = []
+        hook_cues = hook_src.get("transcript") or []
+        if burn_hook_transcript and not cap_png and style_id != "beauty_reflection" and hook_cues:
+            try:
+                from caption_styles import (
+                    reveal_cues,
+                    preset_appearance,
+                    font_for_style,
+                    ACTIVE_HIGHLIGHT_STYLES,
+                    MIXED_CASE_STYLES,
+                    DYNAMIC_STYLES,
+                )
+                dt_font = font_for_style(cap_style)
+                if dt_font and dt_font.is_file():
+                    font_copy = td / "hook-cap-font.ttf"
+                    shutil.copyfile(dt_font, font_copy)
+                    esc_font = str(font_copy).replace("\\", "/").replace(":", "\\:")
+                    v_cues = reveal_cues(hook_cues, h_start, h_start + h_dur - 0.08, preserve_case=(cap_style in MIXED_CASE_STYLES))
+                    canvas_scale = out_w / 1080.0
+                    f_cache = {}
+                    for ci, cue in enumerate(v_cues[:80]):
+                        tf = td / f"hcap_{ci}.txt"
+                        tf.write_text(cue["text"], encoding="utf-8")
+                        esc_tf = str(tf).replace("\\", "/").replace(":", "\\:")
+                        preset = preset_appearance(cap_style, cue["text"], out_w, out_h)
+                        if preset:
+                            app_str = preset["filter"]
+                            f_sz = preset["size"]
+                        else:
+                            f_sz = min(58, 900 / max(1, len(cue["text"])) / 0.65) * canvas_scale
+                            app_str = (
+                                f"fontsize={f_sz}:fontcolor=white:borderw={max(2, round(4 * canvas_scale))}:"
+                                f"bordercolor=black@0.95:shadowcolor=black@0.75:shadowx=2:shadowy=3:box=0:"
+                                f"x=(w-text_w)/2:y={out_h * 0.72}-(text_h/2)"
+                            )
+                        hook_dt_filters.append(
+                            f"drawtext=fontfile='{esc_font}':textfile='{esc_tf}':expansion=none:{app_str}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'"
+                        )
+                        if cap_style in ACTIVE_HIGHLIGHT_STYLES and cue.get("active_text"):
+                            from PIL import ImageFont as _IF
+                            atf = td / f"hcap_a_{ci}.txt"
+                            atf.write_text(cue["active_text"], encoding="utf-8")
+                            esc_atf = str(atf).replace("\\", "/").replace(":", "\\:")
+                            pt_sz = max(12, round(f_sz))
+                            face = f_cache.get(pt_sz)
+                            if face is None:
+                                face = _IF.truetype(str(dt_font), pt_sz)
+                                f_cache[pt_sz] = face
+                            ax = out_w / 2 - float(face.getlength(cue["text"])) / 2 + float(face.getlength(cue.get("prefix", "")))
+                            ay = preset["y"] if preset else f"{out_h * 0.72}-(text_h/2)"
+                            acol = (preset["active_color"] if preset and preset.get("active_color") else "0x50F0A4")
+                            abw = max(1, round(3 * canvas_scale))
+                            hook_dt_filters.append(
+                                f"drawtext=fontfile='{esc_font}':textfile='{esc_atf}':expansion=none:fontsize={f_sz}:fontcolor={acol}:borderw={abw}:bordercolor=black@0.92:shadowcolor=black@0.75:shadowx=2:shadowy=3:box=0:x={ax:.1f}:y={ay}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'"
+                            )
+            except Exception:
+                hook_dt_filters = []
 
         # 1. Render Act 1: either Rotating Glossy Blade Reflection Intro (beauty_reflection) or Uncut Speech Hook
         p0 = td / "part_000.mp4"
@@ -1110,7 +1187,10 @@ def render_montage(
             hook_vf, use_fc_hook = _shot_video_filter(
                 style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
                 seg_idx=0, is_hook=True, fade_in=(0.0 if style_id in ("noisy_cinema", "aura_blackout") else 0.35),
+                aspect_mode=eff_aspect,
             )
+            if hook_dt_filters:
+                hook_vf = hook_vf + "," + ",".join(hook_dt_filters)
             cmd0 = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"]),
@@ -1157,9 +1237,10 @@ def render_montage(
                 fade_out_st=(max(0.1, sd - 0.65) if want_fade_out else None),
                 fade_out_d=0.65,
                 shot_dur=sd,
+                aspect_mode=eff_aspect,
             )
-            # Read slightly more source footage when speed-ramping > 1x
-            read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop", "noisy_cinema") else round(sd + 0.12, 3)
+            # Read slightly more source footage when speed-ramping > 1x (never speed up noisy_cinema!)
+            read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(sd + 0.14, 3)
             cmd_i = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{s0:.3f}", "-t", f"{read_dur:.3f}", "-i", str(src_obj["path"]),
@@ -1184,9 +1265,8 @@ def render_montage(
         total_dur = round(h_dur + act2_dur, 3)
 
         # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
-        prog(85, "Mixing exact-speed Noisy soundtrack & HDR master..." if style_id in ("beauty_reflection", "noisy_cinema") else "Isolating speech vocals & mixing drop...")
-        # Beauty Reflection & Noisy Film Edit use pure exact soundtrack (zero episode BGM/dialogue clutter!)
-        has_hook_audio = (style_id not in ("beauty_reflection", "noisy_cinema")) and _has_audio_stream(hook_src["path"])
+        prog(85, "Isolating speech & mixing exact-speed Noisy drop..." if style_id == "noisy_cinema" else "Isolating speech vocals & mixing drop...")
+        has_hook_audio = (style_id != "beauty_reflection") and (style_id != "noisy_cinema" or bool(keep_hook_speech)) and _has_audio_stream(hook_src["path"])
         audio_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
         next_idx = 1
         hook_a_idx = None
@@ -1217,14 +1297,14 @@ def render_montage(
                 rnn_part = ""
                 if rnnoise_model.is_file():
                     esc_m = str(rnnoise_model).replace("\\", "/").replace(":", "\\:")
-                    rnn_part = f"arnndn=m='{esc_m}':mix=0.85,"
+                    rnn_part = f"arnndn=m='{esc_m}':mix=0.88,"
                 iso_chain = (
                     "dialoguenhance=original=0.85:enhance=2.0:voice=2.2,"
                     "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=95,lowpass=f=7600,"
                     f"{rnn_part}afftdn=nr=12:nf=-40:tn=1,"
                     "agate=threshold=-42dB:ratio=6:attack=6:release=140,"
                     "equalizer=f=2600:t=q:w=1.2:g=2.5,"
-                    "dynaudnorm=f=150:g=15:p=0.75:m=7,volume=0.92,"
+                    "dynaudnorm=f=150:g=15:p=0.75:m=7,volume=0.96,"
                 )
             af_parts.append(
                 f"[{hook_a_idx}:a]atrim=0:{h_dur:.3f},asetpts=PTS-STARTPTS,"
@@ -1239,13 +1319,29 @@ def render_montage(
             hook_gain = round(hook_mvol / 100.0, 4)
             drop_gain = round(edit_mvol / 100.0, 4)
             if style_id == "noisy_cinema":
-                # Exact 1.00x unmodified song speed & tone (strictly compliant with Noisy Exact TT Sound!)
-                af_parts.append(
-                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-                    "aresample=48000,aformat=channel_layouts=stereo,"
-                    f"volume={min(1.15, max(0.85, drop_gain)):.4f},"
-                    f"afade=t=in:st=0:d=0.20,afade=t=out:st={max(0.2, total_dur - 0.80):.3f}:d=0.80[sa]"
-                )
+                # Exact 1.000x unmodified song speed & tone (strictly compliant with Noisy Exact TT Sound!)
+                # When Act 1 talking speech is kept, duck softly during speech then slam full volume on the Major Drop!
+                full_g = min(1.15, max(0.88, drop_gain))
+                if hook_a_idx is not None:
+                    duck_g = max(0.28, min(0.58, hook_gain if hook_gain > 0.05 else 0.42))
+                    ramp_st = max(0.2, h_dur - 0.50)
+                    vol_expr = (
+                        f"if(lt(t,{ramp_st:.3f}),{duck_g:.4f},"
+                        f"if(lt(t,{h_dur:.3f}),{duck_g:.4f}+({full_g - duck_g:.4f})*(t-{ramp_st:.3f})/{max(0.1, h_dur - ramp_st):.3f},{full_g:.4f}))"
+                    )
+                    af_parts.append(
+                        f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                        "aresample=48000,aformat=channel_layouts=stereo,"
+                        f"volume='{vol_expr}':eval=frame,"
+                        f"afade=t=in:st=0:d=0.08,afade=t=out:st={max(0.1, total_dur - 0.07):.3f}:d=0.07[sa]"
+                    )
+                else:
+                    af_parts.append(
+                        f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                        "aresample=48000,aformat=channel_layouts=stereo,"
+                        f"volume={full_g:.4f},"
+                        f"afade=t=in:st=0:d=0.10,afade=t=out:st={max(0.1, total_dur - 0.07):.3f}:d=0.07[sa]"
+                    )
             elif style_id == "beauty_reflection":
                 # Smooth lush atmospheric swell across the 4.80s glossy reflection intro -> full bloom on Shot 1!
                 intro_g = max(0.58, min(0.85, hook_gain if hook_gain > 0.25 else 0.68))
@@ -1400,6 +1496,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             float(best_h["start"]),
             float(best_h["start"] + best_h["duration"]),
         )
+        pacing_mode = str(body.get("pacing_mode") or ("major_drops" if style_id == "noisy_cinema" else "rapid_beats")).strip().lower()
         shots = scan_cinematic_shots(
             montage_srcs,
             target_shots=target_shots,
@@ -1407,6 +1504,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             exclude_window=exclude_win,
             thumb_preview=True,
             seed_offset=seed_offset,
+            pacing_mode=pacing_mode,
         )
         return jsonify(
             ok=True,
@@ -1414,6 +1512,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             shots=shots,
             song_info=song_info,
             beat_sec=beat_sec,
+            pacing_mode=pacing_mode,
         )
 
     def _run_job(job_id: str, payload: dict):
@@ -1435,6 +1534,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             shots = payload.get("shots") or []
             style_id = str(payload.get("style") or "hopecore_cinema").strip().lower()
             track_id = str(payload.get("track_id") or "").strip() or None
+            pacing_mode = str(payload.get("pacing_mode") or ("major_drops" if style_id == "noisy_cinema" else "rapid_beats")).strip().lower()
 
             # Auto-plan shots if caller passed montage_sources without explicit shots
             if not shots:
@@ -1454,6 +1554,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                     target_shots=int(payload.get("target_shots") or 20),
                     beat_sec=beat_sec,
                     thumb_preview=False,
+                    pacing_mode=pacing_mode,
                 )
 
             montage_meta = render_montage(
@@ -1473,6 +1574,10 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                 isolate_vocals=True if payload.get("isolate_vocals") is None else bool(payload.get("isolate_vocals")),
                 hook_caption=str(payload.get("hook_caption") or ""),
                 hook_caption_duration=payload.get("hook_caption_duration"),
+                hook_caption_style=str(payload.get("hook_caption_style") or ("doom_editorial" if style_id == "noisy_cinema" else "cinema_serif")),
+                aspect_mode=str(payload.get("aspect_mode") or "full_916"),
+                keep_hook_speech=True if payload.get("keep_hook_speech") is None else bool(payload.get("keep_hook_speech")),
+                burn_hook_transcript=True if payload.get("burn_hook_transcript") is None else bool(payload.get("burn_hook_transcript")),
                 on_progress=lambda p, s: update(p, s),
             )
 

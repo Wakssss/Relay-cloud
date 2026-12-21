@@ -392,29 +392,40 @@ def _render_impact_title_png(text, out_path, width=1080):
     return {"path": str(out_path), "width": img_w, "height": img_h, "text": clean}
 
 
-def _render_hook_caption_png(text, out_path, width=1080, height=1920):
-    """Render gallery-style Cinzel serif opening-line caption (feathered dark halo + icy-cyan hero glow)."""
+def _render_hook_caption_png(text, out_path, width=1080, height=1920, caption_style="cinema_serif"):
+    """Render styled opening-line caption PNG using CutVelo's bundled fonts and caption style palettes."""
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    from caption_styles import font_for_style, MIXED_CASE_STYLES
 
     raw = re.sub(r"[^\x20-\x7E]", "", str(text or "")).strip()[:96]
     if not raw:
         return None
-    root = Path(__file__).resolve().parent
-    font_candidates = [
-        root / "fonts" / "Cinzel-Bold.ttf",
-        Path("/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"),
-    ]
-    font_path = next((p for p in font_candidates if p.is_file()), None)
+    style_key = str(caption_style or "cinema_serif").strip().lower()
+    font_path = font_for_style(style_key)
     if not font_path:
         return None
+
+    # Style-specific hero glow & fill palettes
+    palettes = {
+        "doom_editorial": ((68, 235, 152, 235), (42, 200, 128, 235), (244, 253, 248, 255), (10, 32, 20, 220)),
+        "gothic_aura": ((242, 76, 48, 240), (210, 42, 24, 240), (252, 238, 234, 255), (28, 8, 8, 225)),
+        "editorial_italic": ((210, 228, 235, 175), (180, 205, 220, 175), (245, 247, 250, 255), (12, 16, 22, 215)),
+        "mint_focus": ((110, 255, 185, 240), (70, 225, 155, 240), (240, 255, 248, 255), (10, 30, 20, 215)),
+        "comic_punch": ((255, 218, 80, 240), (240, 185, 40, 240), (255, 238, 130, 255), (24, 18, 6, 230)),
+        "highlight_reveal": ((255, 230, 60, 235), (235, 200, 20, 235), (255, 248, 180, 255), (24, 20, 6, 225)),
+    }
+    hero_glow, hero_stroke_glow, hero_fg, hero_fg_stroke = palettes.get(
+        style_key,
+        ((75, 225, 255, 240), (45, 200, 255, 240), (235, 252, 255, 255), (10, 26, 44, 210)),
+    )
 
     scale = width / 1080.0
     f_small = ImageFont.truetype(str(font_path), max(22, int(round(40 * scale))))
     f_hero = ImageFont.truetype(str(font_path), max(30, int(round(58 * scale))))
 
-    # Split cleanly into 2 balanced lines; highlight last 1-2 punch words in icy-cyan hero glow
-    words = raw.upper().split()
+    # Split cleanly into 2 balanced lines; preserve natural case for editorial_italic/cinema
+    words = raw.split() if style_key in MIXED_CASE_STYLES else raw.upper().split()
+    sep = " " if style_key in MIXED_CASE_STYLES else "  "
     if len(words) <= 3:
         line1, line2 = [], words
     else:
@@ -423,17 +434,16 @@ def _render_hook_caption_png(text, out_path, width=1080, height=1920):
     hero_count = 2 if len(line2) >= 3 else 1
     lines = []
     if line1:
-        lines.append([("  ".join(line1), "small")])
+        lines.append([(sep.join(line1), "small")])
     if len(line2) > hero_count:
-        prefix = "  ".join(line2[:-hero_count]) + "  "
-        hero = "  ".join(line2[-hero_count:])
+        prefix = sep.join(line2[:-hero_count]) + sep
+        hero = sep.join(line2[-hero_count:])
         lines.append([(prefix, "small"), (hero, "hero")])
     else:
-        lines.append([("  ".join(line2), "hero")])
+        lines.append([(sep.join(line2), "hero")])
 
     dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     max_w_limit = int(width * 0.88)
-    # Auto-shrink slightly if line is very wide
     for _ in range(5):
         widths = [sum(int(dummy.textlength(t, font=(f_hero if st == "hero" else f_small))) for t, st in segs) for segs in lines]
         if max(widths) <= max_w_limit:
@@ -452,7 +462,7 @@ def _render_hook_caption_png(text, out_path, width=1080, height=1920):
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    cx, cy = width // 2, int(height * 0.67)
+    cx, cy = width // 2, int(height * 0.69)
     pad_x = max_w // 2 + int(round(84 * scale))
     pad_y = block_h // 2 + int(round(50 * scale))
     ImageDraw.Draw(shadow).ellipse([cx - pad_x, cy - pad_y, cx + pad_x, cy + pad_y], fill=(6, 10, 18, 178))
@@ -470,8 +480,8 @@ def _render_hook_caption_png(text, out_path, width=1080, height=1920):
             f = f_hero if st == "hero" else f_small
             y_adj = y + (lh - f.size) // 2
             if st == "hero":
-                gdr.text((x, y_adj), txt, font=f, fill=(75, 225, 255, 240), stroke_width=max(2, int(round(6 * scale))), stroke_fill=(45, 200, 255, 240))
-                tdr.text((x, y_adj), txt, font=f, fill=(235, 252, 255, 255), stroke_width=max(1, int(round(2 * scale))), stroke_fill=(10, 26, 44, 210))
+                gdr.text((x, y_adj), txt, font=f, fill=hero_glow, stroke_width=max(2, int(round(6 * scale))), stroke_fill=hero_stroke_glow)
+                tdr.text((x, y_adj), txt, font=f, fill=hero_fg, stroke_width=max(1, int(round(2 * scale))), stroke_fill=hero_fg_stroke)
             else:
                 gdr.text((x, y_adj), txt, font=f, fill=(225, 238, 255, 130), stroke_width=max(1, int(round(2 * scale))), stroke_fill=(200, 225, 255, 130))
                 tdr.text((x, y_adj), txt, font=f, fill=(248, 250, 255, 245), stroke_width=max(1, int(round(2 * scale))), stroke_fill=(12, 16, 26, 200))
