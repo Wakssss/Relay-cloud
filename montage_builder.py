@@ -843,7 +843,7 @@ def _shot_video_filter(
                 f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
             )
         else:
-            is_impact = (seg_idx == 0) or (seg_idx % 4 == 0)
+            is_impact = (seg_idx == 0) or (seg_idx % 3 == 0)
             zw = (int(round(fw * 1.22)) // 2) * 2
             zh = (int(round(fh * 1.22)) // 2) * 2
             if is_impact:
@@ -966,12 +966,10 @@ def _shot_video_filter(
         )
         use_fc = False
 
-    # Velocity speed-ramp for square_cinema / velocity_drop / noisy_cinema Act 2 shots
+    # Velocity speed-ramp for square_cinema / velocity_drop Act 2 shots (never speed up noisy_cinema — keep natural 1.0x flow!)
     speed_prefix = ""
-    if not is_hook and style_id in ("square_cinema", "velocity_drop", "noisy_cinema"):
-        speed = 0.84 if (seg_idx % 2 == 0) else 1.24
-        if style_id in ("square_cinema", "velocity_drop"):
-            speed = 0.74 if (seg_idx % 2 == 0) else 1.32
+    if not is_hook and style_id in ("square_cinema", "velocity_drop"):
+        speed = 0.74 if (seg_idx % 2 == 0) else 1.32
         speed_prefix = f"setpts=PTS/{speed:.3f},"
 
     tail = [f"fps={fps}"]
