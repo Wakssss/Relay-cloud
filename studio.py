@@ -1246,6 +1246,193 @@ def install_studio(app, store, data, import_export, vault=None):
             shutil.rmtree(folder, ignore_errors=True)
             raise
 
+    chunked_root = root / ".chunked"
+    chunk_locks: dict[str, threading.Lock] = {}
+    chunk_locks_guard = threading.Lock()
+    CHUNK_DEFAULT_BYTES = 16 * 1024 * 1024
+    CHUNK_MIN_BYTES = 1024 * 1024
+    CHUNK_MAX_BYTES = 32 * 1024 * 1024
+
+    def _chunk_dir(upload_id: str) -> Path:
+        uid = re.sub(r"[^a-f0-9]", "", str(upload_id or "").lower())
+        if len(uid) < 16:
+            raise ValueError("Invalid chunked upload ID.")
+        return chunked_root / uid
+
+    def _chunk_lock(upload_id: str) -> threading.Lock:
+        with chunk_locks_guard:
+            lk = chunk_locks.get(upload_id)
+            if lk is None:
+                lk = threading.Lock()
+                chunk_locks[upload_id] = lk
+            return lk
+
+    @app.post("/api/studio/sources/chunked/init")
+    def init_chunked_source_upload():
+        """Initialize a resumable chunked upload for large 4K/MOV source videos."""
+        body = request.get_json(silent=True) or {}
+        raw_name = str(body.get("filename") or f"source-{uuid.uuid4().hex[:8]}.mp4").strip()
+        total_bytes = int(body.get("total_bytes") or 0)
+        campaign_id = str(body.get("campaign_id") or "").strip()
+        auto_find = bool(body.get("auto_find", True))
+        requested_chunk = int(body.get("chunk_size") or CHUNK_DEFAULT_BYTES)
+        chunk_size = max(CHUNK_MIN_BYTES, min(CHUNK_MAX_BYTES, requested_chunk))
+
+        check_source_size(total_bytes)
+        if shutil.disk_usage(root).free < total_bytes + 250 * 1024**2:
+            raise ValueError("Not enough disk space for this upload and export working space.")
+
+        plan = _safe_campaign_plan(campaign_id)
+        ext = Path(raw_name).suffix.lower()
+        if ext not in (".mp4", ".mov", ".m4v"):
+            ext = ".mp4"
+
+        upload_id = uuid.uuid4().hex
+        stage = _chunk_dir(upload_id)
+        stage.mkdir(parents=True, exist_ok=True)
+        part_path = stage / "part.bin"
+        part_path.touch()
+        meta = {
+            "upload_id": upload_id,
+            "filename": Path(raw_name).name,
+            "ext": ext,
+            "total_bytes": total_bytes,
+            "received_bytes": 0,
+            "chunk_size": chunk_size,
+            "campaign": plan,
+            "auto_find": auto_find,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        (stage / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return jsonify(upload_id=upload_id, chunk_size=chunk_size, total_bytes=total_bytes), 201
+
+    @app.put("/api/studio/sources/chunked/<upload_id>/chunk")
+    def upload_chunked_source_part(upload_id: str):
+        """Append or overwrite a single binary chunk at X-Chunk-Offset (idempotent for retries)."""
+        stage = _chunk_dir(upload_id)
+        meta_path = stage / "meta.json"
+        part_path = stage / "part.bin"
+        if not meta_path.is_file() or not part_path.is_file():
+            abort(404, description="Chunked upload session not found or expired.")
+        raw_offset = request.headers.get("X-Chunk-Offset")
+        if raw_offset is None or not str(raw_offset).strip().isdigit():
+            raise ValueError("Missing or invalid X-Chunk-Offset header.")
+        offset = int(str(raw_offset).strip())
+
+        lk = _chunk_lock(upload_id)
+        with lk:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            total_bytes = int(meta["total_bytes"])
+            if offset < 0 or offset >= total_bytes:
+                raise ValueError("Chunk offset is out of bounds for this upload.")
+            written = 0
+            with part_path.open("r+b") as fp:
+                fp.seek(offset)
+                while True:
+                    buf = request.stream.read(1024 * 1024)
+                    if not buf:
+                        break
+                    written += len(buf)
+                    if written > CHUNK_MAX_BYTES + 1024 * 1024:
+                        raise ValueError("Chunk exceeds maximum allowed chunk size (32 MB).")
+                    if offset + written > total_bytes:
+                        raise ValueError("Chunk extends past declared total_bytes.")
+                    fp.write(buf)
+            if written == 0:
+                raise ValueError("Empty chunk body received.")
+            meta["received_bytes"] = max(int(meta.get("received_bytes", 0)), offset + written)
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            return jsonify(
+                ok=True,
+                upload_id=upload_id,
+                offset=offset,
+                written=written,
+                received_bytes=meta["received_bytes"],
+                total_bytes=total_bytes,
+            )
+
+    @app.post("/api/studio/sources/chunked/<upload_id>/complete")
+    def complete_chunked_source_upload(upload_id: str):
+        """Finalize a chunked upload, hash-check duplicates, and start Studio inspection."""
+        stage = _chunk_dir(upload_id)
+        meta_path = stage / "meta.json"
+        part_path = stage / "part.bin"
+        if not meta_path.is_file() or not part_path.is_file():
+            abort(404, description="Chunked upload session not found or expired.")
+
+        lk = _chunk_lock(upload_id)
+        with lk:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            expected = int(meta["total_bytes"])
+            actual = part_path.stat().st_size
+            if actual != expected:
+                raise ValueError(f"Upload incomplete ({actual} of {expected} bytes received). Please retry.")
+            check_source_size(actual)
+
+            h = hashlib.sha256()
+            with part_path.open("rb") as fp:
+                while True:
+                    buf = fp.read(1024 * 1024)
+                    if not buf:
+                        break
+                    h.update(buf)
+            digest = h.hexdigest()
+
+            id = uuid.uuid4().hex
+            folder = root / id
+            folder.mkdir(parents=True, exist_ok=True)
+            ext = meta.get("ext") or ".mp4"
+            dest = folder / f"source{ext}"
+            try:
+                with lock:
+                    if any(s.get("hash") == digest for s in all_sources()):
+                        shutil.rmtree(folder, ignore_errors=True)
+                        raise ValueError("This source is already in Clip Studio.")
+                    shutil.move(str(part_path), str(dest))
+                    source = {
+                        "id": id,
+                        "filename": meta["filename"],
+                        "video": str(dest),
+                        "hash": digest,
+                        "state": "inspecting",
+                        "progress_pct": 10,
+                        "progress_stage": "Inspecting chunked upload...",
+                        "error": "",
+                        "moments": [],
+                        "exports": [],
+                        "cues": [],
+                        "transcript_count": 0,
+                        "auto_find": bool(meta.get("auto_find", True)),
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    if meta.get("campaign"):
+                        source["campaign"] = meta["campaign"]
+                    save(source)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+                with chunk_locks_guard:
+                    chunk_locks.pop(upload_id, None)
+
+        auto_find_flag = bool(meta.get("auto_find", True))
+
+        def prepare_chunked():
+            inspect(id)
+            if auto_find_flag:
+                auto_find_and_keep_work(id)
+
+        executor.submit(task, id, prepare_chunked)
+        return jsonify(id=id, bytes=actual), 202
+
+    @app.delete("/api/studio/sources/chunked/<upload_id>")
+    def abort_chunked_source_upload(upload_id: str):
+        """Clean up an abandoned or failed chunked upload staging directory."""
+        stage = _chunk_dir(upload_id)
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+        with chunk_locks_guard:
+            chunk_locks.pop(upload_id, None)
+        return jsonify(ok=True)
+
     @app.post("/api/studio/sources/preview-url")
     def preview_source_from_url():
         """Fast oEmbed preview (title, thumbnail, author, canonical URL) before grabbing a YouTube/TikTok link."""

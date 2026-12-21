@@ -787,6 +787,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     abort(403)
             if request.path.startswith('/api/studio/') and request.path.endswith('/music'):
                 request.max_content_length=101*1024**2
+            if request.path.startswith('/api/studio/sources/chunked/') and request.path.endswith('/chunk'):
+                request.max_content_length = 33 * 1024**2
             if request.path in ("/api/studio/sources", "/api/studio/sources/stream", "/api/clips/stream"):
                 # Multipart headers are additional to the actual 10 GB video.
                 request.max_content_length = SOURCE_UPLOAD_BYTES + UPLOAD_OVERHEAD_BYTES
@@ -808,7 +810,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = (
                 "Content-Type, Authorization, Range, X-CSRF-Token, X-Relay-Mobile-Token, "
-                "X-Filename, X-Description, X-Campaign-Id, X-Platforms, X-Visibility"
+                "X-Filename, X-Description, X-Campaign-Id, X-Platforms, X-Visibility, X-Chunk-Offset, X-Auto-Find"
             )
             response.headers["Access-Control-Expose-Headers"] = "Content-Range, Accept-Ranges, Content-Length"
         image_sources = (
