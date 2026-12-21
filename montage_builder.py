@@ -47,11 +47,11 @@ MONTAGE_STYLES = [
     {
         "id": "noisy_cinema",
         "name": "Noisy Film Edit",
-        "badge": "Noisy · HDR",
-        "summary": "Prestige 4:3 film frame on pure black, brooding opening title scene into hard beat-synced HDR cuts at exact 1.0x song speed (built for Noisy campaigns).",
+        "badge": "Noisy · Viral HDR",
+        "summary": "Instant frame-1 hook, <=0.55s beat cuts, punch-in zoom every cut, impact shake + white flash, velocity ramps & seamless loop (exact 1.0x Noisy sound).",
         "default_hook_music_vol": 95,
         "default_music_vol": 112,
-        "default_shots": 14,
+        "default_shots": 22,
     },
     {
         "id": "beauty_reflection",
@@ -826,17 +826,49 @@ def _shot_video_filter(
     hdr_core = "cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1'"
 
     if style_id == "noisy_cinema":
-        # Prestige 4:3 cinema frame on pure black (exact Noisy film-edit look: zero cropping of wide movie shots!)
+        # Prestige 4:3 HDR cinema frame on pure black + ALL 5 Viral Edit Rules:
+        # - Punch-in zoom on every hard cut (1.18x -> 1.00x over 0.18s)
+        # - Shake + white flash on impact beats ONLY (drop, every 4th beat, & final beat)
+        # - Subtle alternating velocity ramp (0.85x / 1.22x) into next cut
         fw = (out_w // 2) * 2
-        fh = (int(round(out_w * 0.82)) // 2) * 2
+        fh = (int(round(out_w * 0.84)) // 2) * 2
         y_pad = max(0, (out_h - fh) // 2)
-        base = (
-            f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1,"
-            f"{hdr_core},"
-            "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
-            "eq=contrast=1.16:saturation=1.12:brightness=-0.01,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.5,"
-            f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
-        )
+        if is_hook:
+            # Hook Rule: instant clear face/mask on frame 1 (no slow dark fade-in!) with subtle punch
+            base = (
+                f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1,"
+                f"{hdr_core},"
+                "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
+                "eq=contrast=1.16:saturation=1.16:brightness=0.005,unsharp=5:5:0.72:5:5:0.0,vignette=PI/4.8,"
+                f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+            )
+        else:
+            is_impact = (seg_idx == 0) or (seg_idx % 4 == 0)
+            zw = (int(round(fw * 1.22)) // 2) * 2
+            zh = (int(round(fh * 1.22)) // 2) * 2
+            if is_impact:
+                # Impact beat: snappy punch-in zoom + micro impact shake + crisp white flash
+                shake_x = f"(iw-ow)/2+if(lt(t,0.16),12*sin(58*t)*exp(-14*t),0)"
+                shake_y = f"(ih-oh)/2+if(lt(t,0.16),9*cos(52*t)*exp(-14*t),0)"
+                flash_f = ",fade=t=in:st=0:d=0.10:color=white"
+            else:
+                shake_x = "(iw-ow)/2"
+                shake_y = "(ih-oh)/2"
+                flash_f = ""
+            punch_expr = (
+                f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop=w='if(lt(t,0.18),{fw}*(1.18-0.18*t/0.18),{fw})':"
+                f"h='if(lt(t,0.18),{fh}*(1.18-0.18*t/0.18),{fh})':"
+                f"x='clip({shake_x},0,iw-ow)':y='clip({shake_y},0,ih-oh)',"
+                f"scale={fw}:{fh}:flags=lanczos,setsar=1"
+            )
+            base = (
+                f"{punch_expr},{hdr_core},"
+                "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
+                "eq=contrast=1.16:saturation=1.16:brightness=0.005,unsharp=5:5:0.72:5:5:0.0,vignette=PI/4.8"
+                f"{flash_f},"
+                f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+            )
         use_fc = False
     elif style_id == "beauty_reflection":
         # Painterly HDR-Enhanced full-screen vertical shots + dreamy vertical motion-blur cut edges (ZERO blackouts!)
@@ -934,10 +966,12 @@ def _shot_video_filter(
         )
         use_fc = False
 
-    # Velocity speed-ramp for square_cinema / velocity_drop Act 2 shots
+    # Velocity speed-ramp for square_cinema / velocity_drop / noisy_cinema Act 2 shots
     speed_prefix = ""
-    if not is_hook and style_id in ("square_cinema", "velocity_drop"):
-        speed = 0.74 if (seg_idx % 2 == 0) else 1.32
+    if not is_hook and style_id in ("square_cinema", "velocity_drop", "noisy_cinema"):
+        speed = 0.84 if (seg_idx % 2 == 0) else 1.24
+        if style_id in ("square_cinema", "velocity_drop"):
+            speed = 0.74 if (seg_idx % 2 == 0) else 1.32
         speed_prefix = f"setpts=PTS/{speed:.3f},"
 
     tail = [f"fps={fps}"]
@@ -1077,7 +1111,7 @@ def render_montage(
             prog(12, "Rendering Act 1 speech hook...")
             hook_vf, use_fc_hook = _shot_video_filter(
                 style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
-                seg_idx=0, is_hook=True, fade_in=0.35,
+                seg_idx=0, is_hook=True, fade_in=(0.0 if style_id in ("noisy_cinema", "aura_blackout") else 0.35),
             )
             cmd0 = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -1086,11 +1120,13 @@ def render_montage(
             if cap_png:
                 fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
                 cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
+                cap_st = 0.0 if style_id == "noisy_cinema" else 0.12
+                cap_in = 0.05 if style_id == "noisy_cinema" else 0.20
                 fc0 = (
                     f"[0:v]{hook_vf}[vhook];"
                     f"[1:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
-                    f"fade=t=in:st=0.12:d=0.20:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap];"
-                    f"[vhook][hcap]overlay=0:0:enable='between(t,0.12,{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
+                    f"fade=t=in:st={cap_st:.2f}:d={cap_in:.2f}:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap];"
+                    f"[vhook][hcap]overlay=0:0:enable='between(t,{cap_st:.2f},{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
                 )
                 cmd0 += ["-filter_complex", fc0, "-map", "[vout]"]
             elif use_fc_hook:
@@ -1114,15 +1150,18 @@ def render_montage(
             prog(pct, f"Rendering HDR shot {idx + 1}/{n_shots}...")
             pi = td / f"part_{idx + 1:03d}.mp4"
             is_last = idx == n_shots - 1
+            # Ending / Loop Rule: NO fade-to-black on noisy_cinema so TikTok/Reels loops seamlessly back to frame 1!
+            want_fade_out = is_last and (style_id != "noisy_cinema")
             vf_i, use_fc_i = _shot_video_filter(
                 style_id, src_obj["width"], src_obj["height"], out_w, out_h, fps,
-                seg_idx=idx, is_hook=False,
-                fade_out_st=(max(0.1, sd - 0.65) if is_last else None),
+                seg_idx=(0 if (is_last and style_id == "noisy_cinema") else idx),
+                is_hook=False,
+                fade_out_st=(max(0.1, sd - 0.65) if want_fade_out else None),
                 fade_out_d=0.65,
                 shot_dur=sd,
             )
             # Read slightly more source footage when speed-ramping > 1x
-            read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(sd + 0.12, 3)
+            read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop", "noisy_cinema") else round(sd + 0.12, 3)
             cmd_i = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{s0:.3f}", "-t", f"{read_dur:.3f}", "-i", str(src_obj["path"]),
@@ -1314,7 +1353,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
         montage_refs = body.get("montage_sources") or []
         track_id = str(body.get("track_id") or "").strip() or None
         style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
-        default_n = 14 if style_id == "noisy_cinema" else (11 if style_id == "beauty_reflection" else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20))
+        default_n = 22 if style_id == "noisy_cinema" else (11 if style_id == "beauty_reflection" else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20))
         target_shots = int(body.get("target_shots") or default_n)
         seed_offset = int(body.get("seed_offset") or 0)
 
@@ -1332,7 +1371,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             raise ValueError("Select at least one Studio video or Library clip first.")
 
         song_info = None
-        beat_sec = 0.95 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50)
+        beat_sec = 0.52 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50)
         if track_id:
             from background_music import get_track
             t = get_track(data, track_id)
@@ -1342,7 +1381,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                 if style_id == "beauty_reflection":
                     beat_sec = 1.20
                 elif style_id == "noisy_cinema":
-                    beat_sec = 0.95
+                    # Pacing Rule: max 0.55s per clip during the drop!
+                    beat_sec = round(max(0.38, min(0.55, 60.0 / max(95.0, min(160.0, bpm)))), 3)
                 else:
                     beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
                 song_info = {
