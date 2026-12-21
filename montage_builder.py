@@ -48,10 +48,10 @@ MONTAGE_STYLES = [
         "id": "noisy_cinema",
         "name": "Noisy Film Edit",
         "badge": "Noisy · Viral HDR",
-        "summary": "Instant frame-1 hook, <=0.55s beat cuts, punch-in zoom every cut, impact shake + white flash, velocity ramps & seamless loop (exact 1.0x Noisy sound).",
-        "default_hook_music_vol": 95,
+        "summary": "Full 9:16 (or 4:3), Act 1 talking hook + captions, natural 1.0x flow, punch-in zoom, impact flashes, major drops & seamless loop (exact 1.0x Noisy sound).",
+        "default_hook_music_vol": 38,
         "default_music_vol": 112,
-        "default_shots": 22,
+        "default_shots": 16,
     },
     {
         "id": "beauty_reflection",
@@ -1104,7 +1104,7 @@ def render_montage(
         if clean_tag and tag_mode != "off":
             from caption_styles import render_channel_watermark_png, render_channel_endcard_png
             is_boxed = (style_id == "square_cinema") or (style_id == "noisy_cinema" and eff_aspect == "cinema_43")
-            wm_y = 0.725 if style_id == "square_cinema" else (0.715 if is_boxed else 0.855)
+            wm_y = 0.760 if style_id == "square_cinema" else (0.775 if is_boxed else 0.865)
             if tag_mode in ("in_video", "both"):
                 wm_png = render_channel_watermark_png(clean_tag, td / "channel_wm.png", width=out_w, height=out_h, caption_style=cap_style, y_ratio=wm_y)
             if tag_mode in ("end_card", "both"):
@@ -1123,7 +1123,7 @@ def render_montage(
 
         # Build optional CutVelo-transcribed word-synced Act 1 caption drawtext filters
         hook_dt_filters: list[str] = []
-        hook_cues = hook_src.get("transcript") or []
+        hook_cues = hook_src.get("cues") or hook_src.get("transcript") or []
         if burn_hook_transcript and not cap_png and style_id != "beauty_reflection" and hook_cues:
             try:
                 from caption_styles import (

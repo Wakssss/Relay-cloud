@@ -462,7 +462,7 @@ def _render_hook_caption_png(text, out_path, width=1080, height=1920, caption_st
 
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    cx, cy = width // 2, int(height * 0.69)
+    cx, cy = width // 2, int(height * 0.65)
     pad_x = max_w // 2 + int(round(84 * scale))
     pad_y = block_h // 2 + int(round(50 * scale))
     ImageDraw.Draw(shadow).ellipse([cx - pad_x, cy - pad_y, cx + pad_x, cy + pad_y], fill=(6, 10, 18, 178))
