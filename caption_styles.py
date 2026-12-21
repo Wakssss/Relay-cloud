@@ -152,3 +152,137 @@ def reveal_cues(cues, start, end, preserve_case=False):
                     'estimated': any(w['estimated'] for w in phrase),
                 })
     return events
+
+
+def _tag_palette(style: str) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """Return (glow_rgba, fg_rgba, stroke_rgba) matching the edit's caption style."""
+    st = str(style or '').strip().lower()
+    if st == 'doom_editorial':
+        return (68, 235, 152, 225), (232, 253, 242, 245), (10, 32, 20, 215)
+    if st == 'gothic_aura':
+        return (242, 76, 48, 225), (252, 238, 234, 245), (28, 8, 8, 220)
+    if st in ('comic_punch', 'highlight_reveal'):
+        return (255, 220, 75, 220), (255, 248, 215, 245), (26, 20, 6, 220)
+    # Default Goku MUI silver-cyan serif glow
+    return (60, 205, 255, 225), (228, 248, 255, 245), (12, 34, 54, 215)
+
+
+def render_channel_watermark_png(
+    tag_text: str,
+    out_path: Path,
+    width: int = 1080,
+    height: int = 1920,
+    caption_style: str = 'cinema_serif',
+    y_ratio: float = 0.855,
+) -> dict | None:
+    """Render subtle glowing serif in-video channel watermark (modeled on the Dragon Ball Goku edit)."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    clean = re.sub(r'[^\x20-\x7E]', '', str(tag_text or '')).strip()[:32]
+    if not clean:
+        return None
+    font_path = FONTS_DIR / 'Cinzel-Bold.ttf'
+    if not font_path.is_file():
+        font_path = font_for_style(caption_style)
+    if not font_path:
+        return None
+
+    scale = width / 1080.0
+    label = clean.upper()
+    font = ImageFont.truetype(str(font_path), max(16, int(round(32 * scale))))
+    dummy = ImageDraw.Draw(Image.new('RGBA', (10, 10)))
+    max_w = int(width * 0.65)
+    while font.size > 14 and dummy.textlength(label, font=font) > max_w:
+        font = ImageFont.truetype(str(font_path), max(14, int(font.size * 0.88)))
+
+    tw = int(dummy.textlength(label, font=font))
+    x = (width - tw) // 2
+    y = int(round(height * max(0.50, min(0.92, y_ratio)))) - font.size // 2
+
+    glow_col, fg_col, stroke_col = _tag_palette(caption_style)
+    glow = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    txt = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).text(
+        (x, y), label, font=font,
+        fill=(glow_col[0], glow_col[1], glow_col[2], 190),
+        stroke_width=max(2, int(round(4 * scale))),
+        stroke_fill=(glow_col[0], glow_col[1], glow_col[2], 190),
+    )
+    ImageDraw.Draw(txt).text(
+        (x, y), label, font=font,
+        fill=(fg_col[0], fg_col[1], fg_col[2], 215),
+        stroke_width=max(1, int(round(1.5 * scale))),
+        stroke_fill=stroke_col,
+    )
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=max(4, int(round(8 * scale)))))
+    comp = Image.alpha_composite(glow, txt)
+    comp.save(str(out_path), 'PNG')
+    return {'path': str(out_path), 'text': label}
+
+
+def render_channel_endcard_png(
+    tag_text: str,
+    out_path: Path,
+    width: int = 1080,
+    height: int = 1920,
+    caption_style: str = 'cinema_serif',
+) -> dict | None:
+    """Render spaced-out glowing center end-card channel tag (modeled on the Goku 'C U T V E L O' outro)."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+    clean = re.sub(r'[^\x20-\x7E]', '', str(tag_text or '')).strip()[:28]
+    if not clean:
+        return None
+    font_path = FONTS_DIR / 'Cinzel-Bold.ttf'
+    if not font_path.is_file():
+        font_path = font_for_style(caption_style)
+    if not font_path:
+        return None
+
+    scale = width / 1080.0
+    # Spaced-out editorial tracking ('CUTVELO' -> 'C U T V E L O') when short enough
+    raw_up = clean.upper()
+    spaced = ' '.join(list(raw_up)) if len(raw_up) <= 14 and '  ' not in raw_up else raw_up
+    font = ImageFont.truetype(str(font_path), max(26, int(round(72 * scale))))
+    dummy = ImageDraw.Draw(Image.new('RGBA', (10, 10)))
+    max_w = int(width * 0.86)
+    for _ in range(8):
+        if dummy.textlength(spaced, font=font) <= max_w:
+            break
+        font = ImageFont.truetype(str(font_path), max(20, int(font.size * 0.86)))
+
+    bb = dummy.textbbox((0, 0), spaced, font=font)
+    tw, th = bb[2] - bb[0], bb[3] - bb[1]
+    x = (width - tw) // 2 - bb[0]
+    y = (height - th) // 2 - bb[1]
+
+    glow_col, fg_col, stroke_col = _tag_palette(caption_style)
+    canvas = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    # Soft radial dark backdrop so glowing end-card pops cleanly on bright or dark frames
+    scrim = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    px, py = tw // 2 + int(round(110 * scale)), th // 2 + int(round(70 * scale))
+    ImageDraw.Draw(scrim).ellipse(
+        [width // 2 - px, height // 2 - py, width // 2 + px, height // 2 + py],
+        fill=(6, 10, 18, 165),
+    )
+    canvas = Image.alpha_composite(canvas, scrim.filter(ImageFilter.GaussianBlur(radius=max(14, int(round(42 * scale))))))
+
+    glow = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    txt = Image.new('RGBA', (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).text(
+        (x, y), spaced, font=font,
+        fill=glow_col,
+        stroke_width=max(3, int(round(8 * scale))),
+        stroke_fill=glow_col,
+    )
+    ImageDraw.Draw(txt).text(
+        (x, y), spaced, font=font,
+        fill=fg_col,
+        stroke_width=max(1, int(round(2 * scale))),
+        stroke_fill=stroke_col,
+    )
+    canvas = Image.alpha_composite(canvas, glow.filter(ImageFilter.GaussianBlur(radius=max(8, int(round(18 * scale))))))
+    canvas = Image.alpha_composite(canvas, glow.filter(ImageFilter.GaussianBlur(radius=max(3, int(round(6 * scale))))))
+    canvas = Image.alpha_composite(canvas, txt)
+    canvas.save(str(out_path), 'PNG')
+    return {'path': str(out_path), 'text': spaced}

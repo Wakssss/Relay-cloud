@@ -1011,6 +1011,8 @@ def render_montage(
     aspect_mode: str = "full_916",
     keep_hook_speech: bool = True,
     burn_hook_transcript: bool = True,
+    channel_tag: str = "",
+    channel_tag_mode: str = "both",
     on_progress=None,
 ) -> dict:
     """Render a complete multi-clip beat-synced Montage MP4 from Act 1 hook + Act 2 shots + Music track."""
@@ -1029,6 +1031,10 @@ def render_montage(
     if eff_aspect not in ("full_916", "cinema_43"):
         eff_aspect = "full_916"
     cap_style = str(hook_caption_style or ("doom_editorial" if style_id == "noisy_cinema" else "cinema_serif")).strip().lower()
+    clean_tag = re.sub(r"[^\x20-\x7E]", "", str(channel_tag or "")).strip()[:28]
+    tag_mode = str(channel_tag_mode or "both").strip().lower()
+    if tag_mode not in ("both", "in_video", "end_card", "off"):
+        tag_mode = "both"
 
     hook_src = resolve_input_source(store, hook_source_type, hook_source_id)
     if not hook_src:
@@ -1091,6 +1097,18 @@ def render_montage(
     with tempfile.TemporaryDirectory() as tmp:
         td = Path(tmp)
         parts: list[Path] = []
+
+        # Optional Goku-style channel watermark (in-video) and spaced glowing end-card PNGs
+        wm_png = None
+        end_png = None
+        if clean_tag and tag_mode != "off":
+            from caption_styles import render_channel_watermark_png, render_channel_endcard_png
+            is_boxed = (style_id == "square_cinema") or (style_id == "noisy_cinema" and eff_aspect == "cinema_43")
+            wm_y = 0.725 if style_id == "square_cinema" else (0.715 if is_boxed else 0.855)
+            if tag_mode in ("in_video", "both"):
+                wm_png = render_channel_watermark_png(clean_tag, td / "channel_wm.png", width=out_w, height=out_h, caption_style=cap_style, y_ratio=wm_y)
+            if tag_mode in ("end_card", "both"):
+                end_png = render_channel_endcard_png(clean_tag, td / "channel_end.png", width=out_w, height=out_h, caption_style=cap_style)
 
         # Optional styled opening-line caption PNG (supports all CutVelo bundled fonts & styles)
         clean_cap = re.sub(r"[^\x20-\x7E]", "", str(hook_caption or "")).strip()[:96]
@@ -1195,18 +1213,28 @@ def render_montage(
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"]),
             ]
-            if cap_png:
-                fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
-                cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
-                cap_st = 0.0 if style_id == "noisy_cinema" else 0.12
-                cap_in = 0.05 if style_id == "noisy_cinema" else 0.20
-                fc0 = (
-                    f"[0:v]{hook_vf}[vhook];"
-                    f"[1:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
-                    f"fade=t=in:st={cap_st:.2f}:d={cap_in:.2f}:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap];"
-                    f"[vhook][hcap]overlay=0:0:enable='between(t,{cap_st:.2f},{cap_dur:.3f})':shortest=0,format=yuv420p[vout]"
-                )
-                cmd0 += ["-filter_complex", fc0, "-map", "[vout]"]
+            if cap_png or wm_png:
+                fc_parts0 = [f"[0:v]{hook_vf}[vcur0]"]
+                cur_lbl = "[vcur0]"
+                in_idx0 = 1
+                if cap_png:
+                    fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
+                    cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
+                    cap_st = 0.0 if style_id == "noisy_cinema" else 0.12
+                    cap_in = 0.05 if style_id == "noisy_cinema" else 0.20
+                    fc_parts0.append(
+                        f"[{in_idx0}:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
+                        f"fade=t=in:st={cap_st:.2f}:d={cap_in:.2f}:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap]"
+                    )
+                    fc_parts0.append(f"{cur_lbl}[hcap]overlay=0:0:enable='between(t,{cap_st:.2f},{cap_dur:.3f})':shortest=0[vcur1]")
+                    cur_lbl = "[vcur1]"
+                    in_idx0 += 1
+                if wm_png:
+                    cmd0 += ["-loop", "1", "-i", str(wm_png["path"])]
+                    fc_parts0.append(f"{cur_lbl}[{in_idx0}:v]overlay=0:0:shortest=1[vcur2]")
+                    cur_lbl = "[vcur2]"
+                fc_parts0.append(f"{cur_lbl}format=yuv420p[vout]")
+                cmd0 += ["-filter_complex", ";".join(fc_parts0), "-map", "[vout]"]
             elif use_fc_hook:
                 cmd0 += ["-filter_complex", f"[0:v]{hook_vf}[vout]", "-map", "[vout]"]
             else:
@@ -1245,7 +1273,29 @@ def render_montage(
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{s0:.3f}", "-t", f"{read_dur:.3f}", "-i", str(src_obj["path"]),
             ]
-            if use_fc_i:
+            want_end_card = is_last and (end_png is not None)
+            if wm_png or want_end_card:
+                fc_pi = [f"[0:v]{vf_i}[vs0]"]
+                cur_s = "[vs0]"
+                in_si = 1
+                if wm_png:
+                    cmd_i += ["-loop", "1", "-i", str(wm_png["path"])]
+                    fc_pi.append(f"{cur_s}[{in_si}:v]overlay=0:0:shortest=1[vs1]")
+                    cur_s = "[vs1]"
+                    in_si += 1
+                if want_end_card:
+                    cmd_i += ["-loop", "1", "-i", str(end_png["path"])]
+                    ec_in = min(0.18, max(0.06, sd * 0.25))
+                    ec_fade_out = f",fade=t=out:st={max(0.1, sd - 0.45):.3f}:d=0.45:alpha=1" if want_fade_out else ""
+                    fc_pi.append(
+                        f"[{in_si}:v]format=rgba,trim=0:{sd + 0.1:.3f},setpts=PTS-STARTPTS,"
+                        f"fade=t=in:st=0:d={ec_in:.2f}:alpha=1{ec_fade_out}[ec]"
+                    )
+                    fc_pi.append(f"{cur_s}[ec]overlay=0:0:shortest=0[vs2]")
+                    cur_s = "[vs2]"
+                fc_pi.append(f"{cur_s}format=yuv420p[vout]")
+                cmd_i += ["-filter_complex", ";".join(fc_pi), "-map", "[vout]"]
+            elif use_fc_i:
                 cmd_i += ["-filter_complex", f"[0:v]{vf_i}[vout]", "-map", "[vout]"]
             else:
                 cmd_i += ["-vf", vf_i]
@@ -1410,6 +1460,8 @@ def render_montage(
         "track_name": (track.get("title") or track.get("name")) if track else None,
         "isolate_vocals": bool(isolate_vocals),
         "hook_caption": clean_cap,
+        "channel_tag": clean_tag,
+        "channel_tag_mode": tag_mode,
     }
 
 
@@ -1578,6 +1630,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                 aspect_mode=str(payload.get("aspect_mode") or "full_916"),
                 keep_hook_speech=True if payload.get("keep_hook_speech") is None else bool(payload.get("keep_hook_speech")),
                 burn_hook_transcript=True if payload.get("burn_hook_transcript") is None else bool(payload.get("burn_hook_transcript")),
+                channel_tag=str(payload.get("channel_tag") or ""),
+                channel_tag_mode=str(payload.get("channel_tag_mode") or "both"),
                 on_progress=lambda p, s: update(p, s),
             )
 
