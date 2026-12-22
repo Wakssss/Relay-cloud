@@ -515,8 +515,8 @@ def suggest_titles_unified(vault, clip, cues, scout_refs=None):
     }
 
 
-def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript_snippets=None, influences=None):
-    """AI Director: turn a plain-English edit description (+ optional Scout influences) into a validated CutVelo Montage Builder plan via Groq."""
+def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript_snippets=None, influences=None, visual_parts=None):
+    """AI Director: turn a plain-English edit description (+ optional clip frames & Scout influences) into a validated Montage plan."""
     prompt_text = " ".join(str(user_prompt or "").split()).strip()
     if len(prompt_text) < 4:
         raise ValueError("Describe the edit you want (e.g. 'Gojo & Geto dialogue with italic captions then drop into the beat').")
@@ -525,8 +525,9 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
 
     st = get_ai_settings(vault)
     cfg = get_groq_config(vault)
-    if not cfg.get("api_key"):
-        raise ValueError("Save a Groq API key in AI Settings first to use AI Director.")
+    gem_cfg = gemini_ai.get_config(vault)
+    if not cfg.get("api_key") and not gem_cfg.get("api_key"):
+        raise ValueError("Save a Groq or Gemini API key in AI Settings first to use AI Director.")
 
     valid_styles = {str(s["id"]): s for s in (styles or []) if isinstance(s, dict) and s.get("id")}
     if not valid_styles:
@@ -644,7 +645,37 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
         "}"
     )
 
-    raw = _call_groq_json(cfg["api_key"], cfg["model"], director_prompt, timeout=45)
+    v_parts = [p for p in (visual_parts or []) if isinstance(p, dict) and p.get("b64")]
+    if v_parts:
+        director_prompt += (
+            "\n\nVISUAL INSPECTION INSTRUCTIONS (IMAGES ATTACHED):\n"
+            "- You are seeing actual timestamped contact-sheet frames from the user's uploaded video(s) and/or Scout influence thumbnails.\n"
+            "- Visually avoid starting hook_start on dark screens, studio logos, or green MPA rating cards — pick the exact timestamp where the main character's face/dialogue or key visual clearly appears.\n"
+            "- Match the lighting, color grade, and framing vibe of any attached Scout reference thumbnails.\n"
+        )
+
+    raw = None
+    vision_used = False
+    used_model = cfg["model"]
+    if gem_cfg.get("api_key") and (v_parts or st.get("provider") == "gemini" or not cfg.get("api_key")):
+        try:
+            raw = gemini_ai._call_gemini_vision(
+                gem_cfg["api_key"],
+                gem_cfg["model"],
+                director_prompt,
+                image_parts=v_parts,
+                timeout=60,
+            )
+            vision_used = bool(v_parts)
+            used_model = f"Gemini Vision · {gem_cfg['model']}" if vision_used else f"Gemini · {gem_cfg['model']}"
+        except Exception:
+            if not cfg.get("api_key"):
+                raise
+            raw = None
+    if raw is None:
+        raw = _call_groq_json(cfg["api_key"], cfg["model"], director_prompt, timeout=45)
+        vision_used = False
+        used_model = cfg["model"]
     if not isinstance(raw, dict):
         raise ValueError("AI Director did not return a valid edit plan.")
 
@@ -753,7 +784,9 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
         "target_shots": target_shots,
         "channel_tag": channel_tag,
         "channel_tag_mode": tag_mode,
-        "model": cfg["model"],
+        "model": used_model,
+        "vision_used": vision_used,
+        "vision_frames": len(v_parts) if vision_used else 0,
         "prompt": prompt_text,
     }
 

@@ -20,6 +20,22 @@ def get_config(vault):
     return {"api_key": api_key, "model": model}
 
 
+def bootstrap_gemini_from_env(vault):
+    """Auto-seed GEMINI_API_KEY from Render env into the encrypted vault on server boot/wake-up."""
+    if vault is None:
+        return False
+    env_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not env_key:
+        return False
+    env_model = (os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    if env_model not in ALLOWED_MODELS:
+        env_model = DEFAULT_MODEL
+    cur = vault.get("gemini_config") or {}
+    if not (cur.get("api_key") or "").strip():
+        vault.set("gemini_config", {"api_key": env_key, "model": cur.get("model") or env_model})
+    return True
+
+
 def public_status(vault):
     cfg = get_config(vault)
     return {
@@ -29,15 +45,33 @@ def public_status(vault):
 
 
 def _call_gemini(api_key, model, prompt, timeout=45):
+    return _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=timeout)
+
+
+def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
+    """Call Gemini with text prompt + optional labeled JPEG inline_data images (clip contact sheets & Scout thumbs)."""
     if not api_key:
         raise ValueError("Save a Gemini API key in Connections & defaults first.")
     if model not in ALLOWED_MODELS:
         model = DEFAULT_MODEL
     url = f"{API_BASE}/{model}:generateContent"
+    parts = [{"text": prompt}]
+    for img in (image_parts or [])[:6]:
+        if not isinstance(img, dict) or not img.get("b64"):
+            continue
+        label = str(img.get("label") or "").strip()
+        if label:
+            parts.append({"text": label})
+        parts.append({
+            "inline_data": {
+                "mime_type": str(img.get("mime_type") or "image/jpeg"),
+                "data": str(img["b64"]),
+            }
+        })
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
+        "contents": [{"parts": parts}],
         "generationConfig": {
-            "temperature": 0.4,
+            "temperature": 0.35,
             "responseMimeType": "application/json",
         },
     }

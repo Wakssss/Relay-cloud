@@ -1807,6 +1807,87 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             for t in list_tracks(data)
         ]
 
+        # If Gemini is configured, sample a fast timestamped 3x2 contact sheet from up to 2 source videos
+        # + fetch up to 3 Scout influence thumbnails so AI Director actually SEES the footage & references.
+        visual_parts: list[dict] = []
+        try:
+            import gemini_ai as _gem
+            if _gem.get_config(vault).get("api_key"):
+                import base64
+                import io
+                import requests as _req
+                from PIL import Image, ImageDraw
+
+                ff = _ffmpeg()
+                for item in all_inputs[:2]:
+                    resolved = resolve_input_source(store, item["source_type"], item["source_id"])
+                    if not resolved or not Path(resolved["path"]).is_file():
+                        continue
+                    dur = max(1.0, float(resolved.get("duration") or 10.0))
+                    # 6 evenly-spaced timestamps (5%..90%)
+                    stamps = [round(dur * f, 1) for f in (0.04, 0.16, 0.32, 0.50, 0.70, 0.88)]
+                    tiles = []
+                    with tempfile.TemporaryDirectory() as vtmp:
+                        for ti, ts in enumerate(stamps):
+                            fp = Path(vtmp) / f"f_{ti}.jpg"
+                            proc = subprocess.run(
+                                [
+                                    ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                                    "-ss", f"{ts:.2f}", "-i", str(resolved["path"]),
+                                    "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "7", str(fp),
+                                ],
+                                capture_output=True,
+                                timeout=12,
+                            )
+                            if proc.returncode == 0 and fp.is_file():
+                                try:
+                                    im = Image.open(fp).convert("RGB")
+                                    tiles.append((ts, im))
+                                except Exception:
+                                    pass
+                    if tiles:
+                        tw, th = 240, min(260, max(135, tiles[0][1].height))
+                        cols, rows = 3, 2
+                        sheet = Image.new("RGB", (tw * cols, th * rows), (12, 12, 16))
+                        draw = ImageDraw.Draw(sheet)
+                        for idx_t, (ts, im) in enumerate(tiles[:6]):
+                            im_r = im.resize((tw, th), Image.Resampling.BILINEAR)
+                            gx = (idx_t % cols) * tw
+                            gy = (idx_t // cols) * th
+                            sheet.paste(im_r, (gx, gy))
+                            draw.rectangle([gx + 4, gy + 4, gx + 68, gy + 22], fill=(0, 0, 0))
+                            draw.text((gx + 8, gy + 7), f"{ts:.1f}s", fill=(110, 231, 183))
+                        buf = io.BytesIO()
+                        sheet.save(buf, format="JPEG", quality=76)
+                        visual_parts.append({
+                            "label": f"Timestamped frames from source {item['source_type']}:{item['source_id']} ({item.get('name', 'video')}, dur={dur:.1f}s):",
+                            "mime_type": "image/jpeg",
+                            "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                        })
+
+                for inf in (influences or [])[:3]:
+                    if not isinstance(inf, dict):
+                        continue
+                    turl = str(inf.get("thumbnail") or "").strip()
+                    if not turl.startswith(("http://", "https://")):
+                        continue
+                    try:
+                        r_img = _req.get(turl, timeout=6, headers={"User-Agent": "CutVelo/1.0"})
+                        if r_img.ok and 1024 <= len(r_img.content) <= 2 * 1024 * 1024:
+                            im = Image.open(io.BytesIO(r_img.content)).convert("RGB")
+                            im.thumbnail((360, 360))
+                            buf = io.BytesIO()
+                            im.save(buf, format="JPEG", quality=78)
+                            visual_parts.append({
+                                "label": f"Scout style/source influence thumbnail: \"{str(inf.get('title') or '')[:90]}\"",
+                                "mime_type": "image/jpeg",
+                                "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                            })
+                    except Exception:
+                        pass
+        except Exception:
+            visual_parts = []
+
         plan = plan_edit_from_prompt(
             vault=vault,
             user_prompt=user_prompt,
@@ -1815,6 +1896,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             styles=MONTAGE_STYLES,
             transcript_snippets=snippets,
             influences=influences,
+            visual_parts=visual_parts,
         )
 
         # Resolve song drop & scan cinematic shots right away so the plan is immediately render-ready
