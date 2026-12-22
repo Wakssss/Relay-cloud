@@ -49,6 +49,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     store = Store(data)
     post_lab = PostLab(store)
     vault = Vault(data)
+    try:
+        from groq_ai import bootstrap_ai_from_env
+        bootstrap_ai_from_env(vault)
+    except Exception:
+        pass
     if store.settings().get("backend") != "direct":
         old = store.settings()
         selected = [p for p in old.get("platforms", PLATFORMS) if p in PLATFORMS]

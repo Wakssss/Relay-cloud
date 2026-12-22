@@ -45,6 +45,35 @@ def get_groq_config(vault):
     }
 
 
+def bootstrap_ai_from_env(vault):
+    """Auto-seed Groq API config & AI prefs into the encrypted vault on server boot/wake-up."""
+    if vault is None:
+        return False
+    env_key = (os.environ.get("GROQ_API_KEY") or "").strip()
+    if not env_key:
+        return False
+    env_model = (os.environ.get("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip()
+    if env_model not in ALLOWED_GROQ_MODELS:
+        env_model = DEFAULT_GROQ_MODEL
+    cur = vault.get("groq_config") or {}
+    if not (cur.get("api_key") or "").strip():
+        vault.set("groq_config", {"api_key": env_key, "model": cur.get("model") or env_model})
+    prefs = dict(vault.get("ai_prefs") or {})
+    changed = False
+    if "provider" not in prefs:
+        prefs["provider"] = "groq"
+        changed = True
+    if "groq_whisper_enabled" not in prefs:
+        prefs["groq_whisper_enabled"] = True
+        changed = True
+    if "viral_baseline" not in prefs:
+        prefs["viral_baseline"] = True
+        changed = True
+    if changed:
+        vault.set("ai_prefs", prefs)
+    return True
+
+
 def get_ai_settings(vault):
     prefs = (vault.get("ai_prefs") or {}) if vault else {}
     g_cfg = get_groq_config(vault)
