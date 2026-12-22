@@ -513,3 +513,222 @@ def suggest_titles_unified(vault, clip, cues, scout_refs=None):
         "tiktok_title": str(data.get("tiktok_title", "")).strip()[:2200],
         "scout_referenced": len((scout_refs or {}).get("items") or []),
     }
+
+
+def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript_snippets=None):
+    """AI Director: turn a plain-English edit description into a validated CutVelo Montage Builder plan via Groq."""
+    prompt_text = " ".join(str(user_prompt or "").split()).strip()
+    if len(prompt_text) < 4:
+        raise ValueError("Describe the edit you want (e.g. 'Gojo & Geto dialogue with italic captions then drop into the beat').")
+    if not inputs:
+        raise ValueError("Upload at least one video to Studio or Library first so AI Director has footage to work with.")
+
+    st = get_ai_settings(vault)
+    cfg = get_groq_config(vault)
+    if not cfg.get("api_key"):
+        raise ValueError("Save a Groq API key in AI Settings first to use AI Director.")
+
+    valid_styles = {str(s["id"]): s for s in (styles or []) if isinstance(s, dict) and s.get("id")}
+    if not valid_styles:
+        valid_styles = {"hopecore_cinema": {"id": "hopecore_cinema", "default_hook_music_vol": 14, "default_music_vol": 112, "default_shots": 16}}
+    valid_caption_styles = (
+        "doom_editorial", "cinema_serif", "editorial_italic", "gothic_aura",
+        "highlight_reveal", "clean_reveal", "bold_pop", "mint_focus",
+        "comic_punch", "cinema", "standard",
+    )
+
+    snippets = transcript_snippets or {}
+    source_lines = []
+    source_by_key = {}
+    for idx, item in enumerate(inputs[:14]):
+        key = f"{item['source_type']}:{item['source_id']}"
+        source_by_key[key] = item
+        sp_info = ""
+        if item.get("has_transcript"):
+            sp_info = f" | transcript={item.get('cue_count', 0)} cues (speech {item.get('speech_start')}s..{item.get('speech_end')}s)"
+        snip = snippets.get(key) or ""
+        snip_str = f"\n    excerpt: {snip[:380]}" if snip else ""
+        source_lines.append(
+            f"  [{idx}] key={key} | name={item.get('name', 'video')} | dur={item.get('duration', 0)}s | "
+            f"{item.get('width', 0)}x{item.get('height', 0)}{sp_info}{snip_str}"
+        )
+
+    track_lines = []
+    track_by_id = {}
+    for tr in (tracks or [])[:20]:
+        tid = str(tr.get("id") or "")
+        if not tid:
+            continue
+        track_by_id[tid] = tr
+        track_lines.append(
+            f"  - id={tid} | name={tr.get('name', tid)} | dur={tr.get('duration', 0)}s | cat={tr.get('category', 'Music')}"
+        )
+
+    style_lines = [
+        f"  - id={sid} | {s.get('name', sid)}: {s.get('summary', '')}"
+        for sid, s in valid_styles.items()
+    ]
+
+    director_prompt = (
+        "You are CutVelo's AI Director. A creator described an edit they want in plain English.\n"
+        "Translate their request into a strict CutVelo Montage Builder JSON plan using ONLY the available sources, tracks, and styles below.\n\n"
+        "CUTVELO DIRECTOR RULES:\n"
+        "- Choose the best matching preset style:\n"
+        "  * 'hopecore_cinema': emotional/nostalgic anime edits (Gojo & Geto, Naruto, sunlit golden-hour bloom, dialogue → beat drop)\n"
+        "  * 'noisy_cinema': Noisy campaign / movie / villain / dread / aura edits (punch-in zooms, impact flashes, natural 1.0x flow, exact 1.0x song speed, seamless loop)\n"
+        "  * 'aura_blackout': fast hype action / blackout flash cuts\n"
+        "  * 'beauty_reflection': 'Beauty of...' glossy reflection intro + slow painterly HDR shots\n"
+        "  * 'square_cinema': 1:1 square cold silver-cyan anime aesthetic\n"
+        "  * 'dark_aura': dark phonk / moody high-contrast\n"
+        "  * 'velocity_drop': TikTok velocity ramp beat cuts\n"
+        "- If the user asks for dialogue/talking at the start with captions and the edit playing AFTER they finish talking:\n"
+        "  set keep_hook_speech=true, burn_hook_transcript=true, snap_hook_to_dialogue=true, isolate_vocals=true, hook_music_volume=14..38, hook_caption='' (empty so spoken captions show cleanly).\n"
+        "- If the user mentions a specific opening banner title, set hook_caption to a short punchy 2-6 word ASCII line; otherwise leave hook_caption empty.\n"
+        "- Default aspect_mode='full_916' unless user specifically asks for 4:3 / cinema bars ('cinema_43').\n"
+        "- Default pacing_mode='major_drops' for natural 16-24s flow (or 'rapid_beats' if they ask for super fast rapid cuts).\n"
+        "- Pick caption style matching the vibe: 'editorial_italic' or 'cinema_serif' for anime/nostalgia, 'doom_editorial' or 'gothic_aura' for dark/villain/Noisy, 'bold_pop' or 'mint_focus' for hype/creator clips.\n"
+        "- Default channel_tag='CUTVELO' and channel_tag_mode='both' unless user specifies a different tag or asks for no tag ('off').\n"
+        "- Keep hook_start & hook_duration within the chosen hook_source's duration (hook_duration between 3.0 and 22.0).\n\n"
+        f"USER REQUEST:\n{prompt_text}\n\n"
+        f"AVAILABLE VIDEO SOURCES:\n{chr(10).join(source_lines)}\n\n"
+        f"AVAILABLE MUSIC TRACKS:\n{chr(10).join(track_lines) if track_lines else '  (none — set track_id to null)'}\n\n"
+        f"AVAILABLE PRESET STYLES:\n{chr(10).join(style_lines)}\n\n"
+        f"AVAILABLE CAPTION STYLES: {', '.join(valid_caption_styles)}\n\n"
+        "Return STRICT JSON only:\n"
+        "{\n"
+        '  "summary": "1-sentence summary of the edit plan you built",\n'
+        '  "title": "punchy title <= 65 chars",\n'
+        '  "style": "one valid style id",\n'
+        '  "aspect_mode": "full_916 or cinema_43",\n'
+        '  "pacing_mode": "major_drops or rapid_beats",\n'
+        '  "hook_source_key": "exact key from AVAILABLE VIDEO SOURCES",\n'
+        '  "montage_source_keys": ["1 to 6 exact keys from AVAILABLE VIDEO SOURCES"],\n'
+        '  "hook_start": 0.0,\n'
+        '  "hook_duration": 8.0,\n'
+        '  "snap_hook_to_dialogue": true,\n'
+        '  "keep_hook_speech": true,\n'
+        '  "burn_hook_transcript": true,\n'
+        '  "isolate_vocals": true,\n'
+        '  "hook_caption": "",\n'
+        '  "hook_caption_style": "editorial_italic",\n'
+        '  "track_id": "exact track id or null",\n'
+        '  "hook_music_volume": 14,\n'
+        '  "edit_music_volume": 112,\n'
+        '  "target_shots": 16,\n'
+        '  "channel_tag": "CUTVELO",\n'
+        '  "channel_tag_mode": "both"\n'
+        "}"
+    )
+
+    raw = _call_groq_json(cfg["api_key"], cfg["model"], director_prompt, timeout=45)
+    if not isinstance(raw, dict):
+        raise ValueError("AI Director did not return a valid edit plan.")
+
+    style_id = str(raw.get("style") or "hopecore_cinema").strip().lower()
+    if style_id not in valid_styles:
+        style_id = "hopecore_cinema" if "hopecore_cinema" in valid_styles else next(iter(valid_styles))
+    style_def = valid_styles[style_id]
+
+    default_key = f"{inputs[0]['source_type']}:{inputs[0]['source_id']}"
+    hook_key = str(raw.get("hook_source_key") or default_key).strip()
+    if hook_key not in source_by_key:
+        hook_key = default_key
+    hook_item = source_by_key[hook_key]
+
+    m_keys = []
+    for k in (raw.get("montage_source_keys") or []):
+        ks = str(k or "").strip()
+        if ks in source_by_key and ks not in m_keys:
+            m_keys.append(ks)
+    if not m_keys:
+        m_keys = [f"{it['source_type']}:{it['source_id']}" for it in inputs[:3]]
+
+    dur = float(hook_item.get("duration") or 12.0)
+    try:
+        h_start = max(0.0, float(raw.get("hook_start") or 0.0))
+    except (TypeError, ValueError):
+        h_start = 0.0
+    if h_start >= max(0.0, dur - 2.5):
+        h_start = 0.0
+    try:
+        h_dur = float(raw.get("hook_duration") or 8.0)
+    except (TypeError, ValueError):
+        h_dur = 8.0
+    h_dur = round(max(2.5, min(26.0, min(h_dur, max(2.5, dur - h_start)))), 2)
+
+    snap_dialogue = bool(raw.get("snap_hook_to_dialogue", False))
+    if snap_dialogue and isinstance(hook_item.get("speech_end"), (int, float)) and hook_item["speech_end"] > 0:
+        sp_end = float(hook_item["speech_end"])
+        sp_start = float(hook_item.get("speech_start") or 0.0)
+        if h_start >= sp_end - 0.5:
+            h_start = round(max(0.0, sp_start), 2)
+        h_dur = round(max(2.5, min(26.0, sp_end - h_start + 0.18)), 2)
+
+    aspect_mode = str(raw.get("aspect_mode") or "full_916").strip().lower()
+    if aspect_mode not in ("full_916", "cinema_43"):
+        aspect_mode = "full_916"
+    pacing_mode = str(raw.get("pacing_mode") or ("major_drops" if style_id == "noisy_cinema" else "major_drops")).strip().lower()
+    if pacing_mode not in ("major_drops", "rapid_beats"):
+        pacing_mode = "major_drops"
+
+    cap_style = str(raw.get("hook_caption_style") or ("doom_editorial" if style_id == "noisy_cinema" else "editorial_italic")).strip().lower()
+    if cap_style not in valid_caption_styles:
+        cap_style = "editorial_italic"
+
+    track_id = str(raw.get("track_id") or "").strip() or None
+    if track_id and track_id not in track_by_id:
+        track_id = next(iter(track_by_id), None)
+    elif track_id is None and track_by_id:
+        track_id = next(iter(track_by_id), None)
+
+    try:
+        hook_mvol = int(round(max(0, min(60, float(raw.get("hook_music_volume") if raw.get("hook_music_volume") is not None else style_def.get("default_hook_music_vol", 14))))))
+    except (TypeError, ValueError):
+        hook_mvol = int(style_def.get("default_hook_music_vol", 14))
+    try:
+        edit_mvol = int(round(max(40, min(130, float(raw.get("edit_music_volume") if raw.get("edit_music_volume") is not None else style_def.get("default_music_vol", 112))))))
+    except (TypeError, ValueError):
+        edit_mvol = int(style_def.get("default_music_vol", 112))
+    try:
+        target_shots = int(max(6, min(28, int(raw.get("target_shots") or style_def.get("default_shots", 16)))))
+    except (TypeError, ValueError):
+        target_shots = int(style_def.get("default_shots", 16))
+
+    tag_mode = str(raw.get("channel_tag_mode") or "both").strip().lower()
+    if tag_mode not in ("both", "in_video", "end_card", "off"):
+        tag_mode = "both"
+    channel_tag = re.sub(r"[^\x20-\x7E]", "", str(raw.get("channel_tag") if raw.get("channel_tag") is not None else "CUTVELO")).strip()[:28]
+
+    hook_caption = " ".join(str(raw.get("hook_caption") or "").split()).strip()[:80]
+    title = " ".join(str(raw.get("title") or "").split()).strip()[:80] or f"CutVelo {style_def.get('name', 'Edit')}"
+    summary = " ".join(str(raw.get("summary") or "").split()).strip()[:240] or f"Built a {style_def.get('name', style_id)} plan from your prompt."
+
+    return {
+        "summary": summary,
+        "title": title,
+        "style": style_id,
+        "aspect_mode": aspect_mode,
+        "pacing_mode": pacing_mode,
+        "hook_source": {"source_type": hook_item["source_type"], "source_id": hook_item["source_id"]},
+        "montage_sources": [
+            {"source_type": source_by_key[k]["source_type"], "source_id": source_by_key[k]["source_id"]}
+            for k in m_keys
+        ],
+        "hook_start": round(h_start, 2),
+        "hook_duration": h_dur,
+        "snap_hook_to_dialogue": snap_dialogue,
+        "keep_hook_speech": bool(raw.get("keep_hook_speech", True)),
+        "burn_hook_transcript": bool(raw.get("burn_hook_transcript", True)),
+        "isolate_vocals": bool(raw.get("isolate_vocals", True)),
+        "hook_caption": hook_caption,
+        "hook_caption_style": cap_style,
+        "track_id": track_id,
+        "hook_music_volume": hook_mvol,
+        "edit_music_volume": edit_mvol,
+        "target_shots": target_shots,
+        "channel_tag": channel_tag,
+        "channel_tag_mode": tag_mode,
+        "model": cfg["model"],
+        "prompt": prompt_text,
+    }
+

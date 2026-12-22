@@ -1512,7 +1512,7 @@ def render_montage(
     }
 
 
-def install_montage(app, store, data: Path, persist_clip, public_clip):
+def install_montage(app, store, data: Path, persist_clip, public_clip, vault=None):
     """Install CutVelo Multi-Clip Montage Builder API routes onto the Flask app."""
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="montage")
     jobs: dict[str, dict] = {}
@@ -1765,3 +1765,144 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
             if not j:
                 return jsonify(ok=False, error="Montage job not found."), 404
             return jsonify(ok=True, **j)
+
+    @app.post("/api/montage/ai-direct")
+    def montage_ai_direct_route():
+        """AI Director: turn a plain-English edit prompt into a complete Montage plan (and optional auto-render)."""
+        from background_music import list_tracks, get_track
+        from groq_ai import plan_edit_from_prompt
+
+        body = request.get_json(silent=True) or {}
+        user_prompt = str(body.get("prompt") or "").strip()
+        auto_render = bool(body.get("auto_render", False))
+
+        inputs_map = list_montage_inputs(store)
+        all_inputs = list(inputs_map.get("studio") or []) + list(inputs_map.get("clips") or [])
+        if not all_inputs:
+            raise ValueError("Upload at least one video in Studio or Library first so AI Director has footage.")
+
+        # Build compact timestamped transcript excerpts for Groq so it can pick exact dialogue windows
+        snippets: dict[str, str] = {}
+        for item in all_inputs[:10]:
+            if not item.get("has_transcript"):
+                continue
+            resolved = resolve_input_source(store, item["source_type"], item["source_id"])
+            cues = (resolved or {}).get("cues") or []
+            if cues:
+                parts_txt = []
+                for c in cues[:24]:
+                    if isinstance(c, dict) and str(c.get("text") or "").strip():
+                        parts_txt.append(f"[{float(c.get('start') or 0):.1f}s] {str(c.get('text')).strip()}")
+                if parts_txt:
+                    snippets[f"{item['source_type']}:{item['source_id']}"] = " ".join(parts_txt)[:380]
+
+        tracks = [
+            {
+                "id": t["id"],
+                "name": t.get("title") or t.get("name") or t["id"],
+                "duration": t.get("duration", 0),
+                "category": t.get("category", "Music"),
+            }
+            for t in list_tracks(data)
+        ]
+
+        plan = plan_edit_from_prompt(
+            vault=vault,
+            user_prompt=user_prompt,
+            inputs=all_inputs,
+            tracks=tracks,
+            styles=MONTAGE_STYLES,
+            transcript_snippets=snippets,
+        )
+
+        # Resolve song drop & scan cinematic shots right away so the plan is immediately render-ready
+        style_id = plan["style"]
+        pacing_mode = plan["pacing_mode"]
+        hook_ref = plan["hook_source"]
+        hook_src = resolve_input_source(store, hook_ref["source_type"], hook_ref["source_id"])
+        montage_srcs = []
+        for ref in plan["montage_sources"][:10]:
+            s_obj = resolve_input_source(store, ref["source_type"], ref["source_id"])
+            if s_obj:
+                montage_srcs.append(s_obj)
+        if not montage_srcs and hook_src:
+            montage_srcs = [hook_src]
+
+        song_info = None
+        beat_sec = 0.52 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50)
+        if plan.get("track_id"):
+            t = get_track(data, plan["track_id"])
+            if t and t.get("path") and Path(t["path"]).is_file():
+                sa = detect_song_drop(Path(t["path"]))
+                bpm = float(sa.get("bpm") or 120.0)
+                if style_id == "beauty_reflection":
+                    beat_sec = 1.20
+                elif style_id == "noisy_cinema":
+                    beat_sec = round(max(0.38, min(0.55, 60.0 / max(95.0, min(160.0, bpm)))), 3)
+                else:
+                    beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
+                song_info = {
+                    "track_id": t["id"],
+                    "name": t.get("title") or t.get("name") or t["id"],
+                    "song_drop_sec": sa["song_drop_sec"],
+                    "bpm": round(bpm, 1),
+                    "beat_sec": beat_sec,
+                    "reason": sa.get("reason", ""),
+                }
+
+        exclude_win = (
+            hook_src["source_type"],
+            hook_src["source_id"],
+            float(plan["hook_start"]),
+            float(plan["hook_start"]) + float(plan["hook_duration"]),
+        ) if hook_src else None
+        shots = scan_cinematic_shots(
+            montage_srcs,
+            target_shots=int(plan["target_shots"]),
+            beat_sec=beat_sec,
+            exclude_window=exclude_win,
+            thumb_preview=True,
+            pacing_mode=pacing_mode,
+        )
+
+        resp = {
+            "ok": True,
+            "plan": plan,
+            "shots": shots,
+            "song_info": song_info,
+            "beat_sec": beat_sec,
+        }
+
+        if auto_render:
+            render_payload = {
+                **plan,
+                "shots": [
+                    {
+                        "source_type": s["source_type"],
+                        "source_id": s["source_id"],
+                        "start": s["start"],
+                        "duration": s["duration"],
+                    }
+                    for s in shots
+                ],
+                "song_drop_sec": song_info["song_drop_sec"] if song_info else None,
+                "beat_sec": beat_sec,
+            }
+            job_id = uuid.uuid4().hex[:12]
+            with jobs_lock:
+                jobs[job_id] = {
+                    "job_id": job_id,
+                    "status": "running",
+                    "progress": 2,
+                    "step": "AI Director queued render...",
+                    "clip_id": None,
+                    "clip": None,
+                    "error": "",
+                    "created_at": time.time(),
+                }
+            pool.submit(_run_job, job_id, render_payload)
+            resp["job_id"] = job_id
+            return jsonify(resp), 202
+
+        return jsonify(resp), 200
+

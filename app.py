@@ -2811,7 +2811,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     install_studio(app, store, data, import_studio_export, vault=vault)
     from montage_builder import install_montage
-    install_montage(app, store, data, persist, public)
+    install_montage(app, store, data, persist, public, vault=vault)
     install_analytics(app, store, vault, provider_factory)
     install_automatic_analytics(app, store, vault, provider_factory)
     install_campaigns(app, store, vault=vault, drive_sync=drive_sync)
