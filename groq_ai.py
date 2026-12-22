@@ -662,7 +662,8 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
         sp_start = float(hook_item.get("speech_start") or 0.0)
         if h_start >= sp_end - 0.5:
             h_start = round(max(0.0, sp_start), 2)
-        h_dur = round(max(2.5, min(26.0, sp_end - h_start + 0.18)), 2)
+        if (sp_end - h_start) <= 22.0:
+            h_dur = round(max(2.5, min(22.0, sp_end - h_start + 0.18)), 2)
 
     aspect_mode = str(raw.get("aspect_mode") or "full_916").strip().lower()
     if aspect_mode not in ("full_916", "cinema_43"):
