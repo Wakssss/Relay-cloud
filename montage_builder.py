@@ -188,6 +188,31 @@ def resolve_input_source(store, source_type: str, source_id: str) -> dict | None
     return None
 
 
+def _dialogue_bounds(cues: list, total_dur: float) -> tuple[float | None, float | None]:
+    """Return (first_speech_start, last_speech_end) from transcript cues, or (None, None)."""
+    starts: list[float] = []
+    ends: list[float] = []
+    for c in cues or []:
+        if not isinstance(c, dict):
+            continue
+        txt = str(c.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            s0 = max(0.0, float(c.get("start") or 0.0))
+            e0 = max(s0, float(c.get("end") or s0))
+        except Exception:
+            continue
+        if total_dur > 0:
+            s0 = min(s0, total_dur)
+            e0 = min(e0, total_dur)
+        starts.append(s0)
+        ends.append(e0)
+    if not starts or not ends:
+        return None, None
+    return round(min(starts), 2), round(max(ends), 2)
+
+
 def list_montage_inputs(store) -> dict:
     """List all locally available Studio Sources and Library Clips usable in the Montage Builder."""
     studio_items = []
@@ -200,6 +225,7 @@ def list_montage_inputs(store) -> dict:
         if dur < 2.0:
             continue
         cues = src.get("cues") if isinstance(src.get("cues"), list) else []
+        sp_start, sp_end = _dialogue_bounds(cues, dur)
         studio_items.append({
             "source_type": "studio",
             "source_id": str(src["id"]),
@@ -209,6 +235,8 @@ def list_montage_inputs(store) -> dict:
             "height": int(info.get("height") or 720),
             "has_transcript": len(cues) > 0,
             "cue_count": len(cues),
+            "speech_start": sp_start,
+            "speech_end": sp_end,
         })
 
     clip_items = []
@@ -223,6 +251,7 @@ def list_montage_inputs(store) -> dict:
         if dur < 2.0:
             continue
         cues = clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else []
+        sp_start, sp_end = _dialogue_bounds(cues, dur)
         meta = clip.get("metadata") or {}
         clip_items.append({
             "source_type": "clip",
@@ -234,6 +263,8 @@ def list_montage_inputs(store) -> dict:
             "height": int(info.get("height") or 1920),
             "has_transcript": len(cues) > 0,
             "cue_count": len(cues),
+            "speech_start": sp_start,
+            "speech_end": sp_end,
         })
 
     return {"studio": studio_items, "clips": clip_items}
@@ -1011,6 +1042,7 @@ def render_montage(
     aspect_mode: str = "full_916",
     keep_hook_speech: bool = True,
     burn_hook_transcript: bool = True,
+    snap_hook_to_dialogue: bool = False,
     channel_tag: str = "",
     channel_tag_mode: str = "both",
     on_progress=None,
@@ -1041,6 +1073,21 @@ def render_montage(
         raise ValueError("Selected Act 1 speech source was not found.")
     h_start = max(0.0, float(hook_start or 0.0))
     h_dur = max(3.0, min(26.0, float(hook_duration or 12.0)))
+    if snap_hook_to_dialogue:
+        cues = hook_src.get("cues") or []
+        win_end = h_start + h_dur
+        # Find cues inside the requested dialogue window (with 0.5s tolerance for a trailing word)
+        in_win = [
+            float(c.get("end") or 0.0)
+            for c in cues
+            if isinstance(c, dict)
+            and str(c.get("text") or "").strip()
+            and float(c.get("end") or 0.0) > h_start + 0.3
+            and float(c.get("start") or 0.0) <= win_end + 0.5
+        ]
+        if in_win:
+            snapped_end = max(in_win) + 0.18
+            h_dur = round(max(2.5, min(26.0, snapped_end - h_start)), 2)
     if h_start + h_dur > hook_src["duration"]:
         h_dur = max(2.5, hook_src["duration"] - h_start)
     if h_dur < 2.5:
@@ -1630,6 +1677,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip):
                 aspect_mode=str(payload.get("aspect_mode") or "full_916"),
                 keep_hook_speech=True if payload.get("keep_hook_speech") is None else bool(payload.get("keep_hook_speech")),
                 burn_hook_transcript=True if payload.get("burn_hook_transcript") is None else bool(payload.get("burn_hook_transcript")),
+                snap_hook_to_dialogue=bool(payload.get("snap_hook_to_dialogue")),
                 channel_tag=str(payload.get("channel_tag") or ""),
                 channel_tag_mode=str(payload.get("channel_tag_mode") or "both"),
                 on_progress=lambda p, s: update(p, s),
