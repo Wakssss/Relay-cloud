@@ -1775,6 +1775,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
         body = request.get_json(silent=True) or {}
         user_prompt = str(body.get("prompt") or "").strip()
         auto_render = bool(body.get("auto_render", False))
+        influences = body.get("influences") if isinstance(body.get("influences"), list) else []
 
         inputs_map = list_montage_inputs(store)
         all_inputs = list(inputs_map.get("studio") or []) + list(inputs_map.get("clips") or [])
@@ -1813,6 +1814,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             tracks=tracks,
             styles=MONTAGE_STYLES,
             transcript_snippets=snippets,
+            influences=influences,
         )
 
         # Resolve song drop & scan cinematic shots right away so the plan is immediately render-ready

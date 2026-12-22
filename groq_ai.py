@@ -515,8 +515,8 @@ def suggest_titles_unified(vault, clip, cues, scout_refs=None):
     }
 
 
-def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript_snippets=None):
-    """AI Director: turn a plain-English edit description into a validated CutVelo Montage Builder plan via Groq."""
+def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript_snippets=None, influences=None):
+    """AI Director: turn a plain-English edit description (+ optional Scout influences) into a validated CutVelo Montage Builder plan via Groq."""
     prompt_text = " ".join(str(user_prompt or "").split()).strip()
     if len(prompt_text) < 4:
         raise ValueError("Describe the edit you want (e.g. 'Gojo & Geto dialogue with italic captions then drop into the beat').")
@@ -569,6 +569,29 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
         for sid, s in valid_styles.items()
     ]
 
+    clean_influences = []
+    for inf in (influences or [])[:4]:
+        if not isinstance(inf, dict):
+            continue
+        t = " ".join(str(inf.get("title") or "").split()).strip()[:120]
+        if not t:
+            continue
+        plat = str(inf.get("platform") or inf.get("source") or "").strip()[:24]
+        author = str(inf.get("author") or inf.get("channel") or "").strip()[:50]
+        views = str(inf.get("views") or "").strip()[:24]
+        clean_influences.append(
+            f"  - [{plat or 'ref'}] \"{t}\""
+            + (f" by {author}" if author else "")
+            + (f" ({views})" if views else "")
+        )
+    influence_block = (
+        "SCOUT STYLE & SOURCE INFLUENCES SELECTED BY USER (model their hook energy, pacing, aesthetic, caption vibe & title style; mention in 'summary' how you used them):\n"
+        + "\n".join(clean_influences)
+        + "\n\n"
+        if clean_influences
+        else ""
+    )
+
     director_prompt = (
         "You are CutVelo's AI Director. A creator described an edit they want in plain English.\n"
         "Translate their request into a strict CutVelo Montage Builder JSON plan using ONLY the available sources, tracks, and styles below.\n\n"
@@ -589,6 +612,7 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
         "- Pick caption style matching the vibe: 'editorial_italic' or 'cinema_serif' for anime/nostalgia, 'doom_editorial' or 'gothic_aura' for dark/villain/Noisy, 'bold_pop' or 'mint_focus' for hype/creator clips.\n"
         "- Default channel_tag='CUTVELO' and channel_tag_mode='both' unless user specifies a different tag or asks for no tag ('off').\n"
         "- Keep hook_start & hook_duration within the chosen hook_source's duration (hook_duration between 3.0 and 22.0).\n\n"
+        f"{influence_block}"
         f"USER REQUEST:\n{prompt_text}\n\n"
         f"AVAILABLE VIDEO SOURCES:\n{chr(10).join(source_lines)}\n\n"
         f"AVAILABLE MUSIC TRACKS:\n{chr(10).join(track_lines) if track_lines else '  (none — set track_id to null)'}\n\n"
