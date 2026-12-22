@@ -1863,7 +1863,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             target_shots=int(plan["target_shots"]),
             beat_sec=beat_sec,
             exclude_window=exclude_win,
-            thumb_preview=True,
+            thumb_preview=(not auto_render and not _is_render_constrained()),
             pacing_mode=pacing_mode,
         )
 
