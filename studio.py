@@ -1773,15 +1773,20 @@ def install_studio(app, store, data, import_export, vault=None):
         source=get(id)
         folder=root/id/('transcript-'+uuid.uuid4().hex)
         used_groq = False
+        groq_err = ""
         if vault is not None:
             try:
                 from groq_ai import transcribe_via_groq
                 used_groq = transcribe_via_groq(vault, source['video'], folder)
-            except Exception:
+            except Exception as exc:
+                groq_err = str(exc)
                 used_groq = False
         if not used_groq:
             cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'))
-            if not cmd:raise ValueError('Local transcription is unavailable. Save a Groq key or import an SRT.')
+            if not cmd:
+                if groq_err:
+                    raise ValueError(f"Groq Whisper failed: {groq_err}")
+                raise ValueError('No speech detected in audio, or Groq Whisper is unavailable. Check AI Settings or import an SRT.')
             run(cmd,timeout=1800)
         with lock:
             latest=get(id);latest.update(progress_pct=75,progress_stage='Analysing speech & finding hooks...');save(latest)

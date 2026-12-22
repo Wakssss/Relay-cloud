@@ -213,29 +213,31 @@ def transcribe_via_groq(vault, video_path, output_folder):
         return False
 
     with tempfile.TemporaryDirectory() as tmp:
-        mp3_path = Path(tmp) / "audio.mp3"
+        audio_path = Path(tmp) / "audio.m4a"
         proc = subprocess.run(
             [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-i", str(video_path),
-                "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k",
-                str(mp3_path),
+                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "32k",
+                str(audio_path),
             ],
             capture_output=True,
+            text=True,
             timeout=180,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        if proc.returncode != 0 or not mp3_path.is_file():
-            return False
+        if proc.returncode != 0 or not audio_path.is_file() or audio_path.stat().st_size < 512:
+            err_tail = (proc.stderr or "").strip()[-200:]
+            raise ValueError(f"Could not extract audio for Groq Whisper ({err_tail or 'no audio track'}).")
         # Groq audio endpoint supports up to 25 MB per file (~100 min at 32kbps mono)
-        if mp3_path.stat().st_size > 24 * 1024 * 1024:
+        if audio_path.stat().st_size > 24 * 1024 * 1024:
             raise ValueError("Audio exceeds Groq Whisper's 24 MB (~100 min) single-file limit. Trim the VOD or import an SRT.")
 
-        with mp3_path.open("rb") as fp:
+        with audio_path.open("rb") as fp:
             resp = requests.post(
                 f"{GROQ_API_BASE}/audio/transcriptions",
                 headers={"Authorization": f"Bearer {cfg['api_key']}"},
-                files={"file": ("audio.mp3", fp, "audio/mpeg")},
+                files={"file": ("audio.m4a", fp, "audio/mp4")},
                 data={
                     "model": GROQ_WHISPER_MODEL,
                     "response_format": "verbose_json",

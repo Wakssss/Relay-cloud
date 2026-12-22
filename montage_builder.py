@@ -925,7 +925,7 @@ def _shot_video_filter(
             f"{crop_part},{kb},{hdr_core},"
             "colorbalance=rs=0.03:rm=0.02:rh=0.03:bs=0.02:bm=0.01,"
             "eq=contrast=1.15:saturation=1.24:brightness=0.008,unsharp=5:5:0.65:5:5:0.0,"
-            "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,154),(val-154)*2.4,0)',gblur=sigma=14[hg];"
+            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,154),(val-154)*2.4,0)',gblur=sigma=4,scale={out_w}:{out_h}:flags=bilinear[hg];"
             f"[hb][hg]blend=all_mode=screen:all_opacity=0.28,{blur_in},vignette=PI/4.8"
         )
         use_fc = True
@@ -950,7 +950,7 @@ def _shot_video_filter(
             f"{crop_part},{hdr_core},"
             "colorbalance=rs=0.04:rm=0.05:rh=0.06:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
             "eq=contrast=1.12:saturation=1.22:brightness=0.012,unsharp=5:5:0.65:5:5:0.0,"
-            "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,154),(val-154)*2.3,0)',gblur=sigma=14[hg];"
+            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,154),(val-154)*2.3,0)',gblur=sigma=4,scale={out_w}:{out_h}:flags=bilinear[hg];"
             "[hb][hg]blend=all_mode=screen:all_opacity=0.27"
         )
         use_fc = True
