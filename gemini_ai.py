@@ -90,8 +90,10 @@ def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
                 timeout=timeout,
             )
         except requests.RequestException:
+            if idx + 1 < len(candidates):
+                continue
             raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.") from None
-        if resp.status_code == 404 and idx + 1 < len(candidates):
+        if resp.status_code in (404, 503, 429) and idx + 1 < len(candidates):
             continue
         break
     if resp.status_code == 400 or resp.status_code == 403:
