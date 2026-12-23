@@ -347,19 +347,19 @@ def apply_cold_open_to_file(
         badge_info = render_cold_open_badge_png(teaser_text, badge_png, width=width) if str(teaser_text or "").strip() else None
 
         # Video filter:
-        # 1) Cold-open clip slice: punch-zoom 1.0 -> zoom over co_dur, vivid contrast pop, optional teaser pill,
-        #    and 3-frame bright white flash ramp right at the end of the teaser.
-        # 2) Full original clip normalized to same fps/timebase/SAR, with tiny 2-frame white flash decay at 0.00-0.06s.
-        # 3) Clean concat [co_v][main_v] -> [vout].
+        # Use TWO separate inputs: input 0 = seeked cold-open slice (-ss co_start -t co_dur),
+        # input 1 = full main clip. This prevents FFmpeg concat from buffering 300-600 MB of
+        # decoded main-clip frames in RAM while waiting for a single input to seek to co_start!
         z_amt = max(1.02, min(1.16, float(zoom)))
         up_w = int(round(width * z_amt / 2.0)) * 2
         up_h = int(round(height * z_amt / 2.0)) * 2
         flash_st = max(0.2, co_dur - max(0.06, float(flash_dur)))
         flash_span = max(0.05, co_dur - flash_st)
 
-        badge_in_idx = 2 if use_sfx else 1
+        sfx_in_idx = 2 if use_sfx else None
+        badge_in_idx = (3 if use_sfx else 2) if badge_info else None
         fc = [
-            f"[0:v]trim=start={co_start:.3f}:duration={co_dur:.3f},setpts=PTS-STARTPTS,"
+            f"[0:v]setpts=PTS-STARTPTS,"
             f"fps={fps},scale={up_w}:{up_h}:flags=lanczos,crop={width}:{height}:(iw-ow)/2:(ih-oh)/2,setsar=1,"
             f"eq=contrast=1.08:saturation=1.12:brightness='if(gte(t,{flash_st:.3f}),0.65*(t-{flash_st:.3f})/{flash_span:.3f},0.02)':eval=frame[co_base]",
         ]
@@ -372,24 +372,23 @@ def apply_cold_open_to_file(
             co_label = "[co_v]"
 
         fc.append(
-            f"[0:v]setpts=PTS-STARTPTS,fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"[1:v]setpts=PTS-STARTPTS,fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
             f"eq=brightness='if(lt(t,0.08),0.55*(1-t/0.08),0)':eval=frame[main_v]"
         )
         fc.append(f"{co_label}[main_v]concat=n=2:v=1:a=0[vout]")
 
         # Audio filter:
-        # Concat [co_a] (90% with crisp 30ms fade-out) + [main_a] (100% with crisp 25ms fade-in),
-        # then optionally mix synthesized transition SFX aligned so its impact peak hits EXACTLY at t = co_dur!
+        # Concat [co_a] (input 0) + [main_a] (input 1), then optionally mix synthesized transition SFX.
         total_dur = round(co_dur + dur, 3)
 
         fc.append(
-            f"[0:a]atrim=start={co_start:.3f}:duration={co_dur:.3f},asetpts=PTS-STARTPTS,"
+            f"[0:a]asetpts=PTS-STARTPTS,"
             f"aresample={SR},aformat=channel_layouts=stereo,volume=0.88,"
             f"afade=t=in:st=0:d=0.02,afade=t=out:st={max(0.05, co_dur - 0.04):.3f}:d=0.04[co_a]"
         )
         fc.append(
-            f"[0:a]asetpts=PTS-STARTPTS,aresample={SR},aformat=channel_layouts=stereo,"
+            f"[1:a]asetpts=PTS-STARTPTS,aresample={SR},aformat=channel_layouts=stereo,"
             f"afade=t=in:st=0:d=0.025[main_a]"
         )
         if use_sfx:
@@ -398,7 +397,7 @@ def apply_cold_open_to_file(
             fc.append("[co_a][main_a]concat=n=2:v=0:a=1[base_a]")
             sfx_delay_flt = f"adelay={sfx_delay_ms}|{sfx_delay_ms}," if sfx_delay_ms > 0 else ""
             fc.append(
-                f"[1:a]atrim=start={sfx_trim_start:.3f},asetpts=PTS-STARTPTS,"
+                f"[{sfx_in_idx}:a]atrim=start={sfx_trim_start:.3f},asetpts=PTS-STARTPTS,"
                 f"aresample={SR},aformat=channel_layouts=stereo,volume=0.72,{sfx_delay_flt}"
                 f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[sfx_a]"
             )
@@ -415,10 +414,14 @@ def apply_cold_open_to_file(
         temp_out = out_path.parent / f"{out_path.stem}.coldopen.tmp.mp4"
         cloud = _is_cloud()
         preset = "ultrafast" if cloud else "superfast"
-        crf = "21" if cloud else "19"
+        crf = "22" if cloud else "19"
+        cloud_in = ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] if cloud else []
+        cloud_enc = ["-x264-params", "rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1:threads=1:me=dia:subme=1", "-max_muxing_queue_size", "128", "-threads", "1"] if cloud else []
 
         cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            *cloud_in,
+            "-ss", f"{co_start:.3f}", "-t", f"{co_dur:.3f}", "-i", str(src_path),
             "-i", str(src_path),
         ]
         if use_sfx:
@@ -430,6 +433,7 @@ def apply_cold_open_to_file(
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", preset, "-crf", crf,
             "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+            *cloud_enc,
             "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
             "-movflags", "+faststart",
             str(temp_out),
