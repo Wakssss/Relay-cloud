@@ -6,15 +6,15 @@ import re
 import uuid
 import requests
 
-DEFAULT_MODEL = "gemini-2.5-flash"
-ALLOWED_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro")
+DEFAULT_MODEL = "gemini-3.8-flash"
+ALLOWED_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro")
 API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
 def get_config(vault):
     cfg = (vault.get("gemini_config") or {}) if vault else {}
     model = cfg.get("model") or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL
-    if model not in ALLOWED_MODELS:
+    if model not in ALLOWED_MODELS or model in ("gemini-2.5-flash", "gemini-2.5-pro"):
         model = DEFAULT_MODEL
     api_key = (cfg.get("api_key") or os.environ.get("GEMINI_API_KEY") or "").strip()
     return {"api_key": api_key, "model": model}
@@ -54,7 +54,6 @@ def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
         raise ValueError("Save a Gemini API key in Connections & defaults first.")
     if model not in ALLOWED_MODELS:
         model = DEFAULT_MODEL
-    url = f"{API_BASE}/{model}:generateContent"
     parts = [{"text": prompt}]
     for img in (image_parts or [])[:6]:
         if not isinstance(img, dict) or not img.get("b64"):
@@ -75,16 +74,26 @@ def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
             "responseMimeType": "application/json",
         },
     }
-    try:
-        # Key goes in a header, never the URL, so it cannot leak through error text or logs.
-        resp = requests.post(
-            url,
-            headers={"x-goog-api-key": api_key},
-            json=payload,
-            timeout=timeout,
-        )
-    except requests.RequestException:
-        raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.") from None
+    candidates = [model]
+    for fb in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        if fb not in candidates:
+            candidates.append(fb)
+    resp = None
+    for idx, cand in enumerate(candidates):
+        url = f"{API_BASE}/{cand}:generateContent"
+        try:
+            # Key goes in a header, never the URL, so it cannot leak through error text or logs.
+            resp = requests.post(
+                url,
+                headers={"x-goog-api-key": api_key},
+                json=payload,
+                timeout=timeout,
+            )
+        except requests.RequestException:
+            raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.") from None
+        if resp.status_code == 404 and idx + 1 < len(candidates):
+            continue
+        break
     if resp.status_code == 400 or resp.status_code == 403:
         raise ValueError("Gemini API rejected the key or request. Check your API key in Connections & defaults.")
     if resp.status_code == 429:
