@@ -286,3 +286,148 @@ def render_channel_endcard_png(
     canvas = Image.alpha_composite(canvas, txt)
     canvas.save(str(out_path), 'PNG')
     return {'path': str(out_path), 'text': spaced}
+
+
+_STYLE_FONT_FAMILIES = {
+    'doom_editorial': ('Cinzel', True, False),
+    'cinema_serif': ('Cinzel', True, False),
+    'editorial_italic': ('FreeSerif', True, True),
+    'gothic_aura': ('UnifrakturMaguntia', False, False),
+    'cinema': ('FreeSerif', True, True),
+}
+
+
+def _ass_color(spec: str, alpha: int = 0) -> str:
+    """Convert 'white' / 'yellow' / '0xRRGGBB' / '#RRGGBB' into ASS &HAABBGGRR."""
+    s = str(spec or 'white').strip().lower()
+    named = {'white': 'FFFFFF', 'yellow': 'FFE600', 'black': '000000'}
+    hx = named.get(s)
+    if not hx:
+        hx = s.replace('0x', '').replace('#', '')
+        if len(hx) != 6 or not all(c in '0123456789abcdef' for c in hx):
+            hx = 'FFFFFF'
+    r, g, b = hx[0:2].upper(), hx[2:4].upper(), hx[4:6].upper()
+    return f"&H{max(0, min(255, int(alpha))):02X}{b}{g}{r}"
+
+
+def _ass_time(sec: float) -> str:
+    cs = max(0, int(round(float(sec) * 100)))
+    h, rem = divmod(cs, 360000)
+    m, rem = divmod(rem, 6000)
+    s, c = divmod(rem, 100)
+    return f"{h}:{m:02d}:{s:02d}.{c:02d}"
+
+
+def _ass_escape(text: str) -> str:
+    return (
+        str(text or '')
+        .replace('\\', r'\\')
+        .replace('{', r'\{')
+        .replace('}', r'\}')
+        .replace('\n', r'\N')
+    )
+
+
+def build_ass_captions(
+    visual_cues: list[dict],
+    style: str,
+    width: int,
+    height: int,
+    moment: dict | None = None,
+    use_split_screen: bool = False,
+) -> str:
+    """Generate a single ASS subtitle script matching CutVelo's caption styles (1 libass filter vs 100+ drawtext)."""
+    st = str(style or 'clean_reveal').strip().lower()
+    moment = moment or {}
+    scale = width / 1080.0
+    font_name, bold, italic = _STYLE_FONT_FAMILIES.get(st, ('DejaVu Sans', True, False))
+
+    # (base_size, base_color, border, shadow, y_ratio, active_color, box_enabled, box_alpha)
+    presets = {
+        'bold_pop': (64, 'white', 5, 3, 0.67, None, False, 0.55),
+        'mint_focus': (52, 'white', 3, 2, 0.68, '0x83FFBF', False, 0.55),
+        'comic_punch': (64, '0xFFE066', 5, 4, 0.62, None, False, 0.55),
+        'cinema': (44, 'white', 1, 2, 0.78, None, True, 0.50),
+        'doom_editorial': (58, '0xF6FBF8', 2, 4, 0.72, '0x50F0A4', True, 0.36),
+        'cinema_serif': (56, '0xF4F8F6', 2, 4, 0.73, None, False, 0.40),
+        'editorial_italic': (58, '0xF2F4F6', 1, 3, 0.74, None, True, 0.34),
+        'gothic_aura': (64, '0xF4ECE8', 2, 4, 0.72, '0xF24C30', False, 0.40),
+    }
+
+    if st in presets:
+        base_size, base_col, border, shadow, y_ratio, active_col, box_on, box_alpha = presets[st]
+    elif st in DYNAMIC_STYLES:
+        base_size = 62
+        base_col = 'white'
+        border = 5
+        shadow = 3
+        y_ratio = 0.72 if use_split_screen else 0.68
+        active_col = '0xFFE600' if st in ACTIVE_HIGHLIGHT_STYLES else None
+        box_on, box_alpha = False, 0.45
+    else:
+        base_size = float(moment.get('caption_size', 48))
+        base_col = str(moment.get('caption_color', 'white'))
+        border = 3
+        shadow = 2
+        y_ratio = float(moment.get('caption_y', 72 if use_split_screen else 58.33)) / 100.0
+        active_col = None
+        box_on, box_alpha = True, 0.45
+
+    primary = _ass_color(base_col, 0)
+    outline_col = _ass_color('black', 20)
+    back_alpha = int(round((1.0 - box_alpha) * 255)) if box_on else 120
+    back_col = _ass_color('black', back_alpha)
+    border_style = 3 if box_on else 1
+    out_px = max(1.0, round(border * scale, 1))
+    sh_px = max(1.0, round(shadow * scale, 1))
+    default_fs = max(18, int(round(base_size * scale)))
+
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {width}",
+        f"PlayResY: {height}",
+        "ScaledBorderAndShadow: yes",
+        "WrapStyle: 2",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        (
+            f"Style: Default,{font_name},{default_fs},{primary},{primary},{outline_col},{back_col},"
+            f"{-1 if bold else 0},{-1 if italic else 0},0,0,100,100,0,0,{border_style},{out_px},{sh_px},5,36,36,24,1"
+        ),
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+
+    cx = width // 2
+    cy = int(round(height * y_ratio))
+    active_ass = _ass_color(active_col, 0) if (active_col and st in ACTIVE_HIGHLIGHT_STYLES) else None
+
+    for cue in visual_cues:
+        start_s = float(cue.get('start', 0.0))
+        end_s = float(cue.get('end', start_s + 0.1))
+        if end_s <= start_s:
+            continue
+        raw_text = str(cue.get('text') or '')
+        longest = max((len(ln) for ln in raw_text.splitlines()), default=1)
+        if st in presets:
+            fs = min(base_size, 900.0 / max(1, longest) / 0.68) * scale
+        elif st in DYNAMIC_STYLES:
+            fs = min(62.0, 900.0 / max(1, longest) / 0.64) * scale
+        else:
+            fs = base_size * scale
+        fs_int = max(16, int(round(fs)))
+        override = f"{{\\an5\\pos({cx},{cy})\\fs{fs_int}}}"
+
+        if active_ass and cue.get('active_text'):
+            prefix = _ass_escape(cue.get('prefix') or '')
+            active = _ass_escape(cue.get('active_text') or '')
+            body = f"{override}{prefix}{{\\1c{active_ass}}}{active}{{\\1c{primary}}}"
+        else:
+            body = f"{override}{_ass_escape(raw_text)}"
+        lines.append(f"Dialogue: 0,{_ass_time(start_s)},{_ass_time(end_s)},Default,,0,0,0,,{body}")
+
+    return "\n".join(lines) + "\n"
+

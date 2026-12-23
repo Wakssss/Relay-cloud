@@ -230,7 +230,7 @@ def _shot_step_expr(shots, window_ratio):
     return expr
 
 
-def dynamic_crop_filter(width, height, keyframes, default_crop_x=50, shots=None):
+def dynamic_crop_filter(width, height, keyframes, default_crop_x=50, shots=None, allow_wide_overlay=True):
     """
     Build an FFmpeg scale+crop filtergraph.
     - When shot-cut metadata (`shots`) is supplied: snaps cleanly on camera cuts, and uses a sleek
@@ -245,7 +245,7 @@ def dynamic_crop_filter(width, height, keyframes, default_crop_x=50, shots=None)
     if shot_list:
         tight_ratio = (width / float(max(1, height))) / (16.0 / 9.0)
         tight_expr = _shot_step_expr(shot_list, tight_ratio)
-        wide_shots = [sh for sh in shot_list if sh.get("mode") == "wide"]
+        wide_shots = [sh for sh in shot_list if sh.get("mode") == "wide"] if allow_wide_overlay else []
 
         if not wide_shots:
             if len(shot_list) <= 1:

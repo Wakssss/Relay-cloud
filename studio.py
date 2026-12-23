@@ -567,10 +567,14 @@ def render_pair(source, moment, folder, with_captions=True):
                 silence_note = f"Silence trim removed {orig_len - kept_len:.1f}s of dead air across {len(segments)} speech segment(s)."
                 if dropped:
                     silence_note += " Timed " + ", ".join(dropped) + " were skipped because trimming changes the timeline."
+        low_ram_cloud = _is_low_ram_cloud()
         quality=export_quality(inspect_source(source['video']))
         from render_enhancements import settings as enhancement_settings,filters as enhancement_filters
-        req_fps = 30 if int(moment.get('fps') or 60) < 60 else 60
-        finishing=enhancement_settings({**(moment.get('finishing') or {}), 'fps': req_fps},source.get('campaign'))
+        req_fps = 30 if (low_ram_cloud or int(moment.get('fps') or 60) < 60) else 60
+        fin_in = {**(moment.get('finishing') or {}), 'fps': req_fps}
+        if low_ram_cloud:
+            fin_in['optical_flow'] = False
+        finishing=enhancement_settings(fin_in,source.get('campaign'))
         quality.update(frame_rate=str(req_fps),finishing=finishing)
         width,height=quality['width'],quality['height']
         canvas_scale=width/1080
@@ -612,34 +616,43 @@ def render_pair(source, moment, folder, with_captions=True):
             if not font:
                 raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
             shutil.copyfile(font, folder / "caption-font.ttf")
-            font_cache = {}
-            for i, cue in enumerate(visual_cues):
-                (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
-                size=moment.get('caption_size',48)*canvas_scale;color=moment.get('caption_color','white');y=height*moment.get('caption_y',72 if use_split_screen else 58.33)/100
-                appearance=f'fontsize={size}:fontcolor={color}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}'
-                dyn_y=f'{height*(0.72 if use_split_screen else 0.68)}-(text_h/2)'
-                if style in DYNAMIC_STYLES:
-                    size=min(62,900/max(1,len(cue['text']))/0.64)*canvas_scale
-                    border_w=max(2,round(5*canvas_scale))
-                    sh_x=max(1,round(3*canvas_scale));sh_y=max(2,round(4*canvas_scale))
-                    appearance=f'fontsize={size}:fontcolor=white:borderw={border_w}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={sh_x}:shadowy={sh_y}:box=0:x=(w-text_w)/2:y={dyn_y}'
-                preset=preset_appearance(style,cue['text'],width,height)
-                if preset:appearance=preset['filter'];size=preset['size']
-                caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-{i}.txt:expansion=none:{appearance}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
-                if style in ACTIVE_HIGHLIGHT_STYLES:
-                    from PIL import ImageFont
-                    active=cue.get('active_text',cue['text'])
-                    (folder/f'caption-active-{i}.txt').write_text(active,encoding='utf-8')
-                    pt_size = round(size)
-                    face = font_cache.get(pt_size)
-                    if face is None:
-                        face = ImageFont.truetype(str(font), pt_size)
-                        font_cache[pt_size] = face
-                    x=width/2-float(face.getlength(cue['text']))/2+float(face.getlength(cue.get('prefix','')))
-                    active_y=preset['y'] if preset else dyn_y
-                    active_color=preset['active_color'] if preset else '0xFFE600'
-                    active_bw=max(2,round(5*canvas_scale)) if not preset else max(1,round(3*canvas_scale))
-                    caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-active-{i}.txt:expansion=none:fontsize={size}:fontcolor={active_color}:borderw={active_bw}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={max(1,round(3*canvas_scale))}:shadowy={max(2,round(4*canvas_scale))}:box=0:x={x}:y={active_y}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
+            if low_ram_cloud:
+                # Single libass filter (~12 MB RAM) instead of 60-130 chained drawtext filters (~200-300 MB RAM)
+                from caption_styles import build_ass_captions
+                ass_text = build_ass_captions(
+                    visual_cues, style, width, height, moment=moment, use_split_screen=use_split_screen
+                )
+                (folder / "captions.ass").write_text(ass_text, encoding="utf-8")
+                caption_filter.append("subtitles=captions.ass:fontsdir=.")
+            else:
+                font_cache = {}
+                for i, cue in enumerate(visual_cues):
+                    (folder / f"caption-{i}.txt").write_text(cue["text"], encoding="utf-8")
+                    size=moment.get('caption_size',48)*canvas_scale;color=moment.get('caption_color','white');y=height*moment.get('caption_y',72 if use_split_screen else 58.33)/100
+                    appearance=f'fontsize={size}:fontcolor={color}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}'
+                    dyn_y=f'{height*(0.72 if use_split_screen else 0.68)}-(text_h/2)'
+                    if style in DYNAMIC_STYLES:
+                        size=min(62,900/max(1,len(cue['text']))/0.64)*canvas_scale
+                        border_w=max(2,round(5*canvas_scale))
+                        sh_x=max(1,round(3*canvas_scale));sh_y=max(2,round(4*canvas_scale))
+                        appearance=f'fontsize={size}:fontcolor=white:borderw={border_w}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={sh_x}:shadowy={sh_y}:box=0:x=(w-text_w)/2:y={dyn_y}'
+                    preset=preset_appearance(style,cue['text'],width,height)
+                    if preset:appearance=preset['filter'];size=preset['size']
+                    caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-{i}.txt:expansion=none:{appearance}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
+                    if style in ACTIVE_HIGHLIGHT_STYLES:
+                        from PIL import ImageFont
+                        active=cue.get('active_text',cue['text'])
+                        (folder/f'caption-active-{i}.txt').write_text(active,encoding='utf-8')
+                        pt_size = round(size)
+                        face = font_cache.get(pt_size)
+                        if face is None:
+                            face = ImageFont.truetype(str(font), pt_size)
+                            font_cache[pt_size] = face
+                        x=width/2-float(face.getlength(cue['text']))/2+float(face.getlength(cue.get('prefix','')))
+                        active_y=preset['y'] if preset else dyn_y
+                        active_color=preset['active_color'] if preset else '0xFFE600'
+                        active_bw=max(2,round(5*canvas_scale)) if not preset else max(1,round(3*canvas_scale))
+                        caption_filter.append(f"drawtext=fontfile=caption-font.ttf:textfile=caption-active-{i}.txt:expansion=none:fontsize={size}:fontcolor={active_color}:borderw={active_bw}:bordercolor=black@0.95:shadowcolor=black@0.75:shadowx={max(1,round(3*canvas_scale))}:shadowy={max(2,round(4*canvas_scale))}:box=0:x={x}:y={active_y}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'")
         tail = ","+enhancement_filters(finishing)+(","+",".join(caption_filter) if caption_filter else "")
         music=moment.get('music')
         if music:
@@ -664,15 +677,25 @@ def render_pair(source, moment, folder, with_captions=True):
             reframe = analyze_crop(source['video'], moment['start'], moment['end'])
             keyframes = reframe.get('keyframes') or []
             shots = reframe.get('shots') or []
-            has_wide_shots = any(sh.get('mode') == 'wide' for sh in shots)
-            crop = dynamic_crop_filter(width, height, keyframes, crop_x, shots=shots)
+            has_wide_shots = (not low_ram_cloud) and any(sh.get('mode') == 'wide' for sh in shots)
+            crop = dynamic_crop_filter(width, height, keyframes, crop_x, shots=shots, allow_wide_overlay=not low_ram_cloud)
             (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
-            wide_cnt = sum(1 for sh in shots if sh.get('mode') == 'wide')
+            wide_cnt = sum(1 for sh in shots if sh.get('mode') == 'wide') if not low_ram_cloud else 0
             warnings.append(
                 f"Scene-cut auto-reframe applied ({len(shots) or len(keyframes)} shot(s), {wide_cnt} wide-action punch-out(s), median X={reframe['crop_x']}%)."
             )
-        fitted = "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25:steps=2[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
-        fitted=fitted.replace("1080:1920",f"{width}:{height}")
+            try:
+                from streamer_cover import release_memory
+                release_memory()
+            except Exception:
+                pass
+        bw, bh = max(90, (width // 4) // 2 * 2), max(160, (height // 4) // 2 * 2)
+        fitted = (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=bilinear,crop={bw}:{bh},gblur=sigma=6,scale={width}:{height}:flags=bilinear[blur];"
+            f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease[front];"
+            f"[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
+        )
         if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
         if finishing.get("optical_flow"):warnings.append("Optical flow generates intermediate frames; review faces, fast motion and cuts for warping. CPU rendering can be slow.")
         if finishing.get("smart_hdr"):warnings.append("Adaptive HDR-style enhancement is SDR colour/contrast processing, not true HDR. Review highlights and skin tones.")
@@ -742,12 +765,18 @@ def render_pair(source, moment, folder, with_captions=True):
                     clip_dur = max(0.5, float(moment['end']) - float(moment['start']))
                     hook_dur = float(moment.get('hook_banner_duration', 2.9))
                     if not moment.get('hook_banner_persist') and clip_dur > hook_dur + 1.2:
-                        fade_st = max(0.8, hook_dur - 0.30)
-                        hook_banner_filter = (
-                            f"[pre_hb];movie=hook-banner.png,loop=-1:size=1,setpts=N/({req_fps}*TB),format=rgba,"
-                            f"fade=t=out:st={fade_st:.2f}:d=0.30:alpha=1[hb];"
-                            f"[pre_hb][hb]overlay=(W-w)/2:{banner_y}:shortest=1:enable='lte(t,{hook_dur + 0.05:.2f})'"
-                        )
+                        if low_ram_cloud:
+                            hook_banner_filter = (
+                                f"[pre_hb];movie=hook-banner.png[hb];"
+                                f"[pre_hb][hb]overlay=(W-w)/2:{banner_y}:enable='lte(t,{hook_dur:.2f})'"
+                            )
+                        else:
+                            fade_st = max(0.8, hook_dur - 0.30)
+                            hook_banner_filter = (
+                                f"[pre_hb];movie=hook-banner.png,loop=-1:size=1,setpts=N/({req_fps}*TB),format=rgba,"
+                                f"fade=t=out:st={fade_st:.2f}:d=0.30:alpha=1[hb];"
+                                f"[pre_hb][hb]overlay=(W-w)/2:{banner_y}:shortest=1:enable='lte(t,{hook_dur + 0.05:.2f})'"
+                            )
                     else:
                         hook_banner_filter = f"[pre_hb];movie=hook-banner.png[hb];[pre_hb][hb]overlay=(W-w)/2:{banner_y}"
             except Exception:
@@ -767,16 +796,17 @@ def render_pair(source, moment, folder, with_captions=True):
                 eff_extra = list(extra)
                 if codec == "libx264":
                     if cloud:
-                        eff_extra = ["-preset", "ultrafast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=4:sync-lookahead=0:bframes=0:ref=1:threads=1"]
+                        eff_extra = ["-preset", "ultrafast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1:threads=1:me=dia:subme=1"]
                     maxrate = "6M" if cloud else quality['video_bitrate']
                     bufsize = "10M" if cloud else quality['video_bitrate']
                     rate_args = ["-maxrate", maxrate, "-bufsize", bufsize]
                 else:
                     rate_args = ["-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate']]
-                in_threads = ["-threads", "1"] if cloud else []
+                in_threads = ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] if cloud else []
+                mux_cap = ["-max_muxing_queue_size", "128"] if cloud else []
                 fr = str(fps_override or quality['frame_rate'])
                 cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *in_threads, "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
-                       "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", fr, "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", "-threads", threads]
+                       "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", fr, "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", *mux_cap, "-threads", threads]
                 if source["info"]["audio"]:
                     cmd += ["-af", "alimiter=limit=0.89:level=false"]
                 if events or music:
@@ -2173,7 +2203,8 @@ def install_studio(app, store, data, import_export, vault=None):
             export['moment']['caption_style']=reserve_caption_style(store) if with_captions else caption_style
             policy=zoom_policy(source)
             from render_enhancements import settings as enhancement_settings
-            export['fps'] = 60 if int(body.get('fps') or 60) >= 60 else 30
+            low_ram = _is_low_ram_cloud()
+            export['fps'] = 30 if (low_ram or int(body.get('fps') or 60) < 60) else 60
             export['moment']['fps'] = export['fps']
             export['moment']['finishing']=enhancement_settings({**body, 'fps': export['fps']},source.get('campaign'))
             requested_zooms=body.get('zoom_cuts',policy['default_on']) is True
@@ -2227,7 +2258,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 export['campaign']=source['campaign']
                 export['variants']=['fit'] if source['campaign']['layout']=='fit' else ['crop','fit']
             auto_send = bool(body.get('auto_send_to_library'))
-            if os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+            if (low_ram or (os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send)) and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
                 export['moment'].setdefault('render_variant', 'crop')
                 export['variants'] = ['crop']
             if body.get('caption_style') in ALL_STYLES and body.get('explicit_caption_style'):
