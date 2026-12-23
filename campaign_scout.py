@@ -86,6 +86,8 @@ def categorize_url(url):
         return "audio"
     if any(low.endswith(ext) for ext in (".png", ".webp", ".svg")) or "logo" in low or "overlay" in low:
         return "overlays"
+    if "f.io/" in low or "frame.io/" in low:
+        return "frameio"
     return "other"
 
 
@@ -93,6 +95,8 @@ def _is_importable_source_url(url, kind):
     p = urllib.parse.urlsplit(url)
     host = (p.hostname or "").lower()
     path = p.path or ""
+    if kind == "frameio" or host in ("f.io", "frame.io", "next.frame.io", "app.frame.io"):
+        return bool(path and path != "/")
     if kind == "youtube":
         if host == "youtu.be":
             return bool(re.match(r"^/[A-Za-z0-9_-]{11}(?:/|$)", path))

@@ -25,7 +25,7 @@ def extract_first_url(raw):
             url = "https://" + url[7:]
         return url
     m_bare = re.search(
-        r"(?:(?:www\.|m\.|vm\.|vt\.|music\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|drive\.google\.com|dropbox\.com)/[^\s)\]\"'<>]+)",
+        r"(?:(?:www\.|m\.|vm\.|vt\.|music\.|next\.|app\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|drive\.google\.com|dropbox\.com|frame\.io|f\.io)/[^\s)\]\"'<>]+)",
         text,
         re.IGNORECASE,
     )
@@ -188,6 +188,19 @@ def discover_campaign_sources(plan):
                 "url": u,
                 "downloadable": True,
                 "note": "Dropbox shared video",
+            })
+            continue
+
+        # 3b. Frame.io share link (f.io/... or next.frame.io/share/...)
+        if host in ("f.io", "frame.io", "next.frame.io", "app.frame.io") and path and path != "/":
+            add({
+                "id": f"frameio:{u}",
+                "title": "Frame.io campaign master",
+                "filename": "frameio-source.mp4",
+                "kind": "frameio_share",
+                "url": u,
+                "downloadable": True,
+                "note": "Frame.io shared video",
             })
             continue
 
@@ -452,6 +465,63 @@ def _trim_downloaded_file(path, start_sec, end_sec):
         tmp.unlink(missing_ok=True)
 
 
+def _resolve_frameio_share(url):
+    """Resolve an f.io or next.frame.io/share/<uuid> link into (filename, direct_mp4_url)."""
+    import base64
+
+    target = str(url or "").strip()
+    m_share = re.search(r"/share/([0-9a-f-]{32,36})", target, re.I)
+    if not m_share:
+        resp = requests.get(target, headers={"User-Agent": UA}, allow_redirects=True, timeout=(10, 15))
+        m_share = re.search(r"/share/([0-9a-f-]{32,36})", resp.url or "", re.I)
+    if not m_share:
+        raise ValueError("Could not resolve Frame.io share ID from this link.")
+    share_id = m_share.group(1)
+    b64 = base64.b64encode(share_id.encode("utf-8")).decode("ascii")
+    query = (
+        f'{{ share(shareId: "{share_id}") {{ id assets(page: {{first: 10}}) {{ nodes {{ '
+        "id name __typename ... on VideoAsset { media { original { downloadUrl } videoTranscodes { downloadUrl } } } "
+        "} } } }"
+    )
+    gql = requests.post(
+        "https://api.frame.io/graphql",
+        json={"query": query},
+        headers={
+            "Content-Type": "application/json",
+            "Origin": "https://next.frame.io",
+            "User-Agent": UA,
+            "apollographql-client-name": "next-web-app",
+            "x-frameio-share-authentication": b64,
+            "x-frameio-secure-media": "true",
+        },
+        timeout=(10, 20),
+    )
+    if not gql.ok:
+        raise ValueError(f"Frame.io share lookup failed (HTTP {gql.status_code}).")
+    payload = gql.json()
+    if payload.get("errors"):
+        raise ValueError(f"Frame.io share error: {payload['errors'][0].get('message', 'permission denied')}")
+    nodes = (((payload.get("data") or {}).get("share") or {}).get("assets") or {}).get("nodes") or []
+    for n in nodes:
+        if n.get("__typename") != "VideoAsset":
+            continue
+        media = n.get("media") or {}
+        dl_url = None
+        for tc in (media.get("videoTranscodes") or []):
+            u = str((tc or {}).get("downloadUrl") or "")
+            if ".mp4" in u and ("1080" in u or "720" in u):
+                dl_url = u
+                break
+        if not dl_url:
+            dl_url = str(((media.get("original") or {}).get("downloadUrl")) or "")
+        if dl_url:
+            name = str(n.get("name") or "frameio-source.mp4").strip()
+            if not any(name.lower().endswith(ext) for ext in VIDEO_EXTS):
+                name += ".mp4"
+            return name, dl_url
+    raise ValueError("No downloadable video asset found in this Frame.io share.")
+
+
 def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=None, end_sec=None, progress_cb=None):
     """Download a discovered source video to *dest_path*, optionally cutting a [start_sec, end_sec] section."""
     dest = Path(dest_path)
@@ -459,6 +529,17 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
     if start_sec is not None and end_sec is not None and end_sec <= start_sec:
         raise ValueError("End time must be after Start time.")
     try:
+        if kind == "frameio_share":
+            if progress_cb:
+                progress_cb(12, "Resolving Frame.io campaign master...")
+            _, dl_url = _resolve_frameio_share(item["url"])
+            _stream_download(dl_url, dest, max_bytes, progress_cb=progress_cb)
+            if start_sec is not None or end_sec is not None:
+                if progress_cb:
+                    progress_cb(42, "Trimming requested timestamp range...")
+                _trim_downloaded_file(dest, start_sec, end_sec)
+            return dest.stat().st_size
+
         if kind == "gdrive_file":
             fid = item.get("file_id")
             if not fid or not re.fullmatch(r"[A-Za-z0-9_-]{15,}", fid):
