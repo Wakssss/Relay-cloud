@@ -174,12 +174,35 @@ def inspect_source(path):
             "audio": any(s["codec_type"] == "audio" for s in data["streams"])}
 
 
+def _is_low_ram_cloud() -> bool:
+    """Return True when running on a RAM-constrained cloud container (e.g. Render 512MB free tier)."""
+    if os.name == "nt":
+        return False
+    if str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    if not (os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN")):
+        return False
+    try:
+        for cg in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            p = Path(cg)
+            if p.is_file():
+                raw = p.read_text().strip()
+                if raw.isdigit() and int(raw) < 1_500_000_000:
+                    return True
+    except Exception:
+        pass
+    return bool(os.environ.get("RENDER"))
+
+
 def export_quality(info):
     try:
         rate=Fraction(str(info.get('frame_rate','30/1')))
         if rate<=0:rate=Fraction(30)
     except (ValueError,ZeroDivisionError):rate=Fraction(30)
     # Shared Shorts/Reels delivery profile. Preserve common and fractional source rates.
+    if _is_low_ram_cloud():
+        rate=max(Fraction(23),min(Fraction(30),rate))
+        return {'width':720,'height':1280,'video_bitrate':'6M','audio_bitrate':'192k','frame_rate':str(rate)}
     rate=max(Fraction(23),min(Fraction(60),rate))
     is_4k=(
         min(info.get('width',0),info.get('height',0))>=2160
@@ -744,9 +767,9 @@ def render_pair(source, moment, folder, with_captions=True):
                 eff_extra = list(extra)
                 if codec == "libx264":
                     if cloud:
-                        eff_extra = ["-preset", "superfast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1"]
-                    maxrate = "10M" if cloud else quality['video_bitrate']
-                    bufsize = "14M" if cloud else quality['video_bitrate']
+                        eff_extra = ["-preset", "ultrafast", "-crf", "22", "-profile:v", "high", "-x264-params", "rc-lookahead=4:sync-lookahead=0:bframes=0:ref=1:threads=1"]
+                    maxrate = "6M" if cloud else quality['video_bitrate']
+                    bufsize = "10M" if cloud else quality['video_bitrate']
                     rate_args = ["-maxrate", maxrate, "-bufsize", bufsize]
                 else:
                     rate_args = ["-b:v", quality['video_bitrate'], "-maxrate", quality['video_bitrate'], "-bufsize", quality['video_bitrate']]
