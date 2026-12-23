@@ -2127,12 +2127,14 @@ def install_studio(app, store, data, import_export, vault=None):
             if caption_style not in ALL_STYLES:raise ValueError('Choose a valid caption style.')
             check_campaign(source.get('campaign'),moment,with_captions)
             plan=source.get('campaign')
+            topic_warn = None
             if plan and plan.get('topics'):
                 speech=' '.join(c['text'] for c in source.get('cues',[]) if c['start']<moment['end'] and c['end']>moment['start'])
-                if not topic_match(speech,plan) and not topic_match(source.get('filename',''),plan):raise ValueError('The selected speech has no campaign topic matches. Review the campaign brief and choose relevant footage before rendering.')
+                if not topic_match(speech,plan) and not topic_match(source.get('filename',''),plan):
+                    topic_warn = 'Speech did not literally mention campaign keywords (allowed — double-check clip fits the brief).'
             if with_captions and not source.get("cues"): raise ValueError("Transcribe or import an SRT first, or turn captions off.")
             if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES: raise ValueError("Free at least 250 MB before rendering.")
-            export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"variants":["crop","fit"],"captions":with_captions,"editorial_review":editorial_review,"warnings":[],"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
+            export={"id":uuid.uuid4().hex,"state":"rendering","moment":dict(moment),"variants":["crop","fit"],"captions":with_captions,"editorial_review":editorial_review,"warnings":([topic_warn] if topic_warn else []),"engagement_features":features(moment,source.get('cues',[])),"engagement_feature_kind":"transcript" if source.get('cues') else "metadata_only"}
             # Auto-snap start/end once to avoid slicing mid-word across a subtitle cue (without cascading).
             if source.get("cues"):
                 cues_sorted = sorted(source["cues"], key=lambda c: float(c.get("start", 0.0)))
