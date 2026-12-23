@@ -502,15 +502,38 @@ def _resolve_frameio_share(url):
     if payload.get("errors"):
         raise ValueError(f"Frame.io share error: {payload['errors'][0].get('message', 'permission denied')}")
     nodes = (((payload.get("data") or {}).get("share") or {}).get("assets") or {}).get("nodes") or []
+    prefer_720 = bool(os.environ.get("RENDER")) and str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() not in ("1", "true", "yes")
+    order = ("h264_720", "h264_1080_best", "h264_540") if prefer_720 else ("h264_1080_best", "h264_720", "h264_540")
     for n in nodes:
         if n.get("__typename") != "VideoAsset":
             continue
         media = n.get("media") or {}
-        dl_url = None
+        by_preset = {}
         for tc in (media.get("videoTranscodes") or []):
             u = str((tc or {}).get("downloadUrl") or "")
-            if ".mp4" in u and ("1080" in u or "720" in u):
-                dl_url = u
+            if not u:
+                continue
+            # Decode JWT token in stream-download.frame.io URLs to identify exact H.264 tier
+            m_tok = re.search(r"[?&]token=([^&]+)", u)
+            if m_tok:
+                try:
+                    parts = m_tok.group(1).split(".")
+                    if len(parts) >= 2:
+                        pad = parts[1] + "=" * (-len(parts[1]) % 4)
+                        tok_json = base64.urlsafe_b64decode(pad.encode("ascii")).decode("utf-8", errors="ignore")
+                        for preset in ("h264_2160", "h264_1080_best", "h264_720", "h264_540", "h264_360"):
+                            if preset in tok_json and preset not in by_preset:
+                                by_preset[preset] = u
+                except Exception:
+                    pass
+            elif ".mp4" in u and "1080" in u and "h264_1080_best" not in by_preset:
+                by_preset["h264_1080_best"] = u
+            elif ".mp4" in u and "720" in u and "h264_720" not in by_preset:
+                by_preset["h264_720"] = u
+        dl_url = None
+        for preset in order:
+            if by_preset.get(preset):
+                dl_url = by_preset[preset]
                 break
         if not dl_url:
             dl_url = str(((media.get("original") or {}).get("downloadUrl")) or "")
