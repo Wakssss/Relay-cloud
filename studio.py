@@ -742,19 +742,30 @@ def render_pair(source, moment, folder, with_captions=True):
             try:
                 from streamer_cover import render_hook_banner_png
                 from title_suggestions import best_title, short_video_hook
+                _junk_hook_re = re.compile(
+                    r"^(?:frameio[-_\s]*source|frame\.?io|imported[-_\s]*source|campaign[-_\s]*source|source|video|clip|download|upload|untitled|selected\s+moment)$",
+                    re.I,
+                )
+                def _is_junk_hook(txt: str) -> bool:
+                    clean = re.sub(r"\.(?:mp4|mov|mkv|webm|m4v)$", "", str(txt or "").strip(), flags=re.I).strip()
+                    return (not clean) or len(clean) < 4 or bool(_junk_hook_re.match(clean)) or ("frameio" in clean.lower())
+
                 explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
-                if explicit_hook and len(explicit_hook) >= 4:
+                if explicit_hook and not _is_junk_hook(explicit_hook):
                     banner_text = short_video_hook(explicit_hook)
                 else:
+                    safe_fn = '' if _is_junk_hook(source.get('filename', '')) else source.get('filename', '')
                     pseudo_clip = {
-                        'filename': source.get('filename', ''),
-                        'metadata': {'youtube_title': moment.get('hook', ''), 'description': moment.get('hook', '')},
+                        'filename': safe_fn,
+                        'metadata': {'youtube_title': '', 'description': ''},
                         'studio_provenance': {'campaign': plan or {}},
                     }
                     rec_title, _, _ = best_title(pseudo_clip, cues)
-                    banner_text = short_video_hook(rec_title)
+                    banner_text = '' if _is_junk_hook(rec_title) else short_video_hook(rec_title)
                 # Strip any non-ASCII glyphs/emojis so Linux fonts never render missing-glyph boxes
                 banner_text = re.sub(r"[^\x20-\x7E]", "", str(banner_text or "")).strip()
+                if _is_junk_hook(banner_text):
+                    banner_text = ""
                 banner_info = render_hook_banner_png(banner_text, folder / 'hook-banner.png', width=width) if banner_text else None
                 if banner_info:
                     if split_seam_y is not None:
@@ -1596,6 +1607,15 @@ def install_studio(app, store, data, import_export, vault=None):
                 if any(s.get("id") != cid and s.get("hash") == digest for s in all_sources()):
                     path.unlink(missing_ok=True)
                     raise ValueError("This video is already in Clip Studio.")
+                resolved_fn = str(item.get("resolved_filename") or "").strip()
+                if not resolved_fn and "frameio-source" in str(latest.get("filename") or "").lower() and plan and plan.get("title"):
+                    safe_ct = re.sub(r"[^A-Za-z0-9 _-]+", "", str(plan["title"])).strip()[:80]
+                    if safe_ct:
+                        resolved_fn = f"{safe_ct}.mp4"
+                if resolved_fn and ("frameio-source" in str(latest.get("filename") or "").lower() or "imported-source" in str(latest.get("filename") or "").lower()):
+                    latest["filename"] = resolved_fn
+                    if not latest.get("source_title"):
+                        latest["source_title"] = Path(resolved_fn).stem
                 latest.update(hash=digest, state="inspecting", progress_pct=45, progress_stage="Inspecting downloaded video...")
                 save(latest)
             inspect(cid)

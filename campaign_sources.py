@@ -555,7 +555,10 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
         if kind == "frameio_share":
             if progress_cb:
                 progress_cb(12, "Resolving Frame.io campaign master...")
-            _, dl_url = _resolve_frameio_share(item["url"])
+            real_name, dl_url = _resolve_frameio_share(item["url"])
+            if real_name and "frameio-source" not in real_name.lower():
+                item["resolved_filename"] = real_name
+                item["title"] = Path(real_name).stem
             _stream_download(dl_url, dest, max_bytes, progress_cb=progress_cb)
             if start_sec is not None or end_sec is not None:
                 if progress_cb:
