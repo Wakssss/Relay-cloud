@@ -771,7 +771,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def local_boundary():
         if request.path in ("/api/health", "/health", "/ping") and request.method in ("GET", "HEAD"):
             return None
-        if request.path.startswith("/api/auth/") and request.method in ("GET", "POST", "OPTIONS"):
+        if request.path.startswith("/api/auth/") and request.method in ("GET", "POST", "DELETE", "OPTIONS"):
             if request.method == "OPTIONS":
                 return ("", 204)
             return None
@@ -1242,6 +1242,14 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         saved_settings.setdefault("active_campaign_id", "")
         saved_settings.setdefault("active_campaign_title", "")
         saved_settings.setdefault("payout_entries", [])
+        saved_settings.setdefault("brand_channel_tag", "")
+        saved_settings.setdefault("brand_channel_tag_mode", "both")
+        saved_settings.setdefault("milestone_alerts_enabled", True)
+        saved_settings.setdefault("analytics_rpm", 1.50)
+        raw_clips = store.clips()
+        if current_user:
+            uid = str(current_user.get("id") or "")
+            raw_clips = [c for c in raw_clips if str(c.get("owner_user_id") or "") == uid]
         return jsonify(
             csrf=csrf,
             settings=saved_settings,
@@ -1261,7 +1269,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 **gemini_status(vault),
                 **get_ai_settings(vault),
             },
-            clips=[public(c) for c in store.clips()],
+            clips=[public(c) for c in raw_clips],
         )
 
     @app.post("/api/ai/config")
@@ -1568,6 +1576,16 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         payout_entries = body.get("payout_entries", prev.get("payout_entries", []))
         if not isinstance(payout_entries, list):
             payout_entries = prev.get("payout_entries", [])
+        brand_tag = str(body.get("brand_channel_tag", prev.get("brand_channel_tag", "")) or "").strip()[:28]
+        brand_mode = str(body.get("brand_channel_tag_mode", prev.get("brand_channel_tag_mode", "both")) or "both").strip().lower()
+        if brand_mode not in ("both", "watermark", "endcard", "off"):
+            brand_mode = "both"
+        milestone_alerts = bool(body.get("milestone_alerts_enabled", prev.get("milestone_alerts_enabled", True)))
+        try:
+            analytics_rpm = float(body.get("analytics_rpm", prev.get("analytics_rpm", 1.50)))
+            analytics_rpm = max(0.0, min(100.0, round(analytics_rpm, 2)))
+        except (TypeError, ValueError):
+            analytics_rpm = float(prev.get("analytics_rpm", 1.50) or 1.50)
         store.save_settings(
             {
                 "backend": "direct",
@@ -1582,6 +1600,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 "active_campaign_id": active_camp_id,
                 "active_campaign_title": active_camp_title,
                 "payout_entries": payout_entries[:200],
+                "brand_channel_tag": brand_tag,
+                "brand_channel_tag_mode": brand_mode,
+                "milestone_alerts_enabled": milestone_alerts,
+                "analytics_rpm": analytics_rpm,
             }
         )
         drive_sync.mark_state_dirty()
@@ -2840,6 +2862,20 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     install_montage(app, store, data, persist, public, vault=vault)
     from user_auth import install_user_auth
     install_user_auth(app, store)
+
+    _orig_store_add = store.add
+    def _scoped_store_add(clip):
+        if isinstance(clip, dict) and not clip.get("owner_user_id"):
+            try:
+                ua = app.extensions.get("user_auth") or {}
+                u = ua.get("resolve_current_user", lambda: None)()
+                if u and u.get("id"):
+                    clip["owner_user_id"] = str(u["id"])
+            except RuntimeError:
+                pass
+        return _orig_store_add(clip)
+    store.add = _scoped_store_add
+
     install_analytics(app, store, vault, provider_factory)
     from leaderboard import install_leaderboard
     install_leaderboard(app, store, vault)

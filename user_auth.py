@@ -195,6 +195,28 @@ def install_user_auth(app, store):
             )
             """
         )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS password_resets (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                email TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_plans (
+                user_id TEXT PRIMARY KEY,
+                plan_id TEXT NOT NULL DEFAULT 'free',
+                source TEXT NOT NULL DEFAULT 'app',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
 
     def _create_session(db, user_id: str) -> str:
         tok = "cvu_" + secrets.token_urlsafe(32)
@@ -463,6 +485,204 @@ def install_user_auth(app, store):
                 db.execute("DELETE FROM user_sessions WHERE token = ?", (tok,))
             _persist_auth(immediate=False)
         return jsonify(ok=True)
+
+    def _send_reset_email(to_email: str, code: str) -> bool:
+        import smtplib
+        from email.message import EmailMessage
+        host = (os.environ.get("SMTP_HOST") or os.environ.get("RELAY_SMTP_HOST") or "").strip()
+        port = int(os.environ.get("SMTP_PORT") or os.environ.get("RELAY_SMTP_PORT") or "587")
+        user = (os.environ.get("SMTP_USER") or os.environ.get("RELAY_SMTP_USER") or "").strip()
+        pwd = (os.environ.get("SMTP_PASS") or os.environ.get("RELAY_SMTP_PASS") or "").strip()
+        sender = (os.environ.get("SMTP_FROM") or user or "noreply@cutvelo.app").strip()
+        if not (host and user and pwd):
+            return False
+        msg = EmailMessage()
+        msg["Subject"] = f"Your CutVelo Password Reset Code: {code}"
+        msg["From"] = sender
+        msg["To"] = to_email
+        msg.set_content(
+            f"Your CutVelo verification code is: {code}\n\n"
+            "Enter this 6-digit code in the CutVelo app to set a new password. It expires in 15 minutes."
+        )
+        with smtplib.SMTP(host, port, timeout=12) as srv:
+            srv.starttls()
+            srv.login(user, pwd)
+            srv.send_message(msg)
+        return True
+
+    @app.post("/api/auth/forgot-password")
+    def auth_forgot_password():
+        body = request.get_json(silent=True) or {}
+        email = str(body.get("email") or "").strip().lower()
+        if not _EMAIL_RE.match(email):
+            return jsonify(ok=False, error="Enter the email address for your CutVelo account."), 400
+        with store.connect() as db:
+            row = db.execute("SELECT id, email, provider FROM users WHERE email = ?", (email,)).fetchone()
+            if not row:
+                # Generic success prevents email enumeration
+                return jsonify(
+                    ok=True,
+                    sent=False,
+                    message="If an account matches that email, a 6-digit reset code has been prepared.",
+                )
+            code = f"{secrets.randbelow(900000) + 100000}"
+            code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+            exp = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+            db.execute("DELETE FROM password_resets WHERE user_id = ?", (row["id"],))
+            db.execute(
+                "INSERT INTO password_resets (id, user_id, email, code_hash, expires_at, used) VALUES (?, ?, ?, ?, ?, 0)",
+                (uuid.uuid4().hex, row["id"], email, code_hash, exp),
+            )
+        sent = False
+        try:
+            sent = _send_reset_email(email, code)
+        except Exception:
+            sent = False
+        if not sent:
+            return jsonify(
+                ok=True,
+                sent=False,
+                smtp_configured=False,
+                message="Email delivery isn't configured on this server yet (add SMTP_HOST, SMTP_USER, SMTP_PASS in Render) — if you signed up with Google, tap the Google button to sign back in.",
+            )
+        return jsonify(ok=True, sent=True, smtp_configured=True, message="We sent a 6-digit reset code to your email.")
+
+    @app.post("/api/auth/reset-password")
+    def auth_reset_password():
+        body = request.get_json(silent=True) or {}
+        email = str(body.get("email") or "").strip().lower()
+        code = re.sub(r"\D+", "", str(body.get("code") or ""))
+        new_password = str(body.get("password") or "")
+        if not _EMAIL_RE.match(email):
+            return jsonify(ok=False, error="Enter a valid email address."), 400
+        if len(code) != 6:
+            return jsonify(ok=False, error="Enter the 6-digit reset code."), 400
+        if len(new_password) < 6:
+            return jsonify(ok=False, error="New password must be at least 6 characters."), 400
+        code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        now_iso = _now_iso()
+        with store.connect() as db:
+            pr = db.execute(
+                "SELECT * FROM password_resets WHERE email = ? AND code_hash = ? AND used = 0",
+                (email, code_hash),
+            ).fetchone()
+            if not pr:
+                return jsonify(ok=False, error="Invalid or already-used reset code."), 400
+            try:
+                if datetime.fromisoformat(pr["expires_at"]) < datetime.now(timezone.utc):
+                    return jsonify(ok=False, error="Reset code has expired. Request a new one."), 400
+            except Exception:
+                pass
+            pw_hash = _hash_password(new_password)
+            db.execute("UPDATE users SET password_hash = ?, last_login_at = ? WHERE id = ?", (pw_hash, now_iso, pr["user_id"]))
+            db.execute("UPDATE password_resets SET used = 1 WHERE id = ?", (pr["id"],))
+            db.execute("DELETE FROM user_sessions WHERE user_id = ?", (pr["user_id"],))
+            token = _create_session(db, pr["user_id"])
+            row = db.execute("SELECT * FROM users WHERE id = ?", (pr["user_id"],)).fetchone()
+        _persist_auth(immediate=True)
+        return jsonify(ok=True, token=token, user=_public_user(row))
+
+    @app.route("/api/auth/delete", methods=["POST", "DELETE"])
+    @app.route("/api/auth/account", methods=["DELETE"])
+    def auth_delete_account():
+        """Permanently delete the signed-in customer's CutVelo account & all associated data (App Store compliant)."""
+        tok = _extract_user_token()
+        row = _lookup_session_user(tok)
+        if not row:
+            return jsonify(ok=False, error="Sign in to your account before deleting it."), 401
+        uid = str(row["id"])
+        vault = app.config.get("VAULT")
+        # 1. Release & remove any connected YT/IG accounts owned by this user
+        try:
+            from publisher import remove_platform_account
+            for plat in ("youtube", "instagram"):
+                owned = owned_account_ids(plat, uid)
+                if vault:
+                    for aid in owned:
+                        remove_platform_account(vault, plat, aid)
+                release_social_account(plat, None, uid)
+        except Exception:
+            pass
+        # 2. Delete user-owned clips and studio sources
+        try:
+            for c in list(store.clips()):
+                if str(c.get("owner_user_id") or "") == uid:
+                    store.remove(c["id"])
+        except Exception:
+            pass
+        try:
+            cleanup_hook = app.extensions.get("delete_user_studio_sources")
+            if cleanup_hook:
+                cleanup_hook(uid)
+        except Exception:
+            pass
+        # 3. Purge user rows, sessions, resets, plans, leaderboard entry
+        with store.connect() as db:
+            db.execute("DELETE FROM user_sessions WHERE user_id = ?", (uid,))
+            db.execute("DELETE FROM password_resets WHERE user_id = ?", (uid,))
+            db.execute("DELETE FROM user_plans WHERE user_id = ?", (uid,))
+            try:
+                db.execute("DELETE FROM leaderboard_entries WHERE user_key = ?", (f"u:{uid}",))
+            except Exception:
+                pass
+            db.execute("DELETE FROM users WHERE id = ?", (uid,))
+        ds = app.config.get("DRIVE_SYNC")
+        if ds and hasattr(ds, "mark_explicit_disconnect"):
+            ds.mark_explicit_disconnect()
+        _persist_auth(immediate=True)
+        return jsonify(ok=True, deleted=True)
+
+    @app.get("/api/auth/plan")
+    def auth_get_plan():
+        row = _lookup_session_user(_extract_user_token())
+        if not row:
+            return jsonify(ok=True, plan_id="free", authenticated=False, revenuecat_configured=bool(os.environ.get("REVENUECAT_WEBHOOK_SECRET", "").strip()))
+        with store.connect() as db:
+            p = db.execute("SELECT plan_id, source, updated_at FROM user_plans WHERE user_id = ?", (row["id"],)).fetchone()
+        return jsonify(
+            ok=True,
+            authenticated=True,
+            plan_id=(p["plan_id"] if p else "free"),
+            source=(p["source"] if p else "default"),
+            updated_at=(p["updated_at"] if p else ""),
+            revenuecat_configured=bool(os.environ.get("REVENUECAT_WEBHOOK_SECRET", "").strip()),
+        )
+
+    @app.post("/api/auth/revenuecat/webhook")
+    def auth_revenuecat_webhook():
+        """Ready-to-activate RevenueCat / Apple IAP subscription webhook."""
+        secret = os.environ.get("REVENUECAT_WEBHOOK_SECRET", "").strip()
+        if not secret:
+            return jsonify(ok=False, configured=False, error="Set REVENUECAT_WEBHOOK_SECRET in Render Environment to activate live subscription sync."), 501
+        auth_hdr = (request.headers.get("Authorization") or "").strip()
+        if not hmac.compare_digest(auth_hdr, f"Bearer {secret}") and not hmac.compare_digest(auth_hdr, secret):
+            return jsonify(ok=False, error="Unauthorized webhook signature."), 401
+        body = request.get_json(silent=True) or {}
+        ev = body.get("event") or {}
+        app_user_id = str(ev.get("app_user_id") or "").strip()
+        ev_type = str(ev.get("type") or "").upper()
+        entitlements = [str(e).lower() for e in (ev.get("entitlement_ids") or [])]
+        if not app_user_id:
+            return jsonify(ok=True, ignored=True)
+        if ev_type in ("EXPIRATION", "CANCELLATION", "BILLING_ISSUE"):
+            plan_id = "free"
+        elif "agency" in entitlements:
+            plan_id = "agency"
+        elif "pro" in entitlements or entitlements:
+            plan_id = "pro"
+        else:
+            plan_id = "free"
+        with store.connect() as db:
+            db.execute(
+                """
+                INSERT INTO user_plans (user_id, plan_id, source, updated_at)
+                VALUES (?, ?, 'revenuecat', ?)
+                ON CONFLICT(user_id) DO UPDATE SET plan_id = excluded.plan_id, source = 'revenuecat', updated_at = excluded.updated_at
+                """,
+                (app_user_id, plan_id, _now_iso()),
+            )
+        _persist_auth(immediate=False)
+        return jsonify(ok=True, user_id=app_user_id, plan_id=plan_id)
 
     @app.post("/api/auth/apple")
     def auth_apple():

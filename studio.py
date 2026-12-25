@@ -988,7 +988,19 @@ def install_studio(app, store, data, import_export, vault=None):
     with store.connect() as db:
         db.execute("CREATE TABLE IF NOT EXISTS studio (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
 
+    def _current_uid():
+        try:
+            ua = app.extensions.get("user_auth") or {}
+            u = ua.get("resolve_current_user", lambda: None)()
+            return str(u["id"]) if (u and u.get("id")) else ""
+        except RuntimeError:
+            return ""
+
     def save(source):
+        if isinstance(source, dict) and not source.get("owner_user_id"):
+            uid = _current_uid()
+            if uid:
+                source["owner_user_id"] = uid
         with store.connect() as db:
             db.execute("INSERT OR REPLACE INTO studio VALUES (?,?)", (source["id"],json.dumps(source)))
 
@@ -996,11 +1008,34 @@ def install_studio(app, store, data, import_export, vault=None):
         with store.connect() as db:
             return [json.loads(r["body"]) for r in db.execute("SELECT body FROM studio ORDER BY rowid DESC")]
 
+    def visible_sources():
+        uid = _current_uid()
+        items = all_sources()
+        if uid:
+            return [s for s in items if str(s.get("owner_user_id") or "") == uid]
+        return items
+
+    def _delete_user_studio_sources(uid: str):
+        if not uid:
+            return
+        with lock:
+            for s in all_sources():
+                if str(s.get("owner_user_id") or "") == uid:
+                    with store.connect() as db:
+                        db.execute("DELETE FROM studio WHERE id=?", (s["id"],))
+                    shutil.rmtree(root / s["id"], ignore_errors=True)
+
+    app.extensions["delete_user_studio_sources"] = _delete_user_studio_sources
+
     def get(id):
         with store.connect() as db:
             row = db.execute("SELECT body FROM studio WHERE id=?",(id,)).fetchone()
         if not row: abort(404)
-        return json.loads(row["body"])
+        src = json.loads(row["body"])
+        uid = _current_uid()
+        if uid and str(src.get("owner_user_id") or "") != uid:
+            abort(404)
+        return src
 
     def public(source):
         result={k:v for k,v in source.items() if k not in ("video","cues","moment_history","removed_rejected_moments","audio_energy")}
@@ -1050,7 +1085,7 @@ def install_studio(app, store, data, import_export, vault=None):
         from groq_ai import get_ai_settings
         ai_st = get_ai_settings(vault) if vault else {}
         return jsonify(
-            sources=[public(s) for s in all_sources()],
+            sources=[public(s) for s in visible_sources()],
             local_transcription=bool(transcription_available(shutil.which("voyager")) or (ai_st.get("groq_configured") and ai_st.get("groq_whisper_enabled"))),
             groq_whisper=bool(ai_st.get("groq_configured") and ai_st.get("groq_whisper_enabled")),
             squidswift_available=bool(squidswift_executable()),
@@ -1066,7 +1101,7 @@ def install_studio(app, store, data, import_export, vault=None):
             "analysing_music": (45, "Detecting song beats..."),
             "automatic": (30, "Generating automatic clips..."),
         }
-        for s in all_sources():
+        for s in visible_sources():
             st = (s.get("state") or "").lower()
             if st in stage_defaults:
                 def_pct, def_stage = stage_defaults[st]

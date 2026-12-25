@@ -1209,3 +1209,38 @@ class CampaignAlertMonitor:
             return {"ok": False, "detail": f"Webhook returned HTTP {resp.status_code}."}
         except Exception as exc:
             return {"ok": False, "detail": f"Webhook failed: {exc}"}
+
+    def send_custom_push(self, title: str, body: str, data: dict | None = None) -> dict:
+        """Send a push notification (milestones, publish alerts, render done) to all registered Expo devices."""
+        try:
+            with self._lock:
+                sec = self._read_secrets()
+                tokens = [
+                    t["token"]
+                    for t in (sec.get("expo_push_tokens") or [])
+                    if isinstance(t, dict) and t.get("token")
+                ]
+            if not tokens:
+                return {"ok": False, "sent": 0, "detail": "No registered push devices."}
+            messages = [
+                {
+                    "to": tok,
+                    "sound": "default",
+                    "priority": "high",
+                    "channelId": "relay-campaign-alerts",
+                    "title": str(title or "CutVelo")[:100],
+                    "body": str(body or "")[:180],
+                    "data": data or {"type": "cutvelo_alert"},
+                }
+                for tok in tokens
+            ]
+            resp = requests.post(
+                EXPO_PUSH_URL,
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+                json=messages,
+                timeout=12,
+            )
+            return {"ok": resp.ok, "sent": len(messages) if resp.ok else 0}
+        except Exception as exc:
+            return {"ok": False, "sent": 0, "detail": str(exc)}
+

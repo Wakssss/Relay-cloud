@@ -1678,8 +1678,16 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                 keep_hook_speech=True if payload.get("keep_hook_speech") is None else bool(payload.get("keep_hook_speech")),
                 burn_hook_transcript=True if payload.get("burn_hook_transcript") is None else bool(payload.get("burn_hook_transcript")),
                 snap_hook_to_dialogue=bool(payload.get("snap_hook_to_dialogue")),
-                channel_tag=str(payload.get("channel_tag") or ""),
-                channel_tag_mode=str(payload.get("channel_tag_mode") or "both"),
+                channel_tag=str(
+                    payload.get("channel_tag")
+                    if payload.get("channel_tag") is not None and str(payload.get("channel_tag")).strip()
+                    else (store.settings().get("brand_channel_tag") or "")
+                ),
+                channel_tag_mode=str(
+                    payload.get("channel_tag_mode")
+                    or store.settings().get("brand_channel_tag_mode")
+                    or "both"
+                ),
                 on_progress=lambda p, s: update(p, s),
             )
 

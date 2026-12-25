@@ -29,9 +29,25 @@ def install_analytics(app,store,vault,provider_factory):
     pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='relay-analytics')
     app.config['ANALYTICS_POOL']=pool
     guard=threading.Lock();running=set()
+    MILESTONES = (1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000)
+
     with store.connect() as db:
         db.execute('CREATE TABLE IF NOT EXISTS analytics_snapshots (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS analytics_history (identity TEXT, observed TEXT, body TEXT NOT NULL, PRIMARY KEY(identity,observed))')
+        db.execute(
+            '''CREATE TABLE IF NOT EXISTS channel_videos (
+                identity TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                video_id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                url TEXT NOT NULL DEFAULT '',
+                published_at TEXT NOT NULL DEFAULT '',
+                thumbnail TEXT NOT NULL DEFAULT ''
+            )'''
+        )
+        db.execute('CREATE TABLE IF NOT EXISTS channel_summaries (identity TEXT PRIMARY KEY, body TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS analytics_milestones (identity TEXT PRIMARY KEY, milestone INTEGER NOT NULL, notified_at TEXT NOT NULL)')
         # Retain only the real existing observation, without inventing earlier history.
         for row in db.execute('SELECT id,body FROM analytics_snapshots').fetchall():
             body=json.loads(row['body'])
@@ -83,6 +99,13 @@ def install_analytics(app,store,vault,provider_factory):
             return scoped[0] if scoped else {}
         return get_platform_account(vault, platform) or (vault.get(platform) or {})
 
+    def _channel_summary(platform, account_id):
+        if not account_id:
+            return None
+        with store.connect() as db:
+            row = db.execute('SELECT body FROM channel_summaries WHERE identity=?', (f"{platform}:{account_id}",)).fetchone()
+        return json.loads(row['body']) if row else None
+
     def rows(platform,account,include_unattributed=True):
         result=[];seen=set()
         acct_id = str(account.get('id') or '')
@@ -104,6 +127,30 @@ def install_analytics(app,store,vault,provider_factory):
                            'submitted_at':clip.get('submitted_at'),'visibility':None,
                            'account_id':receipt_acct or acct_id,
                            'account_name':rec_name or acct_lbl})
+        if acct_id:
+            with store.connect() as db:
+                imported = db.execute(
+                    'SELECT video_id,title,url,published_at,thumbnail FROM channel_videos WHERE platform=? AND account_id=? ORDER BY published_at DESC LIMIT 30',
+                    (platform, acct_id),
+                ).fetchall()
+            for r in imported:
+                vid = str(r['video_id'] or '')
+                if not vid or vid in seen:
+                    continue
+                seen.add(vid)
+                result.append({
+                    'clip_id': '',
+                    'video_id': vid,
+                    'title': r['title'] or ('YouTube Video' if platform == 'youtube' else 'Instagram Reel'),
+                    'url': r['url'] or '',
+                    'state': 'published',
+                    'submitted_at': r['published_at'] or '',
+                    'visibility': None,
+                    'imported': True,
+                    'thumbnail': r['thumbnail'] or '',
+                    'account_id': acct_id,
+                    'account_name': acct_lbl,
+                })
         return result
 
     def key(platform,account,id):return f"{platform}:{account['id']}:{id}"
@@ -113,37 +160,214 @@ def install_analytics(app,store,vault,provider_factory):
             row=db.execute('SELECT body FROM analytics_snapshots WHERE id=?',(key(platform,account,id),)).fetchone()
         return json.loads(row['body']) if row else {}
 
-    def save(platform,account,id,metrics=None,error=''):
+    def _maybe_notify_milestone(platform, account, vid, title, views_val):
+        if views_val is None or views_val < MILESTONES[0]:
+            return
+        if not store.settings().get('milestone_alerts_enabled', True):
+            return
+        reached = 0
+        for m in MILESTONES:
+            if views_val >= m:
+                reached = m
+        if not reached:
+            return
+        ident = key(platform, account, vid)
+        with store.connect() as db:
+            prev = db.execute('SELECT milestone FROM analytics_milestones WHERE identity=?', (ident,)).fetchone()
+            prev_m = int(prev['milestone']) if prev else 0
+            if reached <= prev_m:
+                return
+            now_iso = datetime.now(timezone.utc).isoformat()
+            db.execute('INSERT OR REPLACE INTO analytics_milestones VALUES (?,?,?)', (ident, reached, now_iso))
+        # Only push-notify if this video wasn't just imported for the very first time with high historical views
+        if prev is None and views_val >= reached:
+            return
+        try:
+            ds = app.config.get('DRIVE_SYNC')
+            mgr = getattr(ds, 'campaign_alerts', None) if ds else None
+            if mgr and hasattr(mgr, 'send_custom_push'):
+                lbl = f"{reached // 1_000_000}M" if reached >= 1_000_000 else f"{reached // 1_000}K"
+                plat_name = 'YouTube Shorts' if platform == 'youtube' else 'Instagram Reels'
+                mgr.send_custom_push(
+                    f"🔥 Milestone Hit: {lbl} Views!",
+                    f"\"{(title or 'Your clip')[:65]}\" just crossed {lbl} views on {plat_name}.",
+                    {"type": "milestone", "platform": platform, "video_id": vid, "milestone": reached},
+                )
+        except Exception:
+            pass
+
+    def save(platform,account,id,metrics=None,error='',title=''):
         body=snapshot(platform,account,id)
         now=datetime.now(timezone.utc).isoformat();body.update(last_attempt=now,error=error)
         if metrics is not None:body.update(metrics=metrics,updated_at=now)
         with store.connect() as db:
             db.execute('INSERT OR REPLACE INTO analytics_snapshots VALUES (?,?)',(key(platform,account,id),json.dumps(body)))
             if metrics is not None:db.execute('INSERT OR REPLACE INTO analytics_history VALUES (?,?,?)',(key(platform,account,id),now,json.dumps(body)))
+        if metrics is not None and metrics.get('views') is not None:
+            _maybe_notify_milestone(platform, account, id, title, metrics.get('views'))
+
+    def _discover_youtube_channel(publisher, headers, account):
+        """Pull channel stats + latest 25 existing uploads from the connected YouTube channel."""
+        discovered = []
+        acct_id = str(account.get('id') or '')
+        try:
+            ch_data = decoded(
+                publisher.session.get(
+                    GOOGLE + '/youtube/v3/channels',
+                    params={'part': 'contentDetails,statistics,snippet', 'mine': 'true'},
+                    headers=headers,
+                    timeout=(10, 30),
+                ),
+                'YouTube channel stats',
+            )
+            ch_items = ch_data.get('items') or []
+            if not ch_items:
+                return discovered
+            ch = ch_items[0]
+            stats = ch.get('statistics') or {}
+            summary = {
+                'subscribers': count(stats.get('subscriberCount')),
+                'channel_views': count(stats.get('viewCount')),
+                'video_count': count(stats.get('videoCount')),
+                'title': (ch.get('snippet') or {}).get('title') or account.get('name') or '',
+                'updated_at': datetime.now(timezone.utc).isoformat(),
+            }
+            with store.connect() as db:
+                db.execute(
+                    'INSERT OR REPLACE INTO channel_summaries VALUES (?,?)',
+                    (f"youtube:{acct_id}", json.dumps(summary)),
+                )
+            uploads_pl = ((ch.get('contentDetails') or {}).get('relatedPlaylists') or {}).get('uploads')
+            if uploads_pl:
+                pl_data = decoded(
+                    publisher.session.get(
+                        GOOGLE + '/youtube/v3/playlistItems',
+                        params={'part': 'snippet,contentDetails', 'playlistId': uploads_pl, 'maxResults': 25},
+                        headers=headers,
+                        timeout=(10, 30),
+                    ),
+                    'YouTube channel uploads',
+                )
+                with store.connect() as db:
+                    for it in pl_data.get('items') or []:
+                        snip = it.get('snippet') or {}
+                        cd = it.get('contentDetails') or {}
+                        vid = str(cd.get('videoId') or (snip.get('resourceId') or {}).get('videoId') or '').strip()
+                        if not vid:
+                            continue
+                        title = str(snip.get('title') or 'YouTube Video').strip()
+                        pub_at = str(cd.get('videoPublishedAt') or snip.get('publishedAt') or '').strip()
+                        thumbs = snip.get('thumbnails') or {}
+                        thumb = (thumbs.get('medium') or thumbs.get('default') or {}).get('url') or ''
+                        url = f"https://www.youtube.com/watch?v={vid}"
+                        db.execute(
+                            'INSERT OR REPLACE INTO channel_videos VALUES (?,?,?,?,?,?,?,?)',
+                            (f"youtube:{acct_id}:{vid}", 'youtube', acct_id, vid, title, url, pub_at, thumb),
+                        )
+                        discovered.append({'video_id': vid, 'title': title, 'url': url, 'submitted_at': pub_at})
+        except Exception:
+            pass
+        return discovered
+
+    def _discover_instagram_media(publisher, headers, insight_headers, base, account):
+        """Pull latest 25 existing Instagram posts/Reels + stats from the connected IG Business account."""
+        acct_id = str(account.get('id') or '')
+        discovered = []
+        try:
+            acct_info = decoded(
+                publisher.session.get(
+                    base + '/' + acct_id,
+                    params={'fields': 'id,username,followers_count,media_count'},
+                    headers=headers,
+                    timeout=(10, 20),
+                ),
+                'Instagram profile stats',
+            )
+            summary = {
+                'subscribers': count(acct_info.get('followers_count')),
+                'video_count': count(acct_info.get('media_count')),
+                'title': acct_info.get('username') or account.get('username') or account.get('name') or '',
+                'updated_at': datetime.now(timezone.utc).isoformat(),
+            }
+            with store.connect() as db:
+                db.execute(
+                    'INSERT OR REPLACE INTO channel_summaries VALUES (?,?)',
+                    (f"instagram:{acct_id}", json.dumps(summary)),
+                )
+        except Exception:
+            pass
+        try:
+            med_data = decoded(
+                publisher.session.get(
+                    base + '/' + acct_id + '/media',
+                    params={'fields': 'id,caption,media_type,permalink,timestamp,like_count,comments_count,thumbnail_url', 'limit': 25},
+                    headers=headers,
+                    timeout=(10, 30),
+                ),
+                'Instagram recent media',
+            )
+            with store.connect() as db:
+                for m in med_data.get('data') or []:
+                    mid = str(m.get('id') or '').strip()
+                    if not mid:
+                        continue
+                    cap = str(m.get('caption') or '').strip()
+                    first_line = cap.splitlines()[0][:80] if cap else 'Instagram Reel'
+                    permalink = str(m.get('permalink') or '').strip()
+                    ts = str(m.get('timestamp') or '').strip()
+                    thumb = str(m.get('thumbnail_url') or '').strip()
+                    db.execute(
+                        'INSERT OR REPLACE INTO channel_videos VALUES (?,?,?,?,?,?,?,?)',
+                        (f"instagram:{acct_id}:{mid}", 'instagram', acct_id, mid, first_line, permalink, ts, thumb),
+                    )
+                    discovered.append({'video_id': mid, 'title': first_line, 'like_count': m.get('like_count'), 'comments_count': m.get('comments_count'), 'timestamp': ts})
+        except Exception:
+            pass
+        return discovered
 
     def fetch(platform,account,items):
         publisher=provider_factory(vault)
         headers=publisher.authorization(platform,account_id=account.get('id'))
         if platform=='youtube':
-            for offset in range(0,len(items),50):
-                batch=items[offset:offset+50]
-                data=decoded(publisher.session.get(GOOGLE+'/youtube/v3/videos',params={'part':'statistics,status','id':','.join(i['video_id'] for i in batch)},headers=headers,timeout=(10,30)),'YouTube analytics')
+            discovered = _discover_youtube_channel(publisher, headers, account)
+            merged = list(items)
+            seen_v = {i['video_id'] for i in merged}
+            for d in discovered:
+                if d['video_id'] not in seen_v:
+                    seen_v.add(d['video_id'])
+                    merged.append(d)
+            for offset in range(0,len(merged),50):
+                batch=merged[offset:offset+50]
+                if not batch:
+                    continue
+                data=decoded(publisher.session.get(GOOGLE+'/youtube/v3/videos',params={'part':'statistics,status,snippet','id':','.join(i['video_id'] for i in batch)},headers=headers,timeout=(10,30)),'YouTube analytics')
                 found={v['id']:v for v in data.get('items',[])}
                 for item in batch:
                     v=found.get(item['video_id'])
                     if not v:
                         save(platform,account,item['video_id'],error='Video not returned. It may be deleted, unavailable or outside this account’s access.');continue
                     stats=v.get('statistics',{})
+                    v_title = (v.get('snippet') or {}).get('title') or item.get('title') or ''
                     save(platform,account,item['video_id'],{'views':count(stats.get('viewCount')),'likes':count(stats.get('likeCount')),
-                         'comments':count(stats.get('commentCount')),'visibility':v.get('status',{}).get('privacyStatus')})
+                         'comments':count(stats.get('commentCount')),'visibility':v.get('status',{}).get('privacyStatus')}, title=v_title)
         else:
             config=vault.get('instagram_config',{})
             base=META+'/'+config.get('version',META_VERSION)
             auto_tok = (vault.get(f"auto:instagram:{account.get('id')}") or {}).get('access_token')
             insight_headers = {'Authorization': 'Bearer ' + auto_tok} if auto_tok else headers
-            for item in items:
+            discovered = _discover_instagram_media(publisher, headers, insight_headers, base, account)
+            merged = list(items)
+            seen_v = {i['video_id'] for i in merged}
+            for d in discovered:
+                if d['video_id'] not in seen_v:
+                    seen_v.add(d['video_id'])
+                    merged.append(d)
+            for item in merged:
                 try:
-                    data=decoded(publisher.session.get(base+'/'+item['video_id'],params={'fields':'id,like_count,comments_count,timestamp'},headers=headers,timeout=(10,30)),'Instagram analytics')
+                    if 'like_count' in item and 'comments_count' in item:
+                        data = item
+                    else:
+                        data=decoded(publisher.session.get(base+'/'+item['video_id'],params={'fields':'id,like_count,comments_count,timestamp'},headers=headers,timeout=(10,30)),'Instagram analytics')
                     views_val = None
                     for metric_name in ('views', 'plays'):
                         try:
@@ -171,7 +395,7 @@ def install_analytics(app,store,vault,provider_factory):
                         except Exception:
                             continue
                     save(platform,account,item['video_id'],{'views':views_val,'likes':count(data.get('like_count')),
-                         'comments':count(data.get('comments_count')),'published_at':data.get('timestamp')})
+                         'comments':count(data.get('comments_count')),'published_at':data.get('timestamp')}, title=item.get('title') or '')
                 except Exception as exc:
                     save(platform,account,item['video_id'],error=str(exc) if isinstance(exc,ProviderError) else 'Instagram connection interrupted. Refresh to try again.')
 
@@ -223,6 +447,7 @@ def install_analytics(app,store,vault,provider_factory):
             for a in all_accts
         ]
 
+        channel_stats = None
         if req_aid.lower() == 'all' and len(all_accts) > 1:
             items = []
             seen_ids = set()
@@ -248,13 +473,17 @@ def install_analytics(app,store,vault,provider_factory):
             account = selection(platform, None if req_aid.lower() == 'all' else (req_aid or None))
             is_default = str(account.get('id') or '') == active_id
             items = hydrate_items(platform, account, include_unattributed=is_default)
+            channel_stats = _channel_summary(platform, str(account.get('id') or ''))
             with guard:
                 refreshing = (platform, account.get('id')) in running
             connected = bool(account.get('access_token'))
             account_out = {k: account.get(k, '') for k in ('id', 'name', 'username')}
             selected_account_id = str(account.get('id') or '')
 
-        if connected and items and not refreshing and all(not i.get('last_attempt') for i in items):
+        if connected and not refreshing and (
+            (not items and channel_stats is None)
+            or (items and all(not i.get('last_attempt') for i in items))
+        ):
             if trigger_refresh([platform]):
                 refreshing = True
 
@@ -263,14 +492,21 @@ def install_analytics(app,store,vault,provider_factory):
             available=[i.get('metrics',{}).get(metric) for i in items]
             known=[v for v in available if v is not None]
             metrics[metric]={'value':sum(known) if known else None,'covered':len(known),'total':len(items)}
+        saved_rpm = float(store.settings().get('analytics_rpm', 1.50) or 1.50)
+        total_v = int((metrics.get('views') or {}).get('value') or 0)
+        earnings = {
+            'rpm': round(saved_rpm, 2),
+            'estimated_usd': round((total_v / 1000.0) * saved_rpm, 2),
+            'views': total_v,
+        }
         return jsonify(account=account_out,accounts=public_accts,selected_account_id=selected_account_id,connected=connected,
-                       videos=items,totals=metrics,refreshing=refreshing,
-                       scope='Only videos posted through Relay to this connected account; figures are cumulative snapshots, not channel totals.',
-                       limitations=('Watch time and retention need a separate YouTube Analytics connection. These counts do not supply training labels for Engagement Lab.' if platform=='youtube' else
-                                    'Views, reach, shares, saves and watch time use Instagram Insights when authorized in Automatic Analytics; likes and comments use the publishing connection.'))
+                       videos=items,totals=metrics,channel_stats=channel_stats,earnings=earnings,refreshing=refreshing,
+                       scope='Includes both CutVelo uploads and recent videos synced directly from your connected channel.',
+                       limitations=('Watch time and retention require YouTube Studio Analytics.' if platform=='youtube' else
+                                    'Views and reach use Instagram Insights; likes and comments sync directly from your connected Instagram account.'))
 
     def trigger_refresh(platforms=None):
-        """Queue a non-blocking analytics refresh for one or both connected platforms (used after uploads)."""
+        """Queue a non-blocking analytics refresh for one or both connected platforms (also imports existing channel videos)."""
         targets=list(platforms) if platforms else ['youtube','instagram']
         triggered=[]
         for platform in targets:
@@ -278,7 +514,6 @@ def install_analytics(app,store,vault,provider_factory):
             for account in connected_accounts(platform):
                 if not account.get('access_token') or not account.get('id'):continue
                 items=rows(platform,account)
-                if not items:continue
                 identity=(platform,account['id'])
                 with guard:
                     if identity in running:continue
@@ -300,12 +535,10 @@ def install_analytics(app,store,vault,provider_factory):
         if req_aid.lower() == 'all':
             accts = [a for a in connected_accounts(platform) if a.get('access_token')]
             if not accts:
-                raise ValueError('Connect this account in Connections first.')
+                raise ValueError('Connect this account first.')
             queued = 0
             for account in accts:
                 items = rows(platform, account)
-                if not items:
-                    continue
                 with guard:
                     identity = (platform, account['id'])
                     if identity in running:
@@ -316,9 +549,8 @@ def install_analytics(app,store,vault,provider_factory):
                 queued += 1
             return jsonify(ok=True), 202 if queued else 200
         account=selection(platform, req_aid or None)
-        if not account.get('access_token'):raise ValueError('Connect this account in Connections first.')
+        if not account.get('access_token'):raise ValueError('Connect this account first.')
         items=rows(platform,account)
-        if not items:return jsonify(ok=True),200
         with guard:
             identity=(platform,account['id'])
             if identity in running:return jsonify(ok=True),202
@@ -381,6 +613,7 @@ def install_analytics(app,store,vault,provider_factory):
                 # Also sweep any snapshot matching platform:*:video_id in case account switched
                 db.execute('DELETE FROM analytics_snapshots WHERE id LIKE ?',(f"{platform}:%:{video_id}",))
                 db.execute('DELETE FROM analytics_history WHERE identity LIKE ?',(f"{platform}:%:{video_id}",))
+                db.execute('DELETE FROM channel_videos WHERE platform=? AND video_id=?',(platform,video_id))
 
         if target_clip:
             results=dict(target_clip.get('results') or {})

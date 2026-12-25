@@ -489,6 +489,12 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                     ds.backup_state_now(force=True)
                 except Exception:
                     ds.mark_state_dirty()
+            try:
+                ref = app.extensions.get("refresh_analytics")
+                if ref:
+                    ref([platform])
+            except Exception:
+                pass
         except ProviderError as error:
             if item.get("mobile") and item.get("return_url"):
                 sep = "&" if "?" in item["return_url"] else "?"
@@ -641,5 +647,151 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             except requests.RequestException:
                 results[platform]=a.get('name',platform.title())+': Connection check unavailable. Check the network and retry; saved permissions were preserved.' 
         return jsonify(results=results)
+
+    # TikTok Direct Publish API (activates automatically once TIKTOK_CLIENT_KEY & TIKTOK_CLIENT_SECRET are set in Render)
+    @routes.get("/api/connections/tiktok/status")
+    def tiktok_status():
+        ck = os.environ.get("TIKTOK_CLIENT_KEY", "").strip()
+        cs = os.environ.get("TIKTOK_CLIENT_SECRET", "").strip()
+        tk = vault.get("tiktok") or {}
+        return jsonify(
+            ok=True,
+            configured=bool(ck and cs),
+            connected=bool(tk.get("access_token") and tk.get("open_id")),
+            account={
+                "id": tk.get("open_id", ""),
+                "name": tk.get("display_name", ""),
+                "username": tk.get("username", ""),
+            } if tk.get("open_id") else None,
+        )
+
+    @routes.post("/api/connections/tiktok/start")
+    def tiktok_start():
+        ck = os.environ.get("TIKTOK_CLIENT_KEY", "").strip()
+        cs = os.environ.get("TIKTOK_CLIENT_SECRET", "").strip()
+        if not (ck and cs):
+            return jsonify(
+                ok=False,
+                configured=False,
+                error="TikTok Direct Publish activates once TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET are added in Render Environment. Manual TikTok export works now.",
+            ), 501
+        body = request.get_json(silent=True) or {}
+        raw_ret = str(body.get("return_url") or "").strip()
+        return_url = raw_ret if re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I) else ""
+        state = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(48)
+        challenge = hashlib.sha256(verifier.encode()).hexdigest()
+        callback = request.host_url.rstrip("/") + "/auth/tiktok/callback"
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
+        with lock:
+            pending[state] = {
+                "platform": "tiktok",
+                "binding": "",
+                "expires": time.time() + 600,
+                "verifier": verifier,
+                "callback": callback,
+                "mobile": True,
+                "return_url": return_url,
+                "user_id": str((current_user or {}).get("id") or ""),
+                "user_handle": str((current_user or {}).get("handle") or ""),
+            }
+        url = "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(
+            {
+                "client_key": ck,
+                "scope": "user.info.basic,video.publish,video.upload",
+                "response_type": "code",
+                "redirect_uri": callback,
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+        return jsonify(ok=True, url=url, callback=callback)
+
+    @routes.get("/auth/tiktok/callback")
+    def tiktok_callback():
+        state = str(request.args.get("state") or "").strip()
+        with lock:
+            item = pending.pop(state, None)
+        return_url = item.get("return_url", "") if item else ""
+        if not item or item.get("platform") != "tiktok" or item["expires"] < time.time():
+            if return_url:
+                return redirect(return_url + ("&" if "?" in return_url else "?") + urlencode({"oauth_error": "TikTok session expired. Try again."}))
+            return ("TikTok session expired. Return to CutVelo and try again.", 400)
+        code = str(request.args.get("code") or "").strip()
+        if not code or request.args.get("error"):
+            err = str(request.args.get("error_description") or request.args.get("error") or "TikTok permission not granted.")
+            if return_url:
+                return redirect(return_url + ("&" if "?" in return_url else "?") + urlencode({"oauth_error": err}))
+            return (escape(err), 400)
+        ck = os.environ.get("TIKTOK_CLIENT_KEY", "").strip()
+        cs = os.environ.get("TIKTOK_CLIENT_SECRET", "").strip()
+        try:
+            tok_resp = http.post(
+                "https://open.tiktokapis.com/v2/oauth/token/",
+                data={
+                    "client_key": ck,
+                    "client_secret": cs,
+                    "code": code,
+                    "grant_type": "authorization_code",
+                    "redirect_uri": item["callback"],
+                    "code_verifier": item["verifier"],
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=(15, 30),
+            ).json()
+            if not tok_resp.get("access_token"):
+                raise ProviderError(tok_resp.get("error_description") or "TikTok token exchange failed.")
+            open_id = str(tok_resp.get("open_id") or "")
+            display_name = "TikTok Creator"
+            try:
+                uinfo = http.get(
+                    "https://open.tiktokapis.com/v2/user/info/",
+                    params={"fields": "open_id,display_name,username"},
+                    headers={"Authorization": "Bearer " + tok_resp["access_token"]},
+                    timeout=(10, 20),
+                ).json()
+                u = (uinfo.get("data") or {}).get("user") or {}
+                display_name = u.get("display_name") or u.get("username") or display_name
+                username = u.get("username") or ""
+            except Exception:
+                username = ""
+            vault.set(
+                "tiktok",
+                {
+                    "open_id": open_id,
+                    "display_name": display_name,
+                    "username": username,
+                    "owner_user_id": item.get("user_id", ""),
+                    "access_token": tok_resp["access_token"],
+                    "refresh_token": tok_resp.get("refresh_token", ""),
+                    "expires_at": time.time() + float(tok_resp.get("expires_in") or 86400),
+                },
+            )
+            ds = app.config.get("DRIVE_SYNC")
+            if ds:
+                try:
+                    ds.backup_state_now(force=True)
+                except Exception:
+                    ds.mark_state_dirty()
+        except Exception as exc:
+            if return_url:
+                return redirect(return_url + ("&" if "?" in return_url else "?") + urlencode({"oauth_error": str(exc)}))
+            return (escape(str(exc)), 400)
+        if return_url:
+            return redirect(return_url + ("&" if "?" in return_url else "?") + "connected=tiktok")
+        return "<!doctype html><html><body style='background:#0b110d;color:#fff;font-family:system-ui;padding:40px;text-align:center'><h2>TikTok Connected</h2><p>Return to CutVelo.</p></body></html>"
+
+    @routes.post("/api/connections/tiktok/disconnect")
+    def tiktok_disconnect():
+        vault.set("tiktok", None)
+        ds = app.config.get("DRIVE_SYNC")
+        if ds:
+            try:
+                ds.backup_state_now(force=True)
+            except Exception:
+                ds.mark_state_dirty()
+        return jsonify(ok=True)
 
     app.register_blueprint(routes)
