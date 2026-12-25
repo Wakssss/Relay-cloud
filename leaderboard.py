@@ -73,7 +73,11 @@ def check_email_similarity(handle: str, email: str) -> str | None:
             return err
 
     # 3. Token-level check on email local part (splits on dots, underscores, hyphens, digits)
-    tokens = [t for t in re.split(r"[^a-z]+", local_part) if len(t) >= 4]
+    _GENERIC_TOKENS = {"the", "and", "for", "you", "pro", "app", "web", "dev", "mail", "user", "info", "team"}
+    tokens = [
+        t for t in re.split(r"[^a-z]+", local_part)
+        if len(t) >= 3 and t not in _GENERIC_TOKENS
+    ]
     for tok in tokens:
         if tok in norm_h or tok in leet_h:
             return err
@@ -86,7 +90,7 @@ def check_email_similarity(handle: str, email: str) -> str | None:
 
 
 def _generate_random_handle(db, avoid_email: str = "") -> str:
-    for _ in range(40):
+    for _ in range(50):
         cand = f"@{secrets.choice(_PREFIXES)}{secrets.choice(_SUFFIXES)}{secrets.randbelow(900) + 100}"
         if avoid_email and check_email_similarity(cand, avoid_email):
             continue
@@ -96,7 +100,7 @@ def _generate_random_handle(db, avoid_email: str = "") -> str:
         ).fetchone()
         if not exists:
             return cand
-    return f"@VeloCreator{secrets.randbelow(90000) + 10000}"
+    return f"@Velo{secrets.token_hex(4)}"
 
 
 def install_leaderboard(app, store, vault):
@@ -190,7 +194,7 @@ def install_leaderboard(app, store, vault):
         now = _now_iso()
         db.execute(
             """
-            INSERT INTO leaderboard_entries
+            INSERT OR IGNORE INTO leaderboard_entries
             (user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, updated_at)
             VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
             """,
@@ -218,7 +222,10 @@ def install_leaderboard(app, store, vault):
             if (
                 metrics["total_views"] != me["total_views"]
                 or metrics["total_likes"] != me["total_likes"]
+                or metrics["total_comments"] != me["total_comments"]
                 or metrics["total_posts"] != me["total_posts"]
+                or metrics["youtube_views"] != me["youtube_views"]
+                or metrics["instagram_views"] != me["instagram_views"]
             ):
                 db.execute(
                     """
