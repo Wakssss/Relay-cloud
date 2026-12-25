@@ -507,7 +507,9 @@ def preview_source_url(url):
                 m_t = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.I)
                 m_i = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.I)
                 if m_t:
-                    title = unescape(m_t.group(1)).replace(" - Twitch", "").strip() or title
+                    cand_t = unescape(m_t.group(1)).replace(" - Twitch", "").strip()
+                    if cand_t and cand_t.lower() not in ("twitch", "twitch.tv", "twitch tv"):
+                        title = cand_t
                 if m_i:
                     thumbnail_url = unescape(m_i.group(1)).strip()
         except Exception:
