@@ -114,6 +114,8 @@ class DriveSync:
         self.last_sync_at = ""
         self.last_error = ""
         self.restoring = False
+        self._boot_restore_done = False
+        self._explicit_disconnect = False
         self._worker_started = False
         self.campaign_alerts = None
 
@@ -526,8 +528,78 @@ class DriveSync:
             if filename:
                 self._deleted_filenames.discard(str(filename).strip())
 
-    def backup_state_now(self):
+    def mark_explicit_disconnect(self):
+        self._explicit_disconnect = True
+
+    def _export_auth_tables(self) -> tuple[list[dict], list[dict]]:
+        users_rows: list[dict] = []
+        sess_rows: list[dict] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
+        try:
+            with self.store.connect() as db:
+                for r in db.execute(
+                    "SELECT id, handle, handle_lower, email, password_hash, provider, provider_sub, display_name, created_at, last_login_at FROM users"
+                ).fetchall():
+                    users_rows.append(dict(r))
+                for r in db.execute(
+                    "SELECT token, user_id, created_at, expires_at FROM user_sessions WHERE expires_at > ?",
+                    (now_iso,),
+                ).fetchall():
+                    sess_rows.append(dict(r))
+        except Exception:
+            pass
+        return users_rows, sess_rows
+
+    def _restore_auth_tables(self, users_rows: list, sess_rows: list):
+        if not users_rows and not sess_rows:
+            return
+        try:
+            with self.store.connect() as db:
+                for u in users_rows or []:
+                    if not isinstance(u, dict) or not u.get("id"):
+                        continue
+                    db.execute(
+                        """
+                        INSERT OR IGNORE INTO users
+                        (id, handle, handle_lower, email, password_hash, provider, provider_sub, display_name, created_at, last_login_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            u.get("id", ""),
+                            u.get("handle", ""),
+                            u.get("handle_lower", ""),
+                            u.get("email", ""),
+                            u.get("password_hash", ""),
+                            u.get("provider", "email"),
+                            u.get("provider_sub", ""),
+                            u.get("display_name", ""),
+                            u.get("created_at", ""),
+                            u.get("last_login_at", ""),
+                        ),
+                    )
+                for s in sess_rows or []:
+                    if not isinstance(s, dict) or not s.get("token"):
+                        continue
+                    db.execute(
+                        """
+                        INSERT OR IGNORE INTO user_sessions (token, user_id, created_at, expires_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            s.get("token", ""),
+                            s.get("user_id", ""),
+                            s.get("created_at", ""),
+                            s.get("expires_at", ""),
+                        ),
+                    )
+        except Exception as exc:
+            self._log(f"Auth tables restore skipped: {exc}")
+
+    def backup_state_now(self, force: bool = False):
         if not self.configured():
+            return
+        if not force and not getattr(self, "_boot_restore_done", False):
+            # Never overwrite Drive backups before the initial cold-boot restore has finished
             return
         with self._sync_lock:
             files = self._list_folder_files()
@@ -535,6 +607,7 @@ class DriveSync:
             with self._deleted_lock:
                 deleted_ids = sorted(self._deleted_drive_ids)
                 deleted_names = sorted(self._deleted_filenames)
+            auth_users, auth_sessions = self._export_auth_tables()
             snapshot = {
                 "version": 1,
                 "saved_at": datetime.now(timezone.utc).isoformat(),
@@ -542,6 +615,8 @@ class DriveSync:
                 "clips": self.store.clips(),
                 "deleted_drive_ids": deleted_ids,
                 "deleted_filenames": deleted_names,
+                "auth_users": auth_users,
+                "auth_sessions": auth_sessions,
             }
             if self.campaign_alerts is not None:
                 try:
@@ -556,12 +631,38 @@ class DriveSync:
                 existing_id=by_name[STATE_FILENAME]["id"] if STATE_FILENAME in by_name else None,
             )
             if self.vault.path.is_file():
-                self._upload_small(
-                    VAULT_FILENAME,
-                    self.vault.path.read_bytes(),
-                    "application/octet-stream",
-                    existing_id=by_name[VAULT_FILENAME]["id"] if VAULT_FILENAME in by_name else None,
+                # Anti-clobber guard: never overwrite a Drive vault that has connected YouTube/Instagram
+                # accounts with an empty local vault unless the user explicitly disconnected.
+                local_has_social = bool(
+                    self.vault.get("youtube")
+                    or self.vault.get("instagram")
+                    or self.vault.get("youtube_accounts")
+                    or self.vault.get("instagram_accounts")
                 )
+                skip_vault_upload = False
+                if not local_has_social and not self._explicit_disconnect and VAULT_FILENAME in by_name:
+                    try:
+                        enc = self._download_bytes(by_name[VAULT_FILENAME]["id"])
+                        remote_vals = json.loads(self.vault.crypt(enc, True)) if enc else {}
+                        if isinstance(remote_vals, dict) and (
+                            remote_vals.get("youtube")
+                            or remote_vals.get("instagram")
+                            or remote_vals.get("youtube_accounts")
+                            or remote_vals.get("instagram_accounts")
+                        ):
+                            self._log("Protected Drive vault from empty-local overwrite; keeping saved accounts.")
+                            skip_vault_upload = True
+                    except Exception:
+                        pass
+                if not skip_vault_upload:
+                    self._upload_small(
+                        VAULT_FILENAME,
+                        self.vault.path.read_bytes(),
+                        "application/octet-stream",
+                        existing_id=by_name[VAULT_FILENAME]["id"] if VAULT_FILENAME in by_name else None,
+                    )
+                    if local_has_social:
+                        self._explicit_disconnect = False
             self.last_sync_at = datetime.now(timezone.utc).isoformat()
             self.last_error = ""
 
@@ -695,6 +796,8 @@ class DriveSync:
                                 self.campaign_alerts.import_snapshot(snap["campaign_alerts"], overwrite=False)
                             except Exception as exc:
                                 self._log(f"Campaign alerts restore skipped: {exc}")
+                        if snap.get("auth_users") or snap.get("auth_sessions"):
+                            self._restore_auth_tables(snap.get("auth_users"), snap.get("auth_sessions"))
                         for clip in snap.get("clips") or []:
                             cid = clip.get("id")
                             if not cid or cid in local_by_id:

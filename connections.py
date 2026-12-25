@@ -436,7 +436,10 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                     upsert_platform_account(vault, "instagram", page_acc, set_active=(idx == 0 and not vault.get("instagram")))
             ds = app.config.get("DRIVE_SYNC")
             if ds:
-                ds.mark_state_dirty()
+                try:
+                    ds.backup_state_now(force=True)
+                except Exception:
+                    ds.mark_state_dirty()
         except ProviderError as error:
             return (escape(str(error)) + " Return to Relay and reconnect. No post was made.", 400)
         except (KeyError, requests.RequestException):
@@ -453,11 +456,11 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 html = (
                     "<!doctype html><html><head><meta charset='utf-8'>"
                     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                    f"<title>{label} Connected — Relay</title></head>"
+                    f"<title>{label} Connected — CutVelo</title></head>"
                     "<body style='font-family:-apple-system,system-ui,sans-serif;background:#0b1018;color:#fff;"
                     "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center'>"
                     f"<div><h1>{label} Connected</h1>"
-                    "<p>Your account is linked to Relay. You can close this window and return to the app.</p></div></body></html>"
+                    "<p>Your account is linked to CutVelo. You can close this window and return to the app.</p></div></body></html>"
                 )
                 response = app.make_response((html, 200, {"Content-Type": "text/html; charset=utf-8"}))
         else:
@@ -480,7 +483,10 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             raise ValueError(f"Choose one of your connected {platform.title()} accounts.")
         ds = app.config.get("DRIVE_SYNC")
         if ds:
-            ds.mark_state_dirty()
+            try:
+                ds.backup_state_now(force=True)
+            except Exception:
+                ds.mark_state_dirty()
         return jsonify(ok=True, active={k: account.get(k, "") for k in ("id", "name", "username")})
 
     @routes.post("/api/connections/<platform>/disconnect")
@@ -496,7 +502,12 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             disarm()
         ds = app.config.get("DRIVE_SYNC")
         if ds:
-            ds.mark_state_dirty()
+            if hasattr(ds, "mark_explicit_disconnect"):
+                ds.mark_explicit_disconnect()
+            try:
+                ds.backup_state_now(force=True)
+            except Exception:
+                ds.mark_state_dirty()
         return jsonify(ok=True, remaining=len(remaining))
 
     @routes.post('/api/connections/limits')

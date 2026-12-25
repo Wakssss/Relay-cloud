@@ -263,7 +263,23 @@ def install_user_auth(app, store):
                 db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, row["id"]))
                 row = db.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
             token = _create_session(db, row["id"])
+        _persist_auth(immediate=True)
         return token, _public_user(row)
+
+    def _persist_auth(immediate: bool = False):
+        ds = app.config.get("DRIVE_SYNC")
+        if not ds:
+            return
+        if immediate:
+            try:
+                ds.backup_state_now(force=True)
+                return
+            except Exception:
+                pass
+        try:
+            ds.mark_state_dirty()
+        except Exception:
+            pass
 
     @app.get("/api/auth/providers")
     def auth_providers():
@@ -311,6 +327,7 @@ def install_user_auth(app, store):
             token = _create_session(db, uid)
             row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
 
+        _persist_auth(immediate=True)
         return jsonify(ok=True, token=token, user=_public_user(row)), 201
 
     @app.post("/api/auth/login")
@@ -337,6 +354,7 @@ def install_user_auth(app, store):
             token = _create_session(db, row["id"])
             row = db.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
 
+        _persist_auth(immediate=False)
         return jsonify(ok=True, token=token, user=_public_user(row))
 
     @app.get("/api/auth/me")
@@ -353,6 +371,7 @@ def install_user_auth(app, store):
         if tok:
             with store.connect() as db:
                 db.execute("DELETE FROM user_sessions WHERE token = ?", (tok,))
+            _persist_auth(immediate=False)
         return jsonify(ok=True)
 
     @app.post("/api/auth/apple")
