@@ -760,7 +760,7 @@ def render_pair(source, moment, folder, with_captions=True):
                         return True
                     if re.search(r"(?:https?://|www\.|\.(?:com|io|be|net|org|mp4|mov|mkv|webm)\b)", low):
                         return True
-                    if any(tok in low for tok in ("frameio", "frame.io", "imported-source", "campaign-source", "dropbox-source", "gdrive-", "youtube-", "tiktok-", "instagram-", "ig-reel")):
+                    if any(tok in low for tok in ("frameio", "frame.io", "imported-source", "campaign-source", "dropbox-source", "gdrive-", "youtube-", "tiktok-", "instagram-", "ig-reel", "twitch-", "kick-")):
                         return True
                     if _junk_hook_re.match(clean):
                         return True
@@ -1585,7 +1585,7 @@ def install_studio(app, store, data, import_export, vault=None):
         # Try fast oEmbed preview to grab real title & canonical short-link URL when filename wasn't supplied
         custom_name = str(body.get("filename") or "").strip()
         real_title = ""
-        if not custom_name and item.get("kind") in ("youtube_video", "tiktok_video"):
+        if not custom_name and item.get("kind") in ("youtube_video", "tiktok_video", "twitch_video", "kick_video"):
             try:
                 prev = preview_source_url(url)
                 real_title = prev.get("title") or ""

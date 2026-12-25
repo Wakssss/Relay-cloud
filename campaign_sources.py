@@ -25,7 +25,7 @@ def extract_first_url(raw):
             url = "https://" + url[7:]
         return url
     m_bare = re.search(
-        r"(?:(?:www\.|m\.|vm\.|vt\.|music\.|next\.|app\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|drive\.google\.com|dropbox\.com|frame\.io|f\.io)/[^\s)\]\"'<>]+)",
+        r"(?:(?:www\.|m\.|vm\.|vt\.|music\.|next\.|app\.|clips\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|twitch\.tv|kick\.com|drive\.google\.com|dropbox\.com|frame\.io|f\.io)/[^\s)\]\"'<>]+)",
         text,
         re.IGNORECASE,
     )
@@ -298,6 +298,120 @@ def discover_campaign_sources(plan):
                     "downloadable": yt_dlp_ok,
                     "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH",
                 })
+                continue
+
+        # 8. Twitch clip or VOD link (clips.twitch.tv/<slug>, twitch.tv/<ch>/clip/<slug>, twitch.tv/videos/<id>)
+        if host.endswith("twitch.tv"):
+            m_tw_clip_sub = re.match(r"^/([A-Za-z0-9_-]{6,})", path) if host == "clips.twitch.tv" else None
+            m_tw_clip = re.match(r"^/([A-Za-z0-9_]+)/clip/([A-Za-z0-9_-]+)", path)
+            m_tw_vod = re.match(r"^/videos/(\d+)", path)
+            if m_tw_clip_sub:
+                slug = m_tw_clip_sub.group(1)
+                add({
+                    "id": f"twitch:clip:{slug}",
+                    "title": f"Twitch Clip ({slug[:20]})",
+                    "filename": f"twitch-{slug[:24]}.mp4",
+                    "kind": "twitch_video",
+                    "twitch_type": "clip",
+                    "clip_slug": slug,
+                    "url": f"https://clips.twitch.tv/{slug}",
+                    "downloadable": yt_dlp_ok,
+                    "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH",
+                })
+                continue
+            if m_tw_clip:
+                ch, slug = m_tw_clip.group(1), m_tw_clip.group(2)
+                add({
+                    "id": f"twitch:clip:{slug}",
+                    "title": f"Twitch Clip ({ch})",
+                    "filename": f"twitch-{ch}-{slug[:16]}.mp4",
+                    "kind": "twitch_video",
+                    "twitch_type": "clip",
+                    "channel": ch,
+                    "clip_slug": slug,
+                    "url": f"https://www.twitch.tv/{ch}/clip/{slug}",
+                    "downloadable": yt_dlp_ok,
+                    "note": "Downloads via yt-dlp" if yt_dlp_ok else "Install yt-dlp on PATH",
+                })
+                continue
+            if m_tw_vod:
+                vod_id = m_tw_vod.group(1)
+                t_raw = (parse_qs(p.query).get("t") or [""])[0]
+                start_hint = parse_timestamp_seconds(t_raw) if t_raw else None
+                add({
+                    "id": f"twitch:vod:{vod_id}",
+                    "title": f"Twitch VOD ({vod_id})",
+                    "filename": f"twitch-vod-{vod_id}.mp4",
+                    "kind": "twitch_video",
+                    "twitch_type": "vod",
+                    "video_id": vod_id,
+                    "url": f"https://www.twitch.tv/videos/{vod_id}",
+                    "url_start_seconds": start_hint,
+                    "downloadable": yt_dlp_ok,
+                    "note": "Downloads via yt-dlp (use Start–End trim for long VODs)" if yt_dlp_ok else "Install yt-dlp on PATH",
+                })
+                continue
+
+        # 9. Kick clip or VOD link (kick.com/<ch>/clips/<id>, kick.com/<ch>?clip=<id>, kick.com/video/<uuid>, kick.com/<ch>/videos/<uuid>)
+        if host.endswith("kick.com"):
+            q_kick = parse_qs(p.query)
+            m_k_clip = re.match(r"^/([A-Za-z0-9_.-]+)/clips/([A-Za-z0-9_-]+)", path)
+            m_k_vod1 = re.match(r"^/video/([A-Za-z0-9_-]+)", path)
+            m_k_vod2 = re.match(r"^/([A-Za-z0-9_.-]+)/videos/([A-Za-z0-9_-]+)", path)
+            clip_q = (q_kick.get("clip") or [""])[0].strip()
+            if m_k_clip:
+                ch, cid = m_k_clip.group(1), m_k_clip.group(2)
+                add({
+                    "id": f"kick:clip:{cid}",
+                    "title": f"Kick Clip ({ch})",
+                    "filename": f"kick-{ch}-{cid[:16]}.mp4",
+                    "kind": "kick_video",
+                    "kick_type": "clip",
+                    "channel": ch,
+                    "clip_id": cid,
+                    "url": f"https://kick.com/{ch}/clips/{cid}",
+                    "downloadable": True,
+                    "note": "Downloads via Kick / yt-dlp",
+                })
+                continue
+            if clip_q:
+                ch = path.strip("/").split("/")[0] or "kick"
+                add({
+                    "id": f"kick:clip:{clip_q}",
+                    "title": f"Kick Clip ({ch})",
+                    "filename": f"kick-{ch}-{clip_q[:16]}.mp4",
+                    "kind": "kick_video",
+                    "kick_type": "clip",
+                    "channel": ch,
+                    "clip_id": clip_q,
+                    "url": f"https://kick.com/{ch}/clips/{clip_q}",
+                    "downloadable": True,
+                    "note": "Downloads via Kick / yt-dlp",
+                })
+                continue
+            if m_k_vod1 or m_k_vod2:
+                if m_k_vod2:
+                    ch, vid = m_k_vod2.group(1), m_k_vod2.group(2)
+                    canon = f"https://kick.com/{ch}/videos/{vid}"
+                else:
+                    ch, vid = "", m_k_vod1.group(1)
+                    canon = f"https://kick.com/video/{vid}"
+                t_raw = (q_kick.get("t") or [""])[0]
+                start_hint = parse_timestamp_seconds(t_raw) if t_raw else None
+                add({
+                    "id": f"kick:vod:{vid}",
+                    "title": f"Kick VOD ({ch or vid[:12]})",
+                    "filename": f"kick-vod-{vid[:16]}.mp4",
+                    "kind": "kick_video",
+                    "kick_type": "vod",
+                    "channel": ch,
+                    "video_id": vid,
+                    "url": canon,
+                    "url_start_seconds": start_hint,
+                    "downloadable": yt_dlp_ok,
+                    "note": "Downloads via yt-dlp (use Start–End trim for long VODs)" if yt_dlp_ok else "Install yt-dlp on PATH",
+                })
+                continue
 
     return items
 
@@ -306,25 +420,27 @@ def resolve_source_url(url):
     """Turn a single public HTTPS URL (or share text containing one) into a downloadable source item."""
     raw = extract_first_url(url)
     if not raw.lower().startswith("https://"):
-        raise ValueError("Enter a public HTTPS video URL (YouTube, Shorts, TikTok, Instagram, Google Drive, Dropbox, or direct MP4).")
+        raise ValueError("Enter a public HTTPS video URL (YouTube, Twitch, Kick, TikTok, Instagram, Google Drive, Dropbox, or direct MP4).")
     items = discover_campaign_sources({"description": raw, "rules": [], "rule_sources": []})
     if not items:
-        raise ValueError("Unsupported video link. Paste a YouTube, YouTube Shorts, TikTok, Instagram Reel, Google Drive, Dropbox, or direct MP4 URL.")
+        raise ValueError("Unsupported video link. Paste a YouTube, Twitch, Kick, TikTok, Instagram, Google Drive, Dropbox, or direct MP4 URL.")
     return items[0]
 
 
 def preview_source_url(url):
-    """Fast metadata preview (title, author, thumbnail, canonical URL) using official oEmbed endpoints."""
+    """Fast metadata preview (title, author, thumbnail, canonical URL) using official oEmbed / public metadata."""
     item = resolve_source_url(url)
     kind = item.get("kind")
     canonical = item.get("url", "")
     title = item.get("title") or ""
-    author = ""
+    author = str(item.get("channel") or "").strip()
     thumbnail_url = ""
     platform = (
         "youtube" if kind == "youtube_video"
         else "tiktok" if kind == "tiktok_video"
         else "instagram" if kind == "instagram_video"
+        else "twitch" if kind == "twitch_video"
+        else "kick" if kind == "kick_video"
         else "gdrive" if kind == "gdrive_file"
         else "dropbox" if kind == "dropbox_file"
         else "direct"
@@ -384,6 +500,44 @@ def preview_source_url(url):
             m_handle = re.search(r"/@([A-Za-z0-9_.-]+)/(?:video|photo)/", canonical)
             if m_handle:
                 author = "@" + m_handle.group(1)
+    elif kind == "twitch_video":
+        try:
+            r = requests.get(canonical, headers={"User-Agent": UA}, timeout=(5, 8))
+            if r.ok and r.text:
+                m_t = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.I)
+                m_i = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.I)
+                if m_t:
+                    title = unescape(m_t.group(1)).replace(" - Twitch", "").strip() or title
+                if m_i:
+                    thumbnail_url = unescape(m_i.group(1)).strip()
+        except Exception:
+            pass
+    elif kind == "kick_video":
+        try:
+            cid = item.get("clip_id")
+            vid = item.get("video_id")
+            api_url = (
+                f"https://kick.com/api/v2/clips/{quote(str(cid), safe='')}"
+                if cid
+                else (f"https://kick.com/api/v1/video/{quote(str(vid), safe='')}" if vid else "")
+            )
+            if api_url:
+                r = requests.get(
+                    api_url,
+                    headers={"User-Agent": UA, "Accept": "application/json"},
+                    timeout=(5, 8),
+                )
+                if r.ok:
+                    raw_d = r.json()
+                    clip_d = raw_d.get("clip") if isinstance(raw_d, dict) and isinstance(raw_d.get("clip"), dict) else raw_d
+                    if isinstance(clip_d, dict):
+                        title = str(clip_d.get("title") or (clip_d.get("livestream") or {}).get("session_title") or title).strip()
+                        ch_obj = clip_d.get("channel") or (clip_d.get("livestream") or {}).get("channel") or {}
+                        if isinstance(ch_obj, dict) and (ch_obj.get("slug") or ch_obj.get("username")):
+                            author = str(ch_obj.get("slug") or ch_obj.get("username"))
+                        thumbnail_url = str(clip_d.get("thumbnail_url") or (clip_d.get("livestream") or {}).get("thumbnail") or "").strip()
+        except Exception:
+            pass
 
     suggested_filename = safe_filename_from_title(
         title,
@@ -601,7 +755,40 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
                 _trim_downloaded_file(dest, start_sec, end_sec)
             return dest.stat().st_size
 
-        if kind in ("youtube_video", "tiktok_video", "instagram_video"):
+        if kind in ("youtube_video", "tiktok_video", "instagram_video", "twitch_video", "kick_video"):
+            # Fast-path for Kick clips via Kick's public API direct clip_url (bypasses yt-dlp overhead when direct MP4/M3U8 is returned)
+            if kind == "kick_video" and item.get("clip_id"):
+                try:
+                    kr = requests.get(
+                        f"https://kick.com/api/v2/clips/{quote(str(item['clip_id']), safe='')}",
+                        headers={"User-Agent": UA, "Accept": "application/json"},
+                        timeout=(6, 12),
+                    )
+                    if kr.ok:
+                        kd = kr.json()
+                        clip_obj = kd.get("clip") if isinstance(kd, dict) and isinstance(kd.get("clip"), dict) else kd
+                        direct_clip_url = str((clip_obj or {}).get("clip_url") or (clip_obj or {}).get("video_url") or "").strip()
+                        if direct_clip_url.startswith("https://"):
+                            if direct_clip_url.lower().split("?")[0].endswith(".mp4"):
+                                sz = _stream_download(direct_clip_url, dest, max_bytes, progress_cb=progress_cb)
+                                if start_sec is not None or end_sec is not None:
+                                    _trim_downloaded_file(dest, start_sec, end_sec)
+                                    sz = dest.stat().st_size
+                                return sz
+                            if ".m3u8" in direct_clip_url.lower() and shutil.which("ffmpeg"):
+                                ff_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+                                if start_sec is not None and start_sec > 0:
+                                    ff_cmd += ["-ss", str(start_sec)]
+                                ff_cmd += ["-i", direct_clip_url]
+                                if end_sec is not None and end_sec > (start_sec or 0):
+                                    ff_cmd += ["-t", str(max(1.0, end_sec - (start_sec or 0)))]
+                                ff_cmd += ["-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", str(dest)]
+                                rr = subprocess.run(ff_cmd, capture_output=True, text=True, timeout=180)
+                                if rr.returncode == 0 and dest.is_file() and dest.stat().st_size > 1024:
+                                    return dest.stat().st_size
+                except Exception:
+                    pass
+
             cobalt_url = (os.environ.get("COBALT_API_URL") or "").strip().rstrip("/")
             if cobalt_url and start_sec is None and end_sec is None:
                 try:
@@ -634,15 +821,15 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
 
             yt_dlp = shutil.which("yt-dlp")
             if not yt_dlp:
-                raise ValueError("Install yt-dlp on PATH to download YouTube/TikTok videos automatically.")
+                raise ValueError("Install yt-dlp on PATH to download YouTube/Twitch/Kick/TikTok videos automatically.")
             yt_cmd = [yt_dlp, "--no-playlist", "--newline", "--progress"]
             if shutil.which("node"):
                 yt_cmd += ["--js-runtimes", "node"]
 
-            if kind == "tiktok_video":
+            if kind in ("tiktok_video", "instagram_video"):
                 fmt = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
-            elif kind == "instagram_video":
-                fmt = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+            elif kind in ("twitch_video", "kick_video"):
+                fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
             else:
                 fmt = "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best"
 
@@ -698,6 +885,14 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
                 if kind == "tiktok_video" and ("403" in err or "login" in err.lower() or "unavailable" in err.lower()):
                     raise ValueError(
                         "TikTok blocked this link from the cloud server. Open 'Grab / URL' → tap 'Phone Grab (Cobalt)' to save the MP4 on your iPhone, then tap '2. Pick MP4'."
+                    )
+                if kind == "kick_video" and ("403" in err or "cloudflare" in err.lower() or "impersonat" in err.lower()):
+                    raise ValueError(
+                        "Kick Cloudflare protection blocked the cloud IP for this link. Open 'Grab / URL' → tap 'Phone Grab (Cobalt)' to save the MP4 on your iPhone, then pick it."
+                    )
+                if kind == "twitch_video" and ("subscriber" in err.lower() or "sub-only" in err.lower() or "403" in err):
+                    raise ValueError(
+                        "This Twitch VOD is subscriber-only or restricted. Try a public Twitch Clip or public VOD link."
                     )
                 raise ValueError("Video grab failed: " + err)
             size = dest.stat().st_size
