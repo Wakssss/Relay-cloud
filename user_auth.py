@@ -14,12 +14,14 @@ import json
 import os
 import re
 import secrets
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
-from flask import jsonify, request
+from flask import jsonify, redirect, request
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _HANDLE_RE = re.compile(r"^@[a-z0-9_.-]{2,30}$", re.I)
@@ -379,7 +381,7 @@ def install_user_auth(app, store):
 
     @app.post("/api/auth/google")
     def auth_google():
-        """Backup Google Sign-In endpoint — activates immediately once GOOGLE_CLIENT_ID is set."""
+        """Direct Google ID-token Sign-In endpoint."""
         google_client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
         if not google_client_id:
             return jsonify(
@@ -398,3 +400,136 @@ def install_user_auth(app, store):
 
         token, user = _upsert_oauth_user("google", verified["sub"], verified["email"], verified.get("name", ""))
         return jsonify(ok=True, token=token, user=user)
+
+    google_pending = {}
+    google_lock = threading.Lock()
+
+    def _google_redirect_out(return_url: str, params: dict):
+        qs = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        if return_url:
+            sep = "&" if "?" in return_url else "?"
+            return redirect(f"{return_url}{sep}{qs}")
+        msg = "Signed in to CutVelo! You can return to the app." if params.get("token") else (params.get("error") or "Sign-in cancelled.")
+        return f"<!doctype html><html><body style='background:#0b110d;color:#f2f5f2;font-family:system-ui;padding:40px;text-align:center'><h2>CutVelo</h2><p>{msg}</p></body></html>"
+
+    @app.post("/api/auth/google/start")
+    def auth_google_start():
+        """Start PKCE Google Sign-In OAuth flow for mobile & web."""
+        client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+        if not (client_id and client_secret):
+            return jsonify(
+                ok=False,
+                configured=False,
+                error="Google Sign-In needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render Environment.",
+            ), 501
+        body = request.get_json(silent=True) or {}
+        raw_ret = str(body.get("return_url") or "").strip()
+        return_url = raw_ret if re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I) else ""
+        state = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(48)
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .rstrip(b"=")
+            .decode()
+        )
+        callback = request.host_url.rstrip("/") + "/auth/google/callback"
+        now_ts = time.time()
+        with google_lock:
+            for k in list(google_pending):
+                if google_pending[k]["expires"] < now_ts:
+                    google_pending.pop(k, None)
+            google_pending[state] = {
+                "verifier": verifier,
+                "callback": callback,
+                "return_url": return_url,
+                "expires": now_ts + 600,
+            }
+        url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": callback,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": state,
+                "prompt": "select_account",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+        return jsonify(ok=True, url=url, callback=callback)
+
+    @app.get("/auth/google/callback")
+    def auth_google_callback():
+        """Handle Google Sign-In OAuth callback, create/login CutVelo user, and return to app."""
+        state = str(request.args.get("state") or "").strip()
+        with google_lock:
+            entry = google_pending.pop(state, None)
+        return_url = entry["return_url"] if entry else ""
+        if request.args.get("error"):
+            return _google_redirect_out(return_url, {"error": str(request.args.get("error"))})
+        code = str(request.args.get("code") or "").strip()
+        if not entry or entry["expires"] < time.time() or not code:
+            return _google_redirect_out(return_url, {"error": "Sign-in session expired. Please try again."})
+
+        client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+        client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+        form = urllib.parse.urlencode(
+            {
+                "code": code,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": entry["callback"],
+                "grant_type": "authorization_code",
+                "code_verifier": entry["verifier"],
+            }
+        ).encode("utf-8")
+        try:
+            tok_req = urllib.request.Request(
+                "https://oauth2.googleapis.com/token",
+                data=form,
+                headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "CutVelo/1.0"},
+                method="POST",
+            )
+            with urllib.request.urlopen(tok_req, timeout=15) as resp:
+                tok_data = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            return _google_redirect_out(return_url, {"error": f"Google token exchange failed: {exc}"})
+
+        verified = None
+        if tok_data.get("id_token"):
+            try:
+                verified = _verify_google_id_token(tok_data["id_token"], client_id)
+            except Exception:
+                verified = None
+        if not verified and tok_data.get("access_token"):
+            try:
+                ui_req = urllib.request.Request(
+                    "https://openidconnect.googleapis.com/v1/userinfo",
+                    headers={
+                        "Authorization": "Bearer " + str(tok_data["access_token"]),
+                        "User-Agent": "CutVelo/1.0",
+                    },
+                )
+                with urllib.request.urlopen(ui_req, timeout=12) as resp:
+                    ui = json.loads(resp.read().decode("utf-8"))
+                sub = str(ui.get("sub") or "").strip()
+                if sub:
+                    verified = {
+                        "sub": sub,
+                        "email": str(ui.get("email") or "").strip().lower(),
+                        "name": str(ui.get("name") or "").strip(),
+                    }
+            except Exception:
+                verified = None
+
+        if not verified:
+            return _google_redirect_out(return_url, {"error": "Could not verify your Google account."})
+
+        token, _user = _upsert_oauth_user(
+            "google",
+            verified["sub"],
+            verified.get("email", ""),
+            verified.get("name", ""),
+        )
+        return _google_redirect_out(return_url, {"token": token})
