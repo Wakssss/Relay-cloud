@@ -743,12 +743,31 @@ def render_pair(source, moment, folder, with_captions=True):
                 from streamer_cover import render_hook_banner_png
                 from title_suggestions import best_title, short_video_hook
                 _junk_hook_re = re.compile(
-                    r"^(?:frameio[-_\s]*source|frame\.?io|imported[-_\s]*source|campaign[-_\s]*source|source|video|clip|download|upload|untitled|selected\s+moment)$",
+                    r"^(?:"
+                    r"(?:frameio|frame\.?io|youtube|youtu\.?be|yt|tiktok|tt|instagram|insta|ig|reel|twitch|kick|gdrive|drive|dropbox|vimeo|twitter|x|imported|campaign|direct|local|studio|source|video|clip|download|upload|untitled|media|file|asset|master)(?:[-_\s]+[a-z0-9_.-]+)*"
+                    r"|selected\s+moment"
+                    r"|(?:img|vid|mov|dsc|pxl|dcim|rpreplay|screenrecording|screen[-_\s]*recording|screenshot|trim|output|export)[-_\s0-9a-z]*"
+                    r"|[a-f0-9]{16,}"
+                    r")$",
                     re.I,
                 )
+                _src_stem_clean = re.sub(r"\.(?:mp4|mov|mkv|webm|m4v)$", "", str(source.get('filename', '') or '').strip(), flags=re.I).strip().lower()
                 def _is_junk_hook(txt: str) -> bool:
-                    clean = re.sub(r"\.(?:mp4|mov|mkv|webm|m4v)$", "", str(txt or "").strip(), flags=re.I).strip()
-                    return (not clean) or len(clean) < 4 or bool(_junk_hook_re.match(clean)) or ("frameio" in clean.lower())
+                    raw = str(txt or "").strip()
+                    clean = re.sub(r"\.(?:mp4|mov|mkv|webm|m4v)$", "", raw, flags=re.I).strip()
+                    low = clean.lower()
+                    if not clean or len(clean) < 4:
+                        return True
+                    if re.search(r"(?:https?://|www\.|\.(?:com|io|be|net|org|mp4|mov|mkv|webm)\b)", low):
+                        return True
+                    if any(tok in low for tok in ("frameio", "frame.io", "imported-source", "campaign-source", "dropbox-source", "gdrive-", "youtube-", "tiktok-", "instagram-", "ig-reel")):
+                        return True
+                    if _junk_hook_re.match(clean):
+                        return True
+                    # If the hook is literally an unspaced slug matching the filename (e.g. "yt_abc123_0-00_to_1-00"), reject it
+                    if _src_stem_clean and low == _src_stem_clean and " " not in clean and ("-" in clean or "_" in clean):
+                        return True
+                    return False
 
                 explicit_hook = str(moment.get('hook_banner_text') or moment.get('hook') or '').strip()
                 if explicit_hook and not _is_junk_hook(explicit_hook):
