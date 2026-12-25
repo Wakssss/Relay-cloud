@@ -45,18 +45,42 @@ def install_analytics(app,store,vault,provider_factory):
             return f"@{str(acct['username']).lstrip('@')}"
         return str(acct.get('name') or acct.get('id') or '')
 
+    def _current_owned_ids(platform):
+        ua = app.extensions.get('user_auth') or {}
+        try:
+            user = ua.get('resolve_current_user', lambda: None)()
+        except RuntimeError:
+            user = None
+        if not user:
+            return None
+        uid = str(user.get('id') or '')
+        return ua.get('owned_account_ids', lambda p, u: set())(platform, uid)
+
     def connected_accounts(platform):
         if platform not in ('youtube','instagram'):raise ValueError('Choose YouTube or Instagram.')
-        return [a for a in list_platform_accounts(vault, platform) if a.get('id')]
+        items = [a for a in list_platform_accounts(vault, platform) if a.get('id')]
+        owned = _current_owned_ids(platform)
+        if owned is not None:
+            items = [a for a in items if str(a.get('id') or '') in owned]
+        return items
 
     def selection(platform, account_id=None):
         if platform not in ('youtube','instagram'):raise ValueError('Choose YouTube or Instagram.')
+        owned = _current_owned_ids(platform)
         want = str(account_id or '').strip()
         if want and want.lower() != 'all':
+            if owned is not None and want not in owned:
+                return {}
             found = get_platform_account(vault, platform, want)
             if str(found.get('id') or '') == want:
                 return found
             return {}
+        if owned is not None:
+            cur = get_platform_account(vault, platform) or {}
+            if str(cur.get('id') or '') in owned:
+                return cur
+            scoped = connected_accounts(platform)
+            return scoped[0] if scoped else {}
         return get_platform_account(vault, platform) or (vault.get(platform) or {})
 
     def rows(platform,account,include_unattributed=True):
