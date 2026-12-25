@@ -59,6 +59,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         bootstrap_gemini_from_env(vault)
     except Exception:
         pass
+    try:
+        from connections import bootstrap_oauth_from_env
+        bootstrap_oauth_from_env(vault)
+    except Exception:
+        pass
     if store.settings().get("backend") != "direct":
         old = store.settings()
         selected = [p for p in old.get("platforms", PLATFORMS) if p in PLATFORMS]

@@ -4,6 +4,7 @@ import base64
 import hashlib
 from html import escape
 import json
+import os
 import re
 import secrets
 import threading
@@ -37,6 +38,65 @@ META_SCOPES = (
     "instagram_content_publish",
     "instagram_manage_insights",
 )
+
+
+def bootstrap_oauth_from_env(vault):
+    """Hydrate Google (YouTube) and Meta (Instagram) OAuth app credentials from Render env vars."""
+    # 1. Google / YouTube OAuth
+    yt_cur = vault.get("youtube_config") or {}
+    if not (yt_cur.get("client_id") and yt_cur.get("client_secret")):
+        raw_json = os.environ.get("GOOGLE_OAUTH_CLIENT_JSON", "").strip()
+        cid = (
+            os.environ.get("GOOGLE_CLIENT_ID")
+            or os.environ.get("YOUTUBE_CLIENT_ID")
+            or ""
+        ).strip()
+        csec = (
+            os.environ.get("GOOGLE_CLIENT_SECRET")
+            or os.environ.get("YOUTUBE_CLIENT_SECRET")
+            or ""
+        ).strip()
+        if raw_json and not (cid and csec):
+            try:
+                parsed = json.loads(raw_json)
+                g = parsed.get("installed") or parsed.get("web") or parsed
+                cid = str(g.get("client_id") or "").strip()
+                csec = str(g.get("client_secret") or "").strip()
+            except Exception:
+                pass
+        if cid and csec:
+            vault.set("youtube_config", {"client_id": cid, "client_secret": csec})
+
+    # 2. Meta / Instagram OAuth
+    ig_cur = vault.get("instagram_config") or {}
+    if not (ig_cur.get("app_id") and ig_cur.get("app_secret")):
+        app_id = (
+            os.environ.get("META_APP_ID")
+            or os.environ.get("INSTAGRAM_APP_ID")
+            or ""
+        ).strip()
+        app_secret = (
+            os.environ.get("META_APP_SECRET")
+            or os.environ.get("INSTAGRAM_APP_SECRET")
+            or ""
+        ).strip()
+        if app_id and app_secret:
+            cfg = {"app_id": app_id, "app_secret": app_secret}
+            cfg_id = (
+                os.environ.get("META_CONFIG_ID")
+                or os.environ.get("INSTAGRAM_CONFIG_ID")
+                or ""
+            ).strip()
+            ver = (
+                os.environ.get("META_VERSION")
+                or os.environ.get("INSTAGRAM_VERSION")
+                or ""
+            ).strip()
+            if cfg_id:
+                cfg["config_id"] = cfg_id
+            if ver:
+                cfg["version"] = ver
+            vault.set("instagram_config", cfg)
 
 
 def install_connections(app, vault, store, publisher_factory, session=None):
@@ -107,16 +167,17 @@ def install_connections(app, vault, store, publisher_factory, session=None):
     def start(platform):
         if platform not in PLATFORMS:
             raise ValueError("TikTok is manual only.")
+        bootstrap_oauth_from_env(vault)
         config = vault.get(platform + "_config", {})
         if platform == "youtube" and not config.get("client_id"):
             raise ValueError(
-                "Save your Google OAuth client JSON first. Open the setup guide below."
+                "YouTube 1-tap connect isn't configured on the server yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render Environment."
             )
         if platform == "instagram" and not (
             config.get("app_id") and config.get("app_secret")
         ):
             raise ValueError(
-                "Save your Meta App ID and App Secret first. Open the setup guide below."
+                "Instagram 1-tap connect isn't configured on the server yet. Add META_APP_ID and META_APP_SECRET in Render Environment."
             )
         body = request.get_json(silent=True) or {}
         is_mobile = bool(
@@ -124,7 +185,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             or request.headers.get("Authorization")
         )
         raw_ret = str(body.get("return_url") or "").strip()
-        if re.match(r"^(?:exp|exps|relay)://", raw_ret, re.I):
+        if re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I):
             return_url = raw_ret
         elif re.match(r"^/(?:app|deliver|studio|campaigns|analytics)(?:\?[^\s#]*)?$", raw_ret):
             return_url = raw_ret
