@@ -182,6 +182,19 @@ def install_user_auth(app, store):
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_users_provider_sub ON users(provider, provider_sub)"
         )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS social_account_claims (
+                platform TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                user_handle TEXT NOT NULL DEFAULT '',
+                account_name TEXT NOT NULL DEFAULT '',
+                claimed_at TEXT NOT NULL,
+                PRIMARY KEY (platform, account_id)
+            )
+            """
+        )
 
     def _create_session(db, user_id: str) -> str:
         tok = "cvu_" + secrets.token_urlsafe(32)
@@ -226,6 +239,83 @@ def install_user_auth(app, store):
             except Exception:
                 pass
             return row
+
+    def resolve_current_user():
+        row = _lookup_session_user(_extract_user_token())
+        return dict(row) if row else None
+
+    def claim_social_account(platform: str, account_id: str, user: dict, account_name: str = ""):
+        plat = str(platform or "").strip().lower()
+        aid = str(account_id or "").strip()
+        uid = str((user or {}).get("id") or "").strip()
+        uhandle = str((user or {}).get("handle") or "").strip()
+        if not plat or not aid or not uid:
+            return
+        label = "YouTube channel" if plat == "youtube" else "Instagram account"
+        now = _now_iso()
+        with store.connect() as db:
+            existing = db.execute(
+                "SELECT user_id, user_handle FROM social_account_claims WHERE platform = ? AND account_id = ?",
+                (plat, aid),
+            ).fetchone()
+            if existing and str(existing["user_id"]) != uid:
+                raise ValueError(
+                    f"This {label} is already connected to another CutVelo account. Disconnect it there first."
+                )
+            db.execute(
+                """
+                INSERT INTO social_account_claims (platform, account_id, user_id, user_handle, account_name, claimed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(platform, account_id) DO UPDATE SET
+                    user_handle = excluded.user_handle,
+                    account_name = excluded.account_name
+                """,
+                (plat, aid, uid, uhandle, str(account_name or ""), now),
+            )
+
+    def release_social_account(platform: str, account_id: str | None, user_id: str | None = None):
+        plat = str(platform or "").strip().lower()
+        aid = str(account_id or "").strip()
+        uid = str(user_id or "").strip()
+        if not plat:
+            return
+        with store.connect() as db:
+            if aid and uid:
+                db.execute(
+                    "DELETE FROM social_account_claims WHERE platform = ? AND account_id = ? AND user_id = ?",
+                    (plat, aid, uid),
+                )
+            elif aid:
+                db.execute(
+                    "DELETE FROM social_account_claims WHERE platform = ? AND account_id = ?",
+                    (plat, aid),
+                )
+            elif uid:
+                db.execute(
+                    "DELETE FROM social_account_claims WHERE platform = ? AND user_id = ?",
+                    (plat, uid),
+                )
+            else:
+                db.execute("DELETE FROM social_account_claims WHERE platform = ?", (plat,))
+
+    def owned_account_ids(platform: str, user_id: str) -> set[str]:
+        plat = str(platform or "").strip().lower()
+        uid = str(user_id or "").strip()
+        if not plat or not uid:
+            return set()
+        with store.connect() as db:
+            rows = db.execute(
+                "SELECT account_id FROM social_account_claims WHERE platform = ? AND user_id = ?",
+                (plat, uid),
+            ).fetchall()
+        return {str(r["account_id"]) for r in rows if r["account_id"]}
+
+    app.extensions["user_auth"] = {
+        "resolve_current_user": resolve_current_user,
+        "claim_social_account": claim_social_account,
+        "release_social_account": release_social_account,
+        "owned_account_ids": owned_account_ids,
+    }
 
     def _upsert_oauth_user(provider: str, sub: str, email: str, display_name: str = ""):
         now = _now_iso()

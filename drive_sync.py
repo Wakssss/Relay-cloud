@@ -531,9 +531,10 @@ class DriveSync:
     def mark_explicit_disconnect(self):
         self._explicit_disconnect = True
 
-    def _export_auth_tables(self) -> tuple[list[dict], list[dict]]:
+    def _export_auth_tables(self) -> tuple[list[dict], list[dict], list[dict]]:
         users_rows: list[dict] = []
         sess_rows: list[dict] = []
+        claims_rows: list[dict] = []
         now_iso = datetime.now(timezone.utc).isoformat()
         try:
             with self.store.connect() as db:
@@ -546,12 +547,16 @@ class DriveSync:
                     (now_iso,),
                 ).fetchall():
                     sess_rows.append(dict(r))
+                for r in db.execute(
+                    "SELECT platform, account_id, user_id, user_handle, account_name, claimed_at FROM social_account_claims"
+                ).fetchall():
+                    claims_rows.append(dict(r))
         except Exception:
             pass
-        return users_rows, sess_rows
+        return users_rows, sess_rows, claims_rows
 
-    def _restore_auth_tables(self, users_rows: list, sess_rows: list):
-        if not users_rows and not sess_rows:
+    def _restore_auth_tables(self, users_rows: list, sess_rows: list, claims_rows: list | None = None):
+        if not users_rows and not sess_rows and not claims_rows:
             return
         try:
             with self.store.connect() as db:
@@ -592,6 +597,24 @@ class DriveSync:
                             s.get("expires_at", ""),
                         ),
                     )
+                for c in claims_rows or []:
+                    if not isinstance(c, dict) or not c.get("platform") or not c.get("account_id"):
+                        continue
+                    db.execute(
+                        """
+                        INSERT OR IGNORE INTO social_account_claims
+                        (platform, account_id, user_id, user_handle, account_name, claimed_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            c.get("platform", ""),
+                            c.get("account_id", ""),
+                            c.get("user_id", ""),
+                            c.get("user_handle", ""),
+                            c.get("account_name", ""),
+                            c.get("claimed_at", ""),
+                        ),
+                    )
         except Exception as exc:
             self._log(f"Auth tables restore skipped: {exc}")
 
@@ -607,7 +630,7 @@ class DriveSync:
             with self._deleted_lock:
                 deleted_ids = sorted(self._deleted_drive_ids)
                 deleted_names = sorted(self._deleted_filenames)
-            auth_users, auth_sessions = self._export_auth_tables()
+            auth_users, auth_sessions, auth_claims = self._export_auth_tables()
             snapshot = {
                 "version": 1,
                 "saved_at": datetime.now(timezone.utc).isoformat(),
@@ -617,6 +640,7 @@ class DriveSync:
                 "deleted_filenames": deleted_names,
                 "auth_users": auth_users,
                 "auth_sessions": auth_sessions,
+                "auth_claims": auth_claims,
             }
             if self.campaign_alerts is not None:
                 try:
@@ -796,8 +820,8 @@ class DriveSync:
                                 self.campaign_alerts.import_snapshot(snap["campaign_alerts"], overwrite=False)
                             except Exception as exc:
                                 self._log(f"Campaign alerts restore skipped: {exc}")
-                        if snap.get("auth_users") or snap.get("auth_sessions"):
-                            self._restore_auth_tables(snap.get("auth_users"), snap.get("auth_sessions"))
+                        if snap.get("auth_users") or snap.get("auth_sessions") or snap.get("auth_claims"):
+                            self._restore_auth_tables(snap.get("auth_users"), snap.get("auth_sessions"), snap.get("auth_claims"))
                         for clip in snap.get("clips") or []:
                             cid = clip.get("id")
                             if not cid or cid in local_by_id:

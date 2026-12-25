@@ -1214,6 +1214,18 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         pub_provider = provider_factory(vault)
         accounts = pub_provider.accounts()
         accounts_list = pub_provider.accounts_list()
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
+        if current_user:
+            uid = str(current_user.get("id") or "")
+            owned_fn = ua.get("owned_account_ids", lambda p, u: set())
+            for plat in ("youtube", "instagram"):
+                owned = owned_fn(plat, uid)
+                scoped = [a for a in (accounts_list.get(plat) or []) if str(a.get("id") or "") in owned]
+                accounts_list[plat] = scoped
+                cur = accounts.get(plat) or {}
+                if str(cur.get("id") or "") not in owned:
+                    accounts[plat] = scoped[0] if scoped else {"connected": False, "id": "", "name": "", "username": ""}
         meta = vault.get("instagram_config", {})
         choices = [
             {k: a.get(k, "") for k in ("id", "name", "username")}

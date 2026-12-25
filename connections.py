@@ -195,6 +195,8 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         binding = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         callback = request.host_url.rstrip("/") + "/auth/" + platform + "/callback"
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
         with lock:
             for k in list(pending):
                 if pending[k]["expires"] < time.time():
@@ -207,6 +209,8 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 "callback": callback,
                 "mobile": is_mobile,
                 "return_url": return_url,
+                "user_id": str((current_user or {}).get("id") or ""),
+                "user_handle": str((current_user or {}).get("handle") or ""),
             }
         if platform == "youtube":
             challenge = (
@@ -320,12 +324,28 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                         "Choose one YouTube channel during sign-in and connect again."
                     )
                 channel = channels[0]
+                owner_uid = str(item.get("user_id") or "").strip()
+                owner_handle = str(item.get("user_handle") or "").strip()
+                if owner_uid:
+                    ua = app.extensions.get("user_auth") or {}
+                    claim_fn = ua.get("claim_social_account")
+                    if claim_fn:
+                        try:
+                            claim_fn(
+                                "youtube",
+                                channel["id"],
+                                {"id": owner_uid, "handle": owner_handle},
+                                channel["snippet"]["title"],
+                            )
+                        except ValueError as err:
+                            raise ProviderError(str(err)) from None
                 upsert_platform_account(
                     vault,
                     "youtube",
                     {
                         "id": channel["id"],
                         "name": channel["snippet"]["title"],
+                        "owner_user_id": owner_uid,
                         "access_token": tokens["access_token"],
                         "refresh_token": tokens["refresh_token"],
                         "scopes": sorted(granted),
@@ -431,6 +451,35 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                     raise ProviderError(
                         "No eligible Instagram account found. Link a professional Instagram account to a Facebook Page you manage, then reconnect."
                     )
+                owner_uid = str(item.get("user_id") or "").strip()
+                owner_handle = str(item.get("user_handle") or "").strip()
+                if owner_uid:
+                    ua = app.extensions.get("user_auth") or {}
+                    claim_fn = ua.get("claim_social_account")
+                    allowed_pages = []
+                    conflict_err = None
+                    for page_acc in pages:
+                        if claim_fn:
+                            try:
+                                claim_fn(
+                                    "instagram",
+                                    page_acc["id"],
+                                    {"id": owner_uid, "handle": owner_handle},
+                                    page_acc.get("username") or page_acc.get("name") or "",
+                                )
+                                page_acc["owner_user_id"] = owner_uid
+                                allowed_pages.append(page_acc)
+                            except ValueError as err:
+                                conflict_err = str(err)
+                        else:
+                            page_acc["owner_user_id"] = owner_uid
+                            allowed_pages.append(page_acc)
+                    if not allowed_pages:
+                        raise ProviderError(
+                            conflict_err
+                            or "This Instagram account is already connected to another CutVelo account. Disconnect it there first."
+                        )
+                    pages = allowed_pages
                 vault.set("meta_pages", pages)
                 for idx, page_acc in enumerate(pages):
                     upsert_platform_account(vault, "instagram", page_acc, set_active=(idx == 0 and not vault.get("instagram")))
@@ -441,10 +490,17 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 except Exception:
                     ds.mark_state_dirty()
         except ProviderError as error:
-            return (escape(str(error)) + " Return to Relay and reconnect. No post was made.", 400)
+            if item.get("mobile") and item.get("return_url"):
+                sep = "&" if "?" in item["return_url"] else "?"
+                return redirect(item["return_url"] + sep + urlencode({"oauth_error": str(error)}))
+            return (escape(str(error)) + " Return to CutVelo and reconnect. No post was made.", 400)
         except (KeyError, requests.RequestException):
+            err_msg = "Connection could not be completed. Check your permissions and try again."
+            if item.get("mobile") and item.get("return_url"):
+                sep = "&" if "?" in item["return_url"] else "?"
+                return redirect(item["return_url"] + sep + urlencode({"oauth_error": err_msg}))
             return (
-                "Connection could not be completed. Check the developer setup, requested permissions, and eligible channel or Page. Return to Relay and reconnect. No post was made.",
+                "Connection could not be completed. Check the developer setup, requested permissions, and eligible channel or Page. Return to CutVelo and reconnect. No post was made.",
                 400,
             )
         if item.get("mobile"):
@@ -473,6 +529,12 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         if platform not in PLATFORMS:
             raise ValueError("Unsupported connection.")
         aid = str((request.get_json(silent=True) or {}).get("id", "")).strip()
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
+        if current_user and aid:
+            owned = ua.get("owned_account_ids", lambda p, u: set())(platform, current_user["id"])
+            if owned and aid not in owned:
+                raise ValueError("That account belongs to a different CutVelo user.")
         account = select_platform_account(vault, platform, aid)
         if not account and platform == "instagram":
             choices = vault.get("meta_pages", [])
@@ -495,7 +557,23 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             raise ValueError("Unsupported connection.")
         body = request.get_json(silent=True) or {}
         aid = str(body.get("id") or "").strip() or None
-        remaining = remove_platform_account(vault, platform, aid)
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
+        if current_user:
+            owned = ua.get("owned_account_ids", lambda p, u: set())(platform, current_user["id"])
+            if aid:
+                if aid not in owned:
+                    raise ValueError("You can only disconnect accounts linked to your own CutVelo profile.")
+                remaining = remove_platform_account(vault, platform, aid)
+                ua.get("release_social_account", lambda *a, **k: None)(platform, aid, current_user["id"])
+            else:
+                remaining = list_platform_accounts(vault, platform)
+                for oid in list(owned):
+                    remaining = remove_platform_account(vault, platform, oid)
+                ua.get("release_social_account", lambda *a, **k: None)(platform, None, current_user["id"])
+        else:
+            remaining = remove_platform_account(vault, platform, aid)
+            ua.get("release_social_account", lambda *a, **k: None)(platform, aid, None)
         if platform == "instagram" and not remaining:
             vault.set("meta_pages", None)
         if not remaining:
