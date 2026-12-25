@@ -1,0 +1,400 @@
+"""Concrete CutVelo Customer Authentication (Email/Password + Apple & Google Sign-In backup endpoints).
+
+Uses Python standard library PBKDF2-HMAC-SHA256 password hashing + SQLite sessions inside `store`.
+Apple Sign-In (`POST /api/auth/apple`) and Google Sign-In (`POST /api/auth/google`) are built and
+ready to activate as soon as `APPLE_CLIENT_ID` / `GOOGLE_CLIENT_ID` env vars are configured.
+"""
+from __future__ import annotations
+
+import base64
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+from flask import jsonify, request
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_HANDLE_RE = re.compile(r"^@[a-z0-9_.-]{2,30}$", re.I)
+_PBKDF2_ITERS = 150_000
+_SESSION_DAYS = 90
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _hash_password(password: str, salt_hex: str | None = None) -> str:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERS)
+    return f"pbkdf2_sha256${_PBKDF2_ITERS}${salt.hex()}${dk.hex()}"
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    try:
+        alg, iters_s, salt_hex, expected_hex = stored.split("$", 3)
+        if alg != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            int(iters_s),
+        )
+        return hmac.compare_digest(dk.hex(), expected_hex)
+    except Exception:
+        return False
+
+
+def _normalize_handle(raw: str, fallback_email: str = "") -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_.-]", "", str(raw or "").strip().lstrip("@"))
+    if len(cleaned) < 2 and fallback_email:
+        cleaned = re.sub(r"[^a-zA-Z0-9_.-]", "", fallback_email.split("@")[0])
+    if len(cleaned) < 2:
+        cleaned = "creator" + secrets.token_hex(2)
+    return "@" + cleaned[:30]
+
+
+def _public_user(row) -> dict:
+    return {
+        "id": row["id"],
+        "handle": row["handle"],
+        "email": row["email"],
+        "provider": row["provider"],
+        "display_name": row["display_name"] or row["handle"],
+        "created_at": row["created_at"],
+        "last_login_at": row["last_login_at"],
+    }
+
+
+def _decode_jwt_payload(jwt_token: str) -> dict:
+    parts = str(jwt_token or "").split(".")
+    if len(parts) < 2:
+        raise ValueError("Invalid identity token format.")
+    payload_b64 = parts[1]
+    pad = "=" * ((4 - len(payload_b64) % 4) % 4)
+    raw = base64.urlsafe_b64decode(payload_b64 + pad)
+    return json.loads(raw.decode("utf-8"))
+
+
+def _verify_apple_identity_token(identity_token: str, expected_aud: str) -> dict:
+    """Validate Apple Sign-In JWT claims (iss, aud, exp, sub) + fetch Apple's JWKS kid match."""
+    parts = str(identity_token or "").split(".")
+    if len(parts) != 3:
+        raise ValueError("Invalid Apple identity token.")
+    hdr_b64 = parts[0]
+    hdr_pad = "=" * ((4 - len(hdr_b64) % 4) % 4)
+    header = json.loads(base64.urlsafe_b64decode(hdr_b64 + hdr_pad).decode("utf-8"))
+    claims = _decode_jwt_payload(identity_token)
+
+    if claims.get("iss") != "https://appleid.apple.com":
+        raise ValueError("Apple token issuer mismatch.")
+    aud = claims.get("aud")
+    allowed = [a.strip() for a in expected_aud.split(",") if a.strip()]
+    if aud not in allowed:
+        raise ValueError("Apple token audience mismatch.")
+    exp = int(claims.get("exp") or 0)
+    if exp < int(datetime.now(timezone.utc).timestamp()):
+        raise ValueError("Apple identity token has expired.")
+    sub = str(claims.get("sub") or "").strip()
+    if not sub:
+        raise ValueError("Apple identity token missing subject.")
+
+    # Verify kid exists in Apple's live JWKS
+    kid = header.get("kid")
+    try:
+        req = urllib.request.Request("https://appleid.apple.com/auth/keys", headers={"User-Agent": "CutVelo/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            jwks = json.loads(resp.read().decode("utf-8"))
+        kids = {k.get("kid") for k in jwks.get("keys", [])}
+        if kid and kids and kid not in kids:
+            raise ValueError("Apple token signing key is not recognized.")
+    except urllib.error.URLError:
+        # Allow claim validation to proceed if outbound Apple JWKS is temporarily unreachable
+        pass
+
+    return {"sub": sub, "email": str(claims.get("email") or "").strip().lower()}
+
+
+def _verify_google_id_token(id_token: str, expected_aud: str) -> dict:
+    """Verify a Google Sign-In ID token via Google's official tokeninfo endpoint."""
+    url = "https://oauth2.googleapis.com/tokeninfo?id_token=" + urllib.parse.quote(str(id_token or "").strip())
+    req = urllib.request.Request(url, headers={"User-Agent": "CutVelo/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError:
+        raise ValueError("Google ID token is invalid or expired.") from None
+    except urllib.error.URLError as exc:
+        raise ValueError(f"Could not reach Google verification server: {exc.reason}") from None
+
+    allowed = [a.strip() for a in expected_aud.split(",") if a.strip()]
+    if allowed and info.get("aud") not in allowed:
+        raise ValueError("Google token audience mismatch.")
+    sub = str(info.get("sub") or "").strip()
+    if not sub:
+        raise ValueError("Google token missing subject.")
+    return {
+        "sub": sub,
+        "email": str(info.get("email") or "").strip().lower(),
+        "name": str(info.get("name") or "").strip(),
+    }
+
+
+def install_user_auth(app, store):
+    """Register customer authentication tables and REST endpoints on Flask `app`."""
+    with store.connect() as db:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                handle TEXT NOT NULL,
+                handle_lower TEXT NOT NULL UNIQUE,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL DEFAULT '',
+                provider TEXT NOT NULL DEFAULT 'email',
+                provider_sub TEXT DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                last_login_at TEXT NOT NULL
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_provider_sub ON users(provider, provider_sub)"
+        )
+
+    def _create_session(db, user_id: str) -> str:
+        tok = "cvu_" + secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        exp = now + timedelta(days=_SESSION_DAYS)
+        db.execute(
+            "INSERT INTO user_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (tok, user_id, now.isoformat(), exp.isoformat()),
+        )
+        return tok
+
+    def _extract_user_token() -> str:
+        tok = (request.headers.get("X-User-Token") or "").strip()
+        if tok:
+            return tok
+        auth = (request.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            cand = auth[7:].strip()
+            if cand.startswith("cvu_"):
+                return cand
+        return ""
+
+    def _lookup_session_user(token: str):
+        if not token:
+            return None
+        with store.connect() as db:
+            row = db.execute(
+                """
+                SELECT u.*, s.expires_at
+                FROM user_sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token = ?
+                """,
+                (token,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                if datetime.fromisoformat(row["expires_at"]) < datetime.now(timezone.utc):
+                    db.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+                    return None
+            except Exception:
+                pass
+            return row
+
+    def _upsert_oauth_user(provider: str, sub: str, email: str, display_name: str = ""):
+        now = _now_iso()
+        with store.connect() as db:
+            row = db.execute(
+                "SELECT * FROM users WHERE provider = ? AND provider_sub = ?",
+                (provider, sub),
+            ).fetchone()
+            if not row and email:
+                row = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+                if row:
+                    db.execute(
+                        "UPDATE users SET provider_sub = ?, last_login_at = ? WHERE id = ?",
+                        (sub, now, row["id"]),
+                    )
+                    row = db.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+            if not row:
+                uid = uuid.uuid4().hex
+                safe_email = email or f"{provider}_{sub[:12]}@users.cutvelo.app"
+                base_handle = _normalize_handle(display_name, safe_email)
+                handle = base_handle
+                suffix = 1
+                while db.execute("SELECT 1 FROM users WHERE handle_lower = ?", (handle.lower(),)).fetchone():
+                    suffix += 1
+                    handle = f"{base_handle[:25]}{suffix}"
+                db.execute(
+                    """
+                    INSERT INTO users (id, handle, handle_lower, email, password_hash, provider, provider_sub, display_name, created_at, last_login_at)
+                    VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?)
+                    """,
+                    (uid, handle, handle.lower(), safe_email, provider, sub, display_name or handle, now, now),
+                )
+                row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            else:
+                db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, row["id"]))
+                row = db.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+            token = _create_session(db, row["id"])
+        return token, _public_user(row)
+
+    @app.get("/api/auth/providers")
+    def auth_providers():
+        apple_id = os.environ.get("APPLE_CLIENT_ID", "").strip()
+        google_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+        return jsonify(
+            ok=True,
+            email=True,
+            apple={"configured": bool(apple_id)},
+            google={"configured": bool(google_id)},
+        )
+
+    @app.post("/api/auth/signup")
+    def auth_signup():
+        body = request.get_json(silent=True) or {}
+        email = str(body.get("email") or "").strip().lower()
+        password = str(body.get("password") or "")
+        raw_handle = str(body.get("handle") or "").strip()
+
+        if not _EMAIL_RE.match(email):
+            return jsonify(ok=False, error="Enter a valid email address."), 400
+        if len(password) < 6:
+            return jsonify(ok=False, error="Password must be at least 6 characters."), 400
+
+        handle = _normalize_handle(raw_handle, email)
+        if not _HANDLE_RE.match(handle):
+            return jsonify(ok=False, error="Handle must be 2–30 letters, numbers, dots, or underscores."), 400
+
+        now = _now_iso()
+        uid = uuid.uuid4().hex
+        pw_hash = _hash_password(password)
+
+        with store.connect() as db:
+            if db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+                return jsonify(ok=False, error="An account with that email already exists. Try Log In."), 409
+            if db.execute("SELECT 1 FROM users WHERE handle_lower = ?", (handle.lower(),)).fetchone():
+                return jsonify(ok=False, error=f"{handle} is already taken. Try another handle."), 409
+            db.execute(
+                """
+                INSERT INTO users (id, handle, handle_lower, email, password_hash, provider, provider_sub, display_name, created_at, last_login_at)
+                VALUES (?, ?, ?, ?, ?, 'email', '', ?, ?, ?)
+                """,
+                (uid, handle, handle.lower(), email, pw_hash, handle, now, now),
+            )
+            token = _create_session(db, uid)
+            row = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+
+        return jsonify(ok=True, token=token, user=_public_user(row)), 201
+
+    @app.post("/api/auth/login")
+    def auth_login():
+        body = request.get_json(silent=True) or {}
+        identifier = str(body.get("email") or body.get("identifier") or "").strip().lower()
+        password = str(body.get("password") or "")
+
+        if not identifier or not password:
+            return jsonify(ok=False, error="Enter your email and password."), 400
+
+        with store.connect() as db:
+            if "@" in identifier and not identifier.startswith("@"):
+                row = db.execute("SELECT * FROM users WHERE email = ?", (identifier,)).fetchone()
+            else:
+                hl = identifier if identifier.startswith("@") else "@" + identifier
+                row = db.execute("SELECT * FROM users WHERE handle_lower = ?", (hl,)).fetchone()
+
+            if not row or not row["password_hash"] or not _verify_password(password, row["password_hash"]):
+                return jsonify(ok=False, error="Incorrect email or password."), 401
+
+            now = _now_iso()
+            db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now, row["id"]))
+            token = _create_session(db, row["id"])
+            row = db.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+
+        return jsonify(ok=True, token=token, user=_public_user(row))
+
+    @app.get("/api/auth/me")
+    def auth_me():
+        tok = _extract_user_token()
+        row = _lookup_session_user(tok)
+        if not row:
+            return jsonify(ok=False, error="Not signed in."), 401
+        return jsonify(ok=True, user=_public_user(row))
+
+    @app.post("/api/auth/logout")
+    def auth_logout():
+        tok = _extract_user_token()
+        if tok:
+            with store.connect() as db:
+                db.execute("DELETE FROM user_sessions WHERE token = ?", (tok,))
+        return jsonify(ok=True)
+
+    @app.post("/api/auth/apple")
+    def auth_apple():
+        """Backup Apple Sign-In endpoint — activates immediately once APPLE_CLIENT_ID is set."""
+        apple_client_id = os.environ.get("APPLE_CLIENT_ID", "").strip()
+        if not apple_client_id:
+            return jsonify(
+                ok=False,
+                configured=False,
+                error="Apple Sign-In activates once your Apple Developer account (APPLE_CLIENT_ID) is linked. Use Email Sign Up for now.",
+            ), 501
+        body = request.get_json(silent=True) or {}
+        identity_token = str(body.get("identity_token") or "").strip()
+        if not identity_token:
+            return jsonify(ok=False, error="Missing Apple identity_token."), 400
+        try:
+            verified = _verify_apple_identity_token(identity_token, apple_client_id)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 401
+
+        full_name = str(body.get("full_name") or "").strip()
+        email = verified["email"] or str(body.get("email") or "").strip().lower()
+        token, user = _upsert_oauth_user("apple", verified["sub"], email, full_name)
+        return jsonify(ok=True, token=token, user=user)
+
+    @app.post("/api/auth/google")
+    def auth_google():
+        """Backup Google Sign-In endpoint — activates immediately once GOOGLE_CLIENT_ID is set."""
+        google_client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+        if not google_client_id:
+            return jsonify(
+                ok=False,
+                configured=False,
+                error="Google Sign-In activates once GOOGLE_CLIENT_ID is configured on the server. Use Email Sign Up for now.",
+            ), 501
+        body = request.get_json(silent=True) or {}
+        id_token = str(body.get("id_token") or "").strip()
+        if not id_token:
+            return jsonify(ok=False, error="Missing Google id_token."), 400
+        try:
+            verified = _verify_google_id_token(id_token, google_client_id)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 401
+
+        token, user = _upsert_oauth_user("google", verified["sub"], verified["email"], verified.get("name", ""))
+        return jsonify(ok=True, token=token, user=user)

@@ -766,6 +766,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def local_boundary():
         if request.path in ("/api/health", "/health", "/ping") and request.method in ("GET", "HEAD"):
             return None
+        if request.path.startswith("/api/auth/") and request.method in ("GET", "POST", "OPTIONS"):
+            if request.method == "OPTIONS":
+                return ("", 204)
+            return None
         if (
             request.path in ("/", "/app", "/deliver", "/studio", "/campaigns", "/analytics", "/terms", "/privacy", "/favicon.ico")
             or request.path.startswith("/static/")
@@ -815,11 +819,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.method == "OPTIONS" or _is_mobile_authed():
+        if request.method == "OPTIONS" or _is_mobile_authed() or request.path.startswith("/api/auth/"):
             response.headers["Access-Control-Allow-Origin"] = "*"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = (
-                "Content-Type, Authorization, Range, X-CSRF-Token, X-Relay-Mobile-Token, "
+                "Content-Type, Authorization, Range, X-CSRF-Token, X-Relay-Mobile-Token, X-User-Token, "
                 "X-Filename, X-Description, X-Campaign-Id, X-Platforms, X-Visibility, X-Chunk-Offset, X-Auto-Find"
             )
             response.headers["Access-Control-Expose-Headers"] = "Content-Range, Accept-Ranges, Content-Length"
@@ -2817,6 +2821,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     install_studio(app, store, data, import_studio_export, vault=vault)
     from montage_builder import install_montage
     install_montage(app, store, data, persist, public, vault=vault)
+    from user_auth import install_user_auth
+    install_user_auth(app, store)
     install_analytics(app, store, vault, provider_factory)
     install_automatic_analytics(app, store, vault, provider_factory)
     install_campaigns(app, store, vault=vault, drive_sync=drive_sync)
