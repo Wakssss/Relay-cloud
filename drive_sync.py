@@ -618,6 +618,49 @@ class DriveSync:
         except Exception as exc:
             self._log(f"Auth tables restore skipped: {exc}")
 
+    def _export_leaderboard(self) -> list[dict]:
+        rows_out: list[dict] = []
+        try:
+            with self.store.connect() as db:
+                for r in db.execute(
+                    "SELECT user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, updated_at FROM leaderboard_entries"
+                ).fetchall():
+                    rows_out.append(dict(r))
+        except Exception:
+            pass
+        return rows_out
+
+    def _restore_leaderboard(self, entries: list | None):
+        if not entries:
+            return
+        try:
+            with self.store.connect() as db:
+                for e in entries:
+                    if not isinstance(e, dict) or not e.get("user_key"):
+                        continue
+                    db.execute(
+                        """
+                        INSERT OR IGNORE INTO leaderboard_entries
+                        (user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            e.get("user_key", ""),
+                            e.get("display_handle", ""),
+                            e.get("display_handle_lower", ""),
+                            int(e.get("opted_in") or 0),
+                            int(e.get("total_views") or 0),
+                            int(e.get("total_likes") or 0),
+                            int(e.get("total_comments") or 0),
+                            int(e.get("total_posts") or 0),
+                            int(e.get("youtube_views") or 0),
+                            int(e.get("instagram_views") or 0),
+                            e.get("updated_at", ""),
+                        ),
+                    )
+        except Exception as exc:
+            self._log(f"Leaderboard restore skipped: {exc}")
+
     def backup_state_now(self, force: bool = False):
         if not self.configured():
             return
@@ -631,6 +674,7 @@ class DriveSync:
                 deleted_ids = sorted(self._deleted_drive_ids)
                 deleted_names = sorted(self._deleted_filenames)
             auth_users, auth_sessions, auth_claims = self._export_auth_tables()
+            leaderboard_rows = self._export_leaderboard()
             snapshot = {
                 "version": 1,
                 "saved_at": datetime.now(timezone.utc).isoformat(),
@@ -641,6 +685,7 @@ class DriveSync:
                 "auth_users": auth_users,
                 "auth_sessions": auth_sessions,
                 "auth_claims": auth_claims,
+                "leaderboard_entries": leaderboard_rows,
             }
             if self.campaign_alerts is not None:
                 try:
@@ -822,6 +867,8 @@ class DriveSync:
                                 self._log(f"Campaign alerts restore skipped: {exc}")
                         if snap.get("auth_users") or snap.get("auth_sessions") or snap.get("auth_claims"):
                             self._restore_auth_tables(snap.get("auth_users"), snap.get("auth_sessions"), snap.get("auth_claims"))
+                        if snap.get("leaderboard_entries"):
+                            self._restore_leaderboard(snap.get("leaderboard_entries"))
                         for clip in snap.get("clips") or []:
                             cid = clip.get("id")
                             if not cid or cid in local_by_id:

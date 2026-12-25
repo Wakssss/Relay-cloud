@@ -2841,6 +2841,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     from user_auth import install_user_auth
     install_user_auth(app, store)
     install_analytics(app, store, vault, provider_factory)
+    from leaderboard import install_leaderboard
+    install_leaderboard(app, store, vault)
     install_automatic_analytics(app, store, vault, provider_factory)
     install_campaigns(app, store, vault=vault, drive_sync=drive_sync)
     install_noisy(app, store, data)
