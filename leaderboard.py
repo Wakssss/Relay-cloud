@@ -216,10 +216,19 @@ def install_leaderboard(app, store, vault):
     def _build_response(user_key: str, email: str, user_id: str | None) -> dict:
         metrics = _compute_verified_metrics(user_id)
         now = _now_iso()
+        if metrics["total_posts"] == 0:
+            try:
+                ref = app.extensions.get("refresh_analytics")
+                if ref:
+                    ref()
+            except Exception:
+                pass
         with store.connect() as db:
             me = _ensure_entry(db, user_key, email, user_id)
-            # Keep current user's verified metrics fresh whenever they view leaderboard
-            if (
+            # Keep current user's verified metrics fresh whenever snapshots are populated;
+            # never wipe restored Drive views to 0 on cold boot before Analytics finishes syncing.
+            has_live_snapshots = metrics["total_posts"] > 0
+            if has_live_snapshots and (
                 metrics["total_views"] != me["total_views"]
                 or metrics["total_likes"] != me["total_likes"]
                 or metrics["total_comments"] != me["total_comments"]
@@ -349,6 +358,7 @@ def install_leaderboard(app, store, vault):
 
             new_opted_in = int(bool(body["opted_in"])) if "opted_in" in body else int(me["opted_in"])
             metrics = _compute_verified_metrics(user_id)
+            use_live = metrics["total_posts"] > 0
             db.execute(
                 """
                 UPDATE leaderboard_entries
@@ -361,12 +371,12 @@ def install_leaderboard(app, store, vault):
                     new_handle,
                     new_handle.lower(),
                     new_opted_in,
-                    metrics["total_views"],
-                    metrics["total_likes"],
-                    metrics["total_comments"],
-                    metrics["total_posts"],
-                    metrics["youtube_views"],
-                    metrics["instagram_views"],
+                    metrics["total_views"] if use_live else me["total_views"],
+                    metrics["total_likes"] if use_live else me["total_likes"],
+                    metrics["total_comments"] if use_live else me["total_comments"],
+                    metrics["total_posts"] if use_live else me["total_posts"],
+                    metrics["youtube_views"] if use_live else me["youtube_views"],
+                    metrics["instagram_views"] if use_live else me["instagram_views"],
                     now,
                     user_key,
                 ),

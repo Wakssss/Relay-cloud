@@ -1405,6 +1405,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         clip = store.get(id)
         if not clip:
             abort(404)
+        ua = app.extensions.get("user_auth") or {}
+        u = ua.get("resolve_current_user", lambda: None)()
+        if u and u.get("id") and str(clip.get("owner_user_id") or "") != str(u["id"]):
+            abort(404)
         meta = clip.get("metadata") or {}
         title = (meta.get("youtube_title") or meta.get("title") or clip.get("title") or "").strip()
         raw_tags = meta.get("hashtags") or meta.get("youtube_hashtags") or clip.get("hashtags") or []

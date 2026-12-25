@@ -654,6 +654,10 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         ck = os.environ.get("TIKTOK_CLIENT_KEY", "").strip()
         cs = os.environ.get("TIKTOK_CLIENT_SECRET", "").strip()
         tk = vault.get("tiktok") or {}
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
+        if current_user and str(tk.get("owner_user_id") or "") != str(current_user.get("id") or ""):
+            tk = {}
         return jsonify(
             ok=True,
             configured=bool(ck and cs),
@@ -785,6 +789,11 @@ def install_connections(app, vault, store, publisher_factory, session=None):
 
     @routes.post("/api/connections/tiktok/disconnect")
     def tiktok_disconnect():
+        tk = vault.get("tiktok") or {}
+        ua = app.extensions.get("user_auth") or {}
+        current_user = ua.get("resolve_current_user", lambda: None)()
+        if current_user and tk.get("open_id") and str(tk.get("owner_user_id") or "") != str(current_user.get("id") or ""):
+            raise ValueError("You can only disconnect TikTok accounts linked to your own CutVelo profile.")
         vault.set("tiktok", None)
         ds = app.config.get("DRIVE_SYNC")
         if ds:
