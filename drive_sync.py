@@ -661,6 +661,33 @@ class DriveSync:
         except Exception as exc:
             self._log(f"Leaderboard restore skipped: {exc}")
 
+    def _export_user_plans(self) -> list[dict]:
+        rows_out: list[dict] = []
+        try:
+            with self.store.connect() as db:
+                for r in db.execute(
+                    "SELECT user_id, plan_id, source, updated_at FROM user_plans"
+                ).fetchall():
+                    rows_out.append(dict(r))
+        except Exception:
+            pass
+        return rows_out
+
+    def _restore_user_plans(self, rows_in: list | None):
+        if not rows_in:
+            return
+        try:
+            with self.store.connect() as db:
+                for p in rows_in:
+                    if not isinstance(p, dict) or not p.get("user_id"):
+                        continue
+                    db.execute(
+                        "INSERT OR IGNORE INTO user_plans (user_id, plan_id, source, updated_at) VALUES (?, ?, ?, ?)",
+                        (p.get("user_id", ""), p.get("plan_id", "free"), p.get("source", "app"), p.get("updated_at", "")),
+                    )
+        except Exception as exc:
+            self._log(f"User plans restore skipped: {exc}")
+
     def backup_state_now(self, force: bool = False):
         if not self.configured():
             return
@@ -675,6 +702,7 @@ class DriveSync:
                 deleted_names = sorted(self._deleted_filenames)
             auth_users, auth_sessions, auth_claims = self._export_auth_tables()
             leaderboard_rows = self._export_leaderboard()
+            user_plans = self._export_user_plans()
             snapshot = {
                 "version": 1,
                 "saved_at": datetime.now(timezone.utc).isoformat(),
@@ -686,6 +714,7 @@ class DriveSync:
                 "auth_sessions": auth_sessions,
                 "auth_claims": auth_claims,
                 "leaderboard_entries": leaderboard_rows,
+                "user_plans": user_plans,
             }
             if self.campaign_alerts is not None:
                 try:
@@ -869,6 +898,8 @@ class DriveSync:
                             self._restore_auth_tables(snap.get("auth_users"), snap.get("auth_sessions"), snap.get("auth_claims"))
                         if snap.get("leaderboard_entries"):
                             self._restore_leaderboard(snap.get("leaderboard_entries"))
+                        if snap.get("user_plans"):
+                            self._restore_user_plans(snap.get("user_plans"))
                         for clip in snap.get("clips") or []:
                             cid = clip.get("id")
                             if not cid or cid in local_by_id:

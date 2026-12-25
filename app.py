@@ -1691,9 +1691,20 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         pool.submit(prepare, id)
         return jsonify(id=id), 202
 
+    def _current_customer_uid():
+        try:
+            ua = app.extensions.get("user_auth") or {}
+            u = ua.get("resolve_current_user", lambda: None)()
+            return str(u["id"]) if (u and u.get("id")) else ""
+        except RuntimeError:
+            return ""
+
     def require_clip(id):
         clip = store.get(id)
         if not clip:
+            abort(404)
+        uid = _current_customer_uid()
+        if uid and str(clip.get("owner_user_id") or "") != uid:
             abort(404)
         return clip
 
@@ -2403,8 +2414,12 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.post("/api/clips/schedule-all-ready")
     def schedule_all_ready_route():
+        uid = _current_customer_uid()
         with schedule_lock:
-            eligible = [c for c in reversed(store.clips()) if _can_schedule(c)]
+            eligible = [
+                c for c in reversed(store.clips())
+                if _can_schedule(c) and (not uid or str(c.get("owner_user_id") or "") == uid)
+            ]
             if not eligible:
                 return jsonify(ok=True, scheduled=0, slots=[])
             slots = _next_open_slots(len(eligible))
@@ -2440,8 +2455,18 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.post("/api/clips/clear-finished")
     def clear_finished():
         """Remove all finished clips at once and free their local files."""
-        to_remove = [c for c in store.clips() if c.get("state") in FINISHED_STATES]
-        removed = store.remove_by_states(list(FINISHED_STATES))
+        uid = _current_customer_uid()
+        to_remove = [
+            c for c in store.clips()
+            if c.get("state") in FINISHED_STATES and (not uid or str(c.get("owner_user_id") or "") == uid)
+        ]
+        if uid:
+            removed = []
+            for c in to_remove:
+                store.remove(c["id"])
+                removed.append(c["id"])
+        else:
+            removed = store.remove_by_states(list(FINISHED_STATES))
         for clip_id in removed:
             _delete_clip_files(clip_id)
         with guard:
@@ -2455,8 +2480,18 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     @app.post("/api/clips/clear-all")
     def clear_all_clips():
         """Remove all non-active, non-scheduled videos from the library and free their local files."""
-        to_remove = [c for c in store.clips() if c.get("state") in REMOVABLE_STATES]
-        removed = store.remove_by_states(list(REMOVABLE_STATES))
+        uid = _current_customer_uid()
+        to_remove = [
+            c for c in store.clips()
+            if c.get("state") in REMOVABLE_STATES and (not uid or str(c.get("owner_user_id") or "") == uid)
+        ]
+        if uid:
+            removed = []
+            for c in to_remove:
+                store.remove(c["id"])
+                removed.append(c["id"])
+        else:
+            removed = store.remove_by_states(list(REMOVABLE_STATES))
         for clip_id in removed:
             _delete_clip_files(clip_id)
         with guard:

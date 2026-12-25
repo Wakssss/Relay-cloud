@@ -161,7 +161,7 @@ def install_analytics(app,store,vault,provider_factory):
         return json.loads(row['body']) if row else {}
 
     def _maybe_notify_milestone(platform, account, vid, title, views_val):
-        if views_val is None or views_val < MILESTONES[0]:
+        if views_val is None:
             return
         if not store.settings().get('milestone_alerts_enabled', True):
             return
@@ -169,19 +169,18 @@ def install_analytics(app,store,vault,provider_factory):
         for m in MILESTONES:
             if views_val >= m:
                 reached = m
-        if not reached:
-            return
         ident = key(platform, account, vid)
+        now_iso = datetime.now(timezone.utc).isoformat()
         with store.connect() as db:
             prev = db.execute('SELECT milestone FROM analytics_milestones WHERE identity=?', (ident,)).fetchone()
-            prev_m = int(prev['milestone']) if prev else 0
+            if prev is None:
+                # Seed baseline (0 if <1K so crossing 1K notifies; current milestone if imported already-viral)
+                db.execute('INSERT OR REPLACE INTO analytics_milestones VALUES (?,?,?)', (ident, reached, now_iso))
+                return
+            prev_m = int(prev['milestone'])
             if reached <= prev_m:
                 return
-            now_iso = datetime.now(timezone.utc).isoformat()
             db.execute('INSERT OR REPLACE INTO analytics_milestones VALUES (?,?,?)', (ident, reached, now_iso))
-        # Only push-notify if this video wasn't just imported for the very first time with high historical views
-        if prev is None and views_val >= reached:
-            return
         try:
             ds = app.config.get('DRIVE_SYNC')
             mgr = getattr(ds, 'campaign_alerts', None) if ds else None
@@ -599,6 +598,11 @@ def install_analytics(app,store,vault,provider_factory):
                 acct_ids.add(str(rec['account_id']))
 
         # Delete stored snapshots, history, and automatic-analytics rows for this video
+        owned = _current_owned_ids(platform)
+        if owned is not None:
+            acct_ids = {aid for aid in acct_ids if aid in owned}
+            if not acct_ids:
+                raise ValueError('You can only remove analytics items from your own connected account.')
         if video_id:
             with store.connect() as db:
                 for aid in (acct_ids or {''}):
@@ -606,14 +610,16 @@ def install_analytics(app,store,vault,provider_factory):
                         snap_key=f"{platform}:{aid}:{video_id}"
                         db.execute('DELETE FROM analytics_snapshots WHERE id=?',(snap_key,))
                         db.execute('DELETE FROM analytics_history WHERE identity=?',(snap_key,))
+                        db.execute('DELETE FROM channel_videos WHERE platform=? AND account_id=? AND video_id=?',(platform,aid,video_id))
                         try:
                             db.execute('DELETE FROM auto_videos WHERE channel=? AND video=?',(f"{platform}:{aid}",video_id))
                         except Exception:
                             pass
-                # Also sweep any snapshot matching platform:*:video_id in case account switched
-                db.execute('DELETE FROM analytics_snapshots WHERE id LIKE ?',(f"{platform}:%:{video_id}",))
-                db.execute('DELETE FROM analytics_history WHERE identity LIKE ?',(f"{platform}:%:{video_id}",))
-                db.execute('DELETE FROM channel_videos WHERE platform=? AND video_id=?',(platform,video_id))
+                if owned is None:
+                    # Owner mode: also sweep any snapshot matching platform:*:video_id in case account switched
+                    db.execute('DELETE FROM analytics_snapshots WHERE id LIKE ?',(f"{platform}:%:{video_id}",))
+                    db.execute('DELETE FROM analytics_history WHERE identity LIKE ?',(f"{platform}:%:{video_id}",))
+                    db.execute('DELETE FROM channel_videos WHERE platform=? AND video_id=?',(platform,video_id))
 
         if target_clip:
             results=dict(target_clip.get('results') or {})
