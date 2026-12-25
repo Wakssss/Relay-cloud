@@ -2,8 +2,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import threading
+import time
 
 from flask import jsonify, request, send_file
 from publisher import (
@@ -72,8 +74,31 @@ def install_analytics(app,store,vault,provider_factory):
         uid = str(user.get('id') or '')
         return ua.get('owned_account_ids', lambda p, u: set())(platform, uid)
 
+    def _tiktok_account():
+        tk = vault.get('tiktok') or {}
+        if not tk.get('open_id'):
+            return None
+        ua = app.extensions.get('user_auth') or {}
+        try:
+            user = ua.get('resolve_current_user', lambda: None)()
+        except RuntimeError:
+            user = None
+        if user and str(tk.get('owner_user_id') or '') != str(user.get('id') or ''):
+            return None
+        return {
+            'id': str(tk.get('open_id') or ''),
+            'name': tk.get('display_name') or tk.get('username') or 'TikTok',
+            'username': tk.get('username') or '',
+            'access_token': tk.get('access_token') or '',
+            'refresh_token': tk.get('refresh_token') or '',
+            'expires_at': tk.get('expires_at') or 0,
+        }
+
     def connected_accounts(platform):
-        if platform not in ('youtube','instagram'):raise ValueError('Choose YouTube or Instagram.')
+        if platform not in ('youtube','instagram','tiktok'):raise ValueError('Choose YouTube, Instagram, or TikTok.')
+        if platform == 'tiktok':
+            tk = _tiktok_account()
+            return [tk] if tk else []
         items = [a for a in list_platform_accounts(vault, platform) if a.get('id')]
         owned = _current_owned_ids(platform)
         if owned is not None:
@@ -81,7 +106,9 @@ def install_analytics(app,store,vault,provider_factory):
         return items
 
     def selection(platform, account_id=None):
-        if platform not in ('youtube','instagram'):raise ValueError('Choose YouTube or Instagram.')
+        if platform not in ('youtube','instagram','tiktok'):raise ValueError('Choose YouTube, Instagram, or TikTok.')
+        if platform == 'tiktok':
+            return _tiktok_account() or {}
         owned = _current_owned_ids(platform)
         want = str(account_id or '').strip()
         if want and want.lower() != 'all':
@@ -141,7 +168,7 @@ def install_analytics(app,store,vault,provider_factory):
                 result.append({
                     'clip_id': '',
                     'video_id': vid,
-                    'title': r['title'] or ('YouTube Video' if platform == 'youtube' else 'Instagram Reel'),
+                    'title': r['title'] or ('YouTube Video' if platform == 'youtube' else ('TikTok Video' if platform == 'tiktok' else 'Instagram Reel')),
                     'url': r['url'] or '',
                     'state': 'published',
                     'submitted_at': r['published_at'] or '',
@@ -186,7 +213,7 @@ def install_analytics(app,store,vault,provider_factory):
             mgr = getattr(ds, 'campaign_alerts', None) if ds else None
             if mgr and hasattr(mgr, 'send_custom_push'):
                 lbl = f"{reached // 1_000_000}M" if reached >= 1_000_000 else f"{reached // 1_000}K"
-                plat_name = 'YouTube Shorts' if platform == 'youtube' else 'Instagram Reels'
+                plat_name = 'YouTube Shorts' if platform == 'youtube' else ('TikTok' if platform == 'tiktok' else 'Instagram Reels')
                 mgr.send_custom_push(
                     f"🔥 Milestone Hit: {lbl} Views!",
                     f"\"{(title or 'Your clip')[:65]}\" just crossed {lbl} views on {plat_name}.",
@@ -324,8 +351,144 @@ def install_analytics(app,store,vault,provider_factory):
             pass
         return discovered
 
+    def _tiktok_access_token(publisher, account):
+        """Return a valid TikTok Display API access token, refreshing if expired."""
+        tk = vault.get('tiktok') or {}
+        tok = str(tk.get('access_token') or account.get('access_token') or '').strip()
+        exp = float(tk.get('expires_at') or account.get('expires_at') or 0)
+        ref = str(tk.get('refresh_token') or account.get('refresh_token') or '').strip()
+        ck = (os.environ.get('TIKTOK_CLIENT_KEY') or '').strip()
+        cs = (os.environ.get('TIKTOK_CLIENT_SECRET') or '').strip()
+        if tok and (exp <= 0 or time.time() < exp - 120):
+            return tok
+        if ref and ck and cs:
+            try:
+                resp = publisher.session.post(
+                    'https://open.tiktokapis.com/v2/oauth/token/',
+                    data={
+                        'client_key': ck,
+                        'client_secret': cs,
+                        'grant_type': 'refresh_token',
+                        'refresh_token': ref,
+                    },
+                    headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                    timeout=(10, 20),
+                )
+                body = resp.json() if resp.content else {}
+                new_tok = str(body.get('access_token') or '').strip()
+                if new_tok:
+                    updated = dict(tk)
+                    updated['access_token'] = new_tok
+                    if body.get('refresh_token'):
+                        updated['refresh_token'] = body['refresh_token']
+                    updated['expires_at'] = int(time.time()) + int(body.get('expires_in') or 86400)
+                    vault.set('tiktok', updated)
+                    return new_tok
+            except Exception:
+                pass
+        if not tok:
+            raise ProviderError('TikTok session expired. Reconnect your TikTok account.')
+        return tok
+
+    def _discover_tiktok_videos(publisher, account):
+        """Pull profile stats + latest 20 videos & views/likes/comments/shares via TikTok Display API (read-only)."""
+        acct_id = str(account.get('id') or '')
+        tok = _tiktok_access_token(publisher, account)
+        tt_headers = {'Authorization': f'Bearer {tok}'}
+        try:
+            u_resp = publisher.session.get(
+                'https://open.tiktokapis.com/v2/user/info/',
+                params={'fields': 'open_id,display_name,username,follower_count,likes_count,video_count'},
+                headers=tt_headers,
+                timeout=(10, 20),
+            )
+            u_json = u_resp.json() if u_resp.content else {}
+            u_data = (u_json.get('data') or {}).get('user') or {}
+            if u_data:
+                summary = {
+                    'subscribers': count(u_data.get('follower_count')),
+                    'likes_total': count(u_data.get('likes_count')),
+                    'video_count': count(u_data.get('video_count')),
+                    'title': u_data.get('display_name') or u_data.get('username') or account.get('name') or 'TikTok',
+                    'updated_at': datetime.now(timezone.utc).isoformat(),
+                }
+                with store.connect() as db:
+                    db.execute(
+                        'INSERT OR REPLACE INTO channel_summaries VALUES (?,?)',
+                        (f"tiktok:{acct_id}", json.dumps(summary)),
+                    )
+                tk = vault.get('tiktok') or {}
+                if tk.get('open_id') == acct_id:
+                    changed = False
+                    if u_data.get('display_name') and u_data.get('display_name') != tk.get('display_name'):
+                        tk['display_name'] = u_data['display_name']
+                        changed = True
+                    if u_data.get('username') and u_data.get('username') != tk.get('username'):
+                        tk['username'] = u_data['username']
+                        changed = True
+                    if changed:
+                        vault.set('tiktok', tk)
+        except Exception:
+            pass
+
+        v_resp = publisher.session.post(
+            'https://open.tiktokapis.com/v2/video/list/',
+            params={'fields': 'id,title,video_description,share_url,cover_image_url,create_time,view_count,like_count,comment_count,share_count'},
+            json={'max_count': 20},
+            headers={**tt_headers, 'Content-Type': 'application/json'},
+            timeout=(10, 30),
+        )
+        v_json = v_resp.json() if v_resp.content else {}
+        err_obj = v_json.get('error') or {}
+        if v_resp.status_code >= 400 or (err_obj.get('code') and err_obj.get('code') != 'ok'):
+            msg = err_obj.get('message') or f'TikTok API returned {v_resp.status_code}'
+            raise ProviderError(f'TikTok analytics error: {msg}')
+
+        videos = (v_json.get('data') or {}).get('videos') or []
+        with store.connect() as db:
+            for v in videos:
+                vid = str(v.get('id') or '').strip()
+                if not vid:
+                    continue
+                raw_title = str(v.get('title') or v.get('video_description') or '').strip()
+                title = raw_title.splitlines()[0][:80] if raw_title else 'TikTok Video'
+                share_url = str(v.get('share_url') or '').strip()
+                thumb = str(v.get('cover_image_url') or '').strip()
+                ct = v.get('create_time')
+                pub_at = ''
+                if ct:
+                    try:
+                        pub_at = datetime.fromtimestamp(int(ct), tz=timezone.utc).isoformat()
+                    except Exception:
+                        pub_at = str(ct)
+                db.execute(
+                    'INSERT OR REPLACE INTO channel_videos VALUES (?,?,?,?,?,?,?,?)',
+                    (f"tiktok:{acct_id}:{vid}", 'tiktok', acct_id, vid, title, share_url, pub_at, thumb),
+                )
+        for v in videos:
+            vid = str(v.get('id') or '').strip()
+            if not vid:
+                continue
+            raw_title = str(v.get('title') or v.get('video_description') or '').strip()
+            title = raw_title.splitlines()[0][:80] if raw_title else 'TikTok Video'
+            save(
+                'tiktok',
+                account,
+                vid,
+                {
+                    'views': count(v.get('view_count')),
+                    'likes': count(v.get('like_count')),
+                    'comments': count(v.get('comment_count')),
+                    'shares': count(v.get('share_count')),
+                },
+                title=title,
+            )
+
     def fetch(platform,account,items):
         publisher=provider_factory(vault)
+        if platform=='tiktok':
+            _discover_tiktok_videos(publisher, account)
+            return
         headers=publisher.authorization(platform,account_id=account.get('id'))
         if platform=='youtube':
             discovered = _discover_youtube_channel(publisher, headers, account)
@@ -502,14 +665,15 @@ def install_analytics(app,store,vault,provider_factory):
                        videos=items,totals=metrics,channel_stats=channel_stats,earnings=earnings,refreshing=refreshing,
                        scope='Includes both CutVelo uploads and recent videos synced directly from your connected channel.',
                        limitations=('Watch time and retention require YouTube Studio Analytics.' if platform=='youtube' else
-                                    'Views and reach use Instagram Insights; likes and comments sync directly from your connected Instagram account.'))
+                                    ('Views, likes, comments and shares sync via TikTok Display API (read-only; direct posting to TikTok is not supported).' if platform=='tiktok' else
+                                     'Views and reach use Instagram Insights; likes and comments sync directly from your connected Instagram account.')))
 
     def trigger_refresh(platforms=None):
-        """Queue a non-blocking analytics refresh for one or both connected platforms (also imports existing channel videos)."""
-        targets=list(platforms) if platforms else ['youtube','instagram']
+        """Queue a non-blocking analytics refresh for connected platforms (also imports existing channel videos)."""
+        targets=list(platforms) if platforms else ['youtube','instagram','tiktok']
         triggered=[]
         for platform in targets:
-            if platform not in ('youtube','instagram'):continue
+            if platform not in ('youtube','instagram','tiktok'):continue
             for account in connected_accounts(platform):
                 if not account.get('access_token') or not account.get('id'):continue
                 items=rows(platform,account)
@@ -568,8 +732,8 @@ def install_analytics(app,store,vault,provider_factory):
 
     @app.post('/api/analytics/<platform>/delete')
     def delete_analytics_item(platform):
-        if platform not in ('youtube','instagram'):
-            raise ValueError('Choose YouTube or Instagram.')
+        if platform not in ('youtube','instagram','tiktok'):
+            raise ValueError('Choose YouTube, Instagram, or TikTok.')
         body=request.get_json(silent=True) or {}
         clip_id=str(body.get('clip_id') or '').strip()
         video_id=str(body.get('video_id') or '').strip()
@@ -577,7 +741,7 @@ def install_analytics(app,store,vault,provider_factory):
         if not clip_id and not video_id:
             raise ValueError('Provide clip_id or video_id to remove.')
         account=selection(platform)
-        id_field='video_id' if platform=='youtube' else 'media_id'
+        id_field='video_id' if platform in ('youtube','tiktok') else 'media_id'
 
         target_clip=store.get(clip_id) if clip_id else None
         if not target_clip and video_id:
@@ -599,6 +763,8 @@ def install_analytics(app,store,vault,provider_factory):
 
         # Delete stored snapshots, history, and automatic-analytics rows for this video
         owned = _current_owned_ids(platform)
+        if platform == 'tiktok' and owned is not None:
+            owned = {str(account['id'])} if account.get('id') else set()
         if owned is not None:
             acct_ids = {aid for aid in acct_ids if aid in owned}
             if not acct_ids:

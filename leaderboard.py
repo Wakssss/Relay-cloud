@@ -119,10 +119,15 @@ def install_leaderboard(app, store, vault):
                 total_posts INTEGER NOT NULL DEFAULT 0,
                 youtube_views INTEGER NOT NULL DEFAULT 0,
                 instagram_views INTEGER NOT NULL DEFAULT 0,
+                tiktok_views INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        try:
+            db.execute("ALTER TABLE leaderboard_entries ADD COLUMN tiktok_views INTEGER NOT NULL DEFAULT 0")
+        except Exception:
+            pass
 
     def _resolve_actor() -> tuple[str, str, str | None]:
         """Returns (user_key, email_for_similarity_check, user_id_or_none)."""
@@ -133,7 +138,7 @@ def install_leaderboard(app, store, vault):
         return "owner", "", None
 
     def _compute_verified_metrics(user_id: str | None) -> dict:
-        """Sum real verified analytics metrics across this user's connected YT & IG accounts."""
+        """Sum real verified analytics metrics across this user's connected YT, IG & TikTok accounts."""
         ua = app.extensions.get("user_auth") or {}
         owned_fn = ua.get("owned_account_ids")
         allowed_prefixes: list[str] = []
@@ -145,9 +150,16 @@ def install_leaderboard(app, store, vault):
             for aid in ids:
                 if aid:
                     allowed_prefixes.append(f"{plat}:{aid}:")
+        # Include TikTok Display API analytics if connected for this user
+        tk = vault.get("tiktok") or {}
+        if tk.get("open_id"):
+            tk_owner = str(tk.get("owner_user_id") or "")
+            if not user_id or tk_owner == str(user_id):
+                allowed_prefixes.append(f"tiktok:{tk['open_id']}:")
 
         yt_views = 0
         ig_views = 0
+        tt_views = 0
         likes = 0
         comments = 0
         posts = 0
@@ -170,6 +182,8 @@ def install_leaderboard(app, store, vault):
                     v = int(m.get("views") or 0)
                     if sid.startswith("youtube:"):
                         yt_views += max(0, v)
+                    elif sid.startswith("tiktok:"):
+                        tt_views += max(0, v)
                     else:
                         ig_views += max(0, v)
                     likes += max(0, int(m.get("likes") or 0))
@@ -177,12 +191,13 @@ def install_leaderboard(app, store, vault):
             except Exception:
                 pass
         return {
-            "total_views": yt_views + ig_views,
+            "total_views": yt_views + ig_views + tt_views,
             "total_likes": likes,
             "total_comments": comments,
             "total_posts": posts,
             "youtube_views": yt_views,
             "instagram_views": ig_views,
+            "tiktok_views": tt_views,
         }
 
     def _ensure_entry(db, user_key: str, email: str, user_id: str | None):
@@ -195,8 +210,8 @@ def install_leaderboard(app, store, vault):
         db.execute(
             """
             INSERT OR IGNORE INTO leaderboard_entries
-            (user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, updated_at)
-            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+            (user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, tiktok_views, updated_at)
+            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_key,
@@ -208,6 +223,7 @@ def install_leaderboard(app, store, vault):
                 metrics["total_posts"],
                 metrics["youtube_views"],
                 metrics["instagram_views"],
+                metrics["tiktok_views"],
                 now,
             ),
         )
@@ -235,12 +251,13 @@ def install_leaderboard(app, store, vault):
                 or metrics["total_posts"] != me["total_posts"]
                 or metrics["youtube_views"] != me["youtube_views"]
                 or metrics["instagram_views"] != me["instagram_views"]
+                or metrics["tiktok_views"] != int(me.get("tiktok_views") or 0)
             ):
                 db.execute(
                     """
                     UPDATE leaderboard_entries
                     SET total_views = ?, total_likes = ?, total_comments = ?, total_posts = ?,
-                        youtube_views = ?, instagram_views = ?, updated_at = ?
+                        youtube_views = ?, instagram_views = ?, tiktok_views = ?, updated_at = ?
                     WHERE user_key = ?
                     """,
                     (
@@ -250,6 +267,7 @@ def install_leaderboard(app, store, vault):
                         metrics["total_posts"],
                         metrics["youtube_views"],
                         metrics["instagram_views"],
+                        metrics["tiktok_views"],
                         now,
                         user_key,
                     ),
@@ -259,7 +277,7 @@ def install_leaderboard(app, store, vault):
             ranked_rows = db.execute(
                 """
                 SELECT user_key, display_handle, total_views, total_likes, total_comments,
-                       total_posts, youtube_views, instagram_views, updated_at
+                       total_posts, youtube_views, instagram_views, tiktok_views, updated_at
                 FROM leaderboard_entries
                 WHERE opted_in = 1
                 ORDER BY total_views DESC, total_likes DESC, updated_at ASC
@@ -286,6 +304,7 @@ def install_leaderboard(app, store, vault):
                     "total_posts": int(r["total_posts"] or 0),
                     "youtube_views": int(r["youtube_views"] or 0),
                     "instagram_views": int(r["instagram_views"] or 0),
+                    "tiktok_views": int(r["tiktok_views"] or 0),
                     "is_me": is_me,
                     "updated_at": r["updated_at"],
                 }
@@ -303,6 +322,7 @@ def install_leaderboard(app, store, vault):
                 "total_posts": int(me["total_posts"] or 0),
                 "youtube_views": int(me["youtube_views"] or 0),
                 "instagram_views": int(me["instagram_views"] or 0),
+                "tiktok_views": int(me.get("tiktok_views") or 0),
                 "updated_at": me["updated_at"],
             },
             "entries": entries,

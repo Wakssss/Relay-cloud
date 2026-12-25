@@ -703,7 +703,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         url = "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(
             {
                 "client_key": ck,
-                "scope": "user.info.basic,video.publish,video.upload",
+                "scope": "user.info.basic,video.list",
                 "response_type": "code",
                 "redirect_uri": callback,
                 "state": state,
@@ -779,6 +779,12 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                     ds.backup_state_now(force=True)
                 except Exception:
                     ds.mark_state_dirty()
+            try:
+                ref = app.extensions.get("refresh_analytics")
+                if ref:
+                    ref(["tiktok"])
+            except Exception:
+                pass
         except Exception as exc:
             if return_url:
                 return redirect(return_url + ("&" if "?" in return_url else "?") + urlencode({"oauth_error": str(exc)}))

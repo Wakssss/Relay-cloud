@@ -623,7 +623,7 @@ class DriveSync:
         try:
             with self.store.connect() as db:
                 for r in db.execute(
-                    "SELECT user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, updated_at FROM leaderboard_entries"
+                    "SELECT user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, tiktok_views, updated_at FROM leaderboard_entries"
                 ).fetchall():
                     rows_out.append(dict(r))
         except Exception:
@@ -641,8 +641,8 @@ class DriveSync:
                     db.execute(
                         """
                         INSERT OR IGNORE INTO leaderboard_entries
-                        (user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (user_key, display_handle, display_handle_lower, opted_in, total_views, total_likes, total_comments, total_posts, youtube_views, instagram_views, tiktok_views, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             e.get("user_key", ""),
@@ -655,6 +655,7 @@ class DriveSync:
                             int(e.get("total_posts") or 0),
                             int(e.get("youtube_views") or 0),
                             int(e.get("instagram_views") or 0),
+                            int(e.get("tiktok_views") or 0),
                             e.get("updated_at", ""),
                         ),
                     )
