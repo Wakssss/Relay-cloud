@@ -1186,6 +1186,19 @@
           <button type="button" class="btn btn-secondary btn-sm" data-scout-camp="${esc(d.id)}" data-camp-title="${esc(d.title || "")}">Run Scout</button>
         </div>
       </div>
+      <div class="panel-card" style="background:var(--surface-alt);border-color:rgba(110,231,183,0.3);margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+            <input type="checkbox" data-toggle-auto-dl ${localStorage.getItem("cutvelo_auto_dl_campaign") === "1" ? "checked" : ""}>
+            <span><strong>Auto-Download Campaign Footage</strong> <span class="muted">(auto-pull Frame.io / Drive links when opening campaigns)</span></span>
+          </label>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn btn-primary btn-xs" data-pull-camp-footage="${esc(d.id)}" data-camp-title="${esc(d.title || "")}">⬇ Pull Footage to Studio</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-go-studio>Open Studio</button>
+          </div>
+        </div>
+        <div id="camp-pull-status-${esc(d.id)}" class="muted" style="font-size:12px;margin-top:6px" hidden></div>
+      </div>
       ${d.description ? `<p style="font-size:13px;color:var(--text-muted);white-space:pre-wrap">${esc(d.description)}</p>` : ""}
       ${mediaLinks.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Public Requirements</h3><ul style="margin:6px 0 0 18px;color:var(--text-muted);font-size:12.5px">${mediaLinks.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>` : ""}
       ${files.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Campaign Assets &amp; Footage</h3><div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">${files.map((f) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${esc(f.label || f.url)} ↗</a><button type="button" class="btn btn-secondary btn-xs" data-import-footage="${esc(f.url)}" data-camp-id="${esc(d.id)}">Import to Studio</button></div>`).join("")}</div></div>` : ""}
@@ -1635,18 +1648,47 @@
       : (ai.groq_models || ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]);
     const sel = $("set-ai-model");
     sel.innerHTML = models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
-    sel.value = prov === "gemini" ? (ai.gemini_model || models[0]) : (ai.groq_model || models[0]);
+    sel.value = prov === "gemini" ? (ai.gemini_model || "gemini-3.8-flash") : (ai.groq_model || models[0]);
   }
 
   // ==================== MODALS ====================
+  let previewMomentBounds = null;
   function openPreview(clipId) {
     const clip = (state.appState?.clips || []).find((c) => c.id === clipId);
     if (!clip) return;
+    previewMomentBounds = null;
     $("preview-title").textContent = clip.metadata?.youtube_title || clip.filename || "Video Preview";
+    if ($("preview-subtitle")) $("preview-subtitle").hidden = true;
+    if ($("preview-moment-bar")) $("preview-moment-bar").hidden = true;
     const vid = $("preview-video");
     vid.src = mediaUrl(`/api/clips/${clip.id}/video`);
     $("modal-preview").showModal();
     vid.play().catch(() => {});
+  }
+
+  function openMomentPreview(srcId, moment) {
+    if (!srcId || !moment) return;
+    const start = Math.max(0, Number(moment.start || 0));
+    const end = Math.max(start + 0.5, Number(moment.end || start + 15));
+    previewMomentBounds = { start, end };
+    $("preview-title").textContent = moment.hook || "Moment Preview";
+    if ($("preview-subtitle")) {
+      $("preview-subtitle").textContent = `${fmtDur(start)} – ${fmtDur(end)} · ${(end - start).toFixed(1)}s`;
+      $("preview-subtitle").hidden = false;
+    }
+    if ($("preview-moment-bar")) {
+      $("preview-moment-range").textContent = `Playing moment ${fmtDur(start)} → ${fmtDur(end)} (${(end - start).toFixed(1)}s)`;
+      $("preview-moment-bar").hidden = false;
+    }
+    const vid = $("preview-video");
+    vid.src = mediaUrl(`/api/studio/${srcId}/video`);
+    const seekAndPlay = () => {
+      try { vid.currentTime = start; } catch {}
+      vid.play().catch(() => {});
+    };
+    vid.addEventListener("loadedmetadata", seekAndPlay, { once: true });
+    $("modal-preview").showModal();
+    if (vid.readyState >= 1) seekAndPlay();
   }
 
   function openEditModal(clipId) {
@@ -1970,26 +2012,65 @@
       const file = e.target.files?.[0];
       if (!file) return;
       const stEl = $("studio-import-status");
-      stEl.textContent = `Streaming ${file.name} (${fmtBytes(file.size)}) to Clip Studio…`;
-      stEl.hidden = false;
+      const barWrap = $("studio-upload-bar-wrap");
+      const barFill = $("studio-upload-fill");
+      const barPct = $("studio-upload-pct");
+      const barLabel = $("studio-upload-label");
+      stEl.hidden = true;
+      barWrap.hidden = false;
+      barFill.style.width = "0%";
+      barPct.textContent = "0%";
+      barLabel.textContent = `Preparing ${file.name} (${fmtBytes(file.size)})…`;
       try {
         const campId = $("studio-campaign-select").value;
-        const res = await apiFetch("/api/studio/sources/stream", {
+        const safeName = file.name.replace(/[^\x20-\x7E]/g, "") || "upload.mp4";
+        const CHUNK_SIZE = 16 * 1024 * 1024;
+        const initRes = await apiFetch("/api/studio/sources/chunked/init", {
           method: "POST",
-          body: file,
-          headers: {
-            "Content-Type": "application/octet-stream",
-            "X-Filename": file.name.replace(/[^\x20-\x7E]/g, ""),
-            ...(campId ? { "X-Campaign-Id": campId } : {}),
-            "X-Auto-Find": "1",
+          body: {
+            filename: safeName,
+            total_bytes: file.size,
+            campaign_id: campId || "",
+            auto_find: true,
           },
         });
-        state.selectedSourceId = res.id;
+        const uploadId = initRes.upload_id;
+        let offset = 0;
+        const total = Math.max(1, file.size);
+        while (offset < file.size) {
+          const end = Math.min(file.size, offset + CHUNK_SIZE);
+          const slice = file.slice(offset, end);
+          const pct = Math.min(99, Math.round((offset / total) * 100));
+          barFill.style.width = `${pct}%`;
+          barPct.textContent = `${pct}%`;
+          barLabel.textContent = `Uploading ${safeName} (${fmtBytes(offset)} / ${fmtBytes(file.size)})…`;
+          await apiFetch(`/api/studio/sources/chunked/${encodeURIComponent(uploadId)}/chunk`, {
+            method: "PUT",
+            body: slice,
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "X-Chunk-Offset": String(offset),
+            },
+          });
+          offset = end;
+        }
+        barFill.style.width = "100%";
+        barPct.textContent = "100%";
+        barLabel.textContent = `Finalizing ${safeName}…`;
+        const doneRes = await apiFetch(`/api/studio/sources/chunked/${encodeURIComponent(uploadId)}/complete`, {
+          method: "POST",
+          body: { auto_find: true },
+        });
+        state.selectedSourceId = doneRes.id;
+        barWrap.hidden = true;
         stEl.textContent = `Uploaded ${file.name} — auto-preparing hooks…`;
-        toast("Source uploaded to Clip Studio");
+        stEl.hidden = false;
+        toast("Source uploaded to Clip Studio (chunked)");
         await loadAndRenderStudio();
       } catch (err) {
+        barWrap.hidden = true;
         stEl.textContent = err.message;
+        stEl.hidden = false;
         toast(err.message, true);
       } finally {
         e.target.value = "";
@@ -2600,13 +2681,22 @@
         return;
       }
 
+      const prevMom = e.target.closest("[data-preview-moment]");
+      if (prevMom && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === prevMom.dataset.previewMoment);
+        if (m) openMomentPreview(state.selectedSourceId, m);
+        return;
+      }
+
       const rendBtn = e.target.closest("[data-render-moment]");
       if (rendBtn && state.selectedSourceId) {
         const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
         const m = (src?.moments || []).find((x) => x.id === rendBtn.dataset.renderMoment);
         if (!m) return;
+        const chosenStyle = $("studio-caption-style")?.value || localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
         try {
-          // Ensure moment is kept first
+          // Auto-save moment as keep behind the scenes (no Keep button needed)
           if (m.feedback !== "keep") {
             await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, { method: "POST", body: { ...m, feedback: "keep" } });
           }
@@ -2615,13 +2705,15 @@
             body: {
               moment_id: m.id,
               editorial_review: true,
-              captions: Boolean(src?.cues?.length),
-              caption_style: "highlight_reveal",
+              captions: Boolean(src?.transcript_count || src?.cues?.length),
+              caption_style: chosenStyle,
+              explicit_caption_style: true,
               auto_reframe: true,
+              auto_send_to_library: true,
               fps: 30,
             },
           });
-          toast("Rendering vertical clip (hybrid reframing + hook banner)…");
+          toast("⚡ 1-Tap Render started — auto-sending straight to Library!");
           await loadAndRenderStudio();
         } catch (err) { toast(err.message, true); }
         return;
@@ -2658,6 +2750,20 @@
         return;
       }
 
+      const goStudioBtn = e.target.closest("[data-go-studio]");
+      if (goStudioBtn) {
+        $("modal-campaign").close();
+        switchTab("studio");
+        loadAndRenderStudio();
+        return;
+      }
+
+      const pullCampBtn = e.target.closest("[data-pull-camp-footage]");
+      if (pullCampBtn) {
+        pullCampaignFootage(pullCampBtn.dataset.pullCampFootage, pullCampBtn.dataset.campTitle || "", false);
+        return;
+      }
+
       // Campaigns interactions
       const openCamp = e.target.closest("[data-open-camp]");
       if (openCamp) {
@@ -2669,8 +2775,12 @@
         $("modal-campaign").showModal();
         try {
           const detail = await apiFetch(`/api/campaigns/${encodeURIComponent(cid)}`);
-          $("camp-modal-title").textContent = detail.data?.title || "Campaign Details";
+          const title = detail.data?.title || "Campaign Details";
+          $("camp-modal-title").textContent = title;
           $("camp-modal-body").innerHTML = renderCampaignDetailHtml(detail);
+          if (localStorage.getItem("cutvelo_auto_dl_campaign") === "1") {
+            pullCampaignFootage(cid, title, true);
+          }
         } catch (err) {
           $("camp-modal-body").innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
         }
@@ -2807,8 +2917,335 @@
   }
 
   // ---------- Init ----------
+  const _autoPulledCampaigns = new Set();
+  async function pullCampaignFootage(campId, campTitle, isAuto = false) {
+    if (!campId) return;
+    if (isAuto && _autoPulledCampaigns.has(campId)) return;
+    const stEl = $(`camp-pull-status-${campId}`);
+    const showSt = (msg, isErr = false) => {
+      if (stEl) {
+        stEl.textContent = msg;
+        stEl.style.color = isErr ? "var(--danger)" : "var(--accent)";
+        stEl.hidden = false;
+      }
+    };
+    showSt("Discovering Frame.io / Drive / YouTube campaign footage…");
+    try {
+      const res = await apiFetch(`/api/campaigns/${encodeURIComponent(campId)}/sources`);
+      const list = (res.sources || []).filter((s) => s.downloadable && s.url);
+      if (!list.length) {
+        if (!isAuto) showSt("No direct footage link found in this campaign brief yet.", true);
+        else if (stEl) stEl.hidden = true;
+        return;
+      }
+      const best = list.find((s) => s.kind === "frameio_share") || list[0];
+      _autoPulledCampaigns.add(campId);
+      showSt(`Downloading "${best.title || campTitle || "campaign footage"}" into Studio…`);
+      const imp = await apiFetch("/api/studio/sources/import-url", {
+        method: "POST",
+        body: { url: best.url, campaign_id: campId, auto_find: true },
+      });
+      state.selectedSourceId = imp.id || imp.source_id || state.selectedSourceId;
+      showSt("✓ Pulled into Studio! Transcribing & finding hooks in the background.");
+      toast(`Pulled "${campTitle || "campaign"}" footage into Studio!`);
+      loadAndRenderStudio(true);
+    } catch (err) {
+      if (String(err.message || "").toLowerCase().includes("already in clip studio")) {
+        showSt("✓ Footage is already loaded in Studio.");
+      } else if (!isAuto) {
+        showSt(err.message || "Could not pull campaign footage", true);
+        toast(err.message || "Could not pull campaign footage", true);
+      }
+    }
+  }
+
+  function initIosParityFeatures() {
+    // 1. Preview modal end-time auto-pause + Replay Moment button
+    const prevVid = $("preview-video");
+    if (prevVid) {
+      prevVid.addEventListener("timeupdate", () => {
+        if (previewMomentBounds && prevVid.currentTime >= previewMomentBounds.end) {
+          prevVid.pause();
+        }
+      });
+    }
+    const replayBtn = $("preview-replay-btn");
+    if (replayBtn && prevVid) {
+      replayBtn.addEventListener("click", () => {
+        if (!previewMomentBounds) return;
+        try { prevVid.currentTime = previewMomentBounds.start; } catch {}
+        prevVid.play().catch(() => {});
+      });
+    }
+
+    // 2. Persist Studio caption style & Auto-Download Campaign Footage toggle
+    document.addEventListener("change", (e) => {
+      if (e.target && e.target.id === "studio-caption-style") {
+        try { localStorage.setItem("cutvelo_studio_caption_style", e.target.value); } catch {}
+      }
+      if (e.target && (e.target.id === "set-auto-dl-campaign" || e.target.matches("[data-toggle-auto-dl]"))) {
+        const on = Boolean(e.target.checked);
+        try { localStorage.setItem("cutvelo_auto_dl_campaign", on ? "1" : "0"); } catch {}
+        if ($("set-auto-dl-campaign")) $("set-auto-dl-campaign").checked = on;
+        document.querySelectorAll("[data-toggle-auto-dl]").forEach((cb) => { cb.checked = on; });
+        toast(on ? "Auto-Download Campaign Footage enabled" : "Auto-Download Campaign Footage disabled");
+      }
+    });
+    if ($("set-auto-dl-campaign")) {
+      $("set-auto-dl-campaign").checked = localStorage.getItem("cutvelo_auto_dl_campaign") === "1";
+    }
+
+    // 3. Montage Builder + AI Director + Scout Influence + Snap to End of Dialogue
+    const montageState = { sources: [], influences: [], aiPlan: null, pollTimer: null, _lastScout: [] };
+
+    async function openMontageModal() {
+      $("montage-error").hidden = true;
+      $("montage-ai-status").hidden = true;
+      $("montage-plan-summary").hidden = true;
+      $("montage-progress-wrap").hidden = true;
+      montageState.aiPlan = null;
+      $("modal-montage").showModal();
+      try {
+        const [srcRes, musRes] = await Promise.all([
+          apiFetch("/api/montage/sources"),
+          apiFetch("/api/music-library?builtin=1").catch(() => ({ tracks: [] })),
+        ]);
+        montageState.sources = srcRes.sources || [];
+        const srcSel = $("montage-source-select");
+        srcSel.innerHTML = montageState.sources.length
+          ? montageState.sources.map((s) => `<option value="${esc(s.id)}">${esc(s.filename || s.id)} (${fmtDur(s.duration || 0)})</option>`).join("")
+          : `<option value="">No Studio sources yet — import or Scout + Pull below</option>`;
+        if (state.selectedSourceId && montageState.sources.some((s) => s.id === state.selectedSourceId)) {
+          srcSel.value = state.selectedSourceId;
+        }
+        updateDialogueHint();
+        const tracks = musRes.tracks || [];
+        $("montage-track-select").innerHTML = `<option value="">No music (original audio)</option>` +
+          tracks.map((t) => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.filename || t.id)}</option>`).join("");
+      } catch (err) {
+        $("montage-error").textContent = err.message || "Could not load Montage sources";
+        $("montage-error").hidden = false;
+      }
+    }
+
+    function updateDialogueHint() {
+      const sid = $("montage-source-select")?.value;
+      const src = montageState.sources.find((s) => s.id === sid);
+      const hint = $("montage-dialogue-hint");
+      if (!hint) return;
+      if (src && typeof src.speech_end === "number" && src.speech_end > 0) {
+        hint.textContent = `Detected dialogue: ${fmtDur(src.speech_start || 0)} → ${fmtDur(src.speech_end)} (click "Snap to End of Dialogue" to drop the edit right when they finish speaking).`;
+      } else {
+        hint.textContent = "Transcribe the source in Studio to enable automatic speech-end detection.";
+      }
+    }
+
+    $("studio-open-montage-btn")?.addEventListener("click", openMontageModal);
+    $("montage-source-select")?.addEventListener("change", updateDialogueHint);
+
+    $("montage-snap-dialogue-btn")?.addEventListener("click", () => {
+      const sid = $("montage-source-select")?.value;
+      const src = montageState.sources.find((s) => s.id === sid);
+      if (!src || typeof src.speech_end !== "number" || src.speech_end <= 0) {
+        toast("No detected dialogue end yet — transcribe this clip in Studio first", true);
+        return;
+      }
+      $("montage-dialogue-on").checked = true;
+      $("montage-hook-start").value = Number(src.speech_start || 0).toFixed(1);
+      $("montage-hook-end").value = Number(src.speech_end).toFixed(1);
+      toast(`Snapped intro end to ${Number(src.speech_end).toFixed(1)}s (end of dialogue)`);
+    });
+
+    function renderScoutInfluenceStrip(items) {
+      const box = $("montage-scout-results");
+      if (!items.length) { box.hidden = true; return; }
+      box.hidden = false;
+      box.innerHTML = items.slice(0, 10).map((it) => {
+        const picked = montageState.influences.some((x) => x.url === it.url);
+        return `
+          <div style="min-width:170px;max-width:170px;border:1px solid ${picked ? "var(--accent)" : "var(--border)"};border-radius:10px;overflow:hidden;background:var(--surface);flex-shrink:0;display:flex;flex-direction:column">
+            ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" style="width:100%;height:96px;object-fit:cover">` : ""}
+            <div style="padding:8px;display:flex;flex-direction:column;gap:6px;flex:1">
+              <div style="font-size:11.5px;font-weight:600;line-height:1.25;max-height:2.5em;overflow:hidden">${esc(it.title || "Viral Edit")}</div>
+              <div style="display:flex;gap:4px;margin-top:auto">
+                <button type="button" class="btn ${picked ? "btn-primary" : "btn-secondary"} btn-xs" style="flex:1;font-size:10.5px" data-montage-inf="${esc(it.url)}" data-inf-title="${esc(it.title || "")}" data-inf-thumb="${esc(it.thumbnail || "")}">${picked ? "✓ Influence" : "Use Style"}</button>
+                <button type="button" class="btn btn-ghost btn-xs" style="font-size:10.5px" data-montage-pull="${esc(it.url)}">+ Pull</button>
+              </div>
+            </div>
+          </div>`;
+      }).join("");
+      $("montage-influence-count").textContent = montageState.influences.length
+        ? `${montageState.influences.length} Scout influence(s) selected for AI Director`
+        : "Select viral edits as pacing/visual influence";
+    }
+
+    $("montage-scout-btn")?.addEventListener("click", async () => {
+      const q = $("montage-scout-query").value.trim();
+      if (!q) return;
+      $("montage-scout-btn").disabled = true;
+      try {
+        const qs = new URLSearchParams({ q, platform: "all", sort: "relevant", limit: "12", no_streamers: "1" });
+        const res = await apiFetch(`/api/scout?${qs.toString()}`);
+        montageState._lastScout = res.items || [];
+        renderScoutInfluenceStrip(montageState._lastScout);
+      } catch (err) {
+        toast(err.message || "Scout failed", true);
+      } finally {
+        $("montage-scout-btn").disabled = false;
+      }
+    });
+
+    $("montage-scout-results")?.addEventListener("click", async (e) => {
+      const infBtn = e.target.closest("[data-montage-inf]");
+      if (infBtn) {
+        const url = infBtn.dataset.montageInf;
+        const idx = montageState.influences.findIndex((x) => x.url === url);
+        if (idx >= 0) montageState.influences.splice(idx, 1);
+        else montageState.influences.push({ url, title: infBtn.dataset.infTitle || "", thumbnail: infBtn.dataset.infThumb || "" });
+        renderScoutInfluenceStrip(montageState._lastScout || []);
+        return;
+      }
+      const pullBtn = e.target.closest("[data-montage-pull]");
+      if (pullBtn) {
+        const url = pullBtn.dataset.montagePull;
+        pullBtn.disabled = true;
+        try {
+          await apiFetch("/api/studio/sources/import-url", { method: "POST", body: { url, auto_find: true } });
+          toast("Pulled Scout clip into Studio! Refreshing sources…");
+          setTimeout(openMontageModal, 2500);
+        } catch (err) {
+          toast(err.message || "Could not pull clip", true);
+        } finally {
+          pullBtn.disabled = false;
+        }
+      }
+    });
+
+    $("montage-ai-direct-btn")?.addEventListener("click", async () => {
+      const prompt = $("montage-ai-prompt").value.trim();
+      if (!prompt) { toast("Describe the edit you want first", true); return; }
+      const sid = $("montage-source-select").value;
+      const trackId = $("montage-track-select").value;
+      const btn = $("montage-ai-direct-btn");
+      const stEl = $("montage-ai-status");
+      btn.disabled = true;
+      stEl.textContent = "✨ AI Director (Groq + Gemini Vision) analyzing footage & planning beat-synced edit…";
+      stEl.hidden = false;
+      $("montage-error").hidden = true;
+      try {
+        const res = await apiFetch("/api/montage/ai-direct", {
+          method: "POST",
+          body: {
+            prompt,
+            source_ids: sid ? [sid] : [],
+            track_id: trackId || null,
+            influences: montageState.influences,
+            channel_tag: $("montage-tag-text").value.trim(),
+          },
+        });
+        const plan = res.plan || res;
+        montageState.aiPlan = plan;
+        if (plan.style && $("montage-style-select").querySelector(`option[value="${plan.style}"]`)) {
+          $("montage-style-select").value = plan.style;
+        }
+        if (plan.caption_style && $("montage-caption-select").querySelector(`option[value="${plan.caption_style}"]`)) {
+          $("montage-caption-select").value = plan.caption_style;
+        }
+        if (plan.dialogue_intro?.enabled) {
+          $("montage-dialogue-on").checked = true;
+          $("montage-hook-start").value = Number(plan.dialogue_intro.start || 0).toFixed(1);
+          $("montage-hook-end").value = Number(plan.dialogue_intro.end || 5).toFixed(1);
+        }
+        if (plan.channel_tag) $("montage-tag-text").value = plan.channel_tag;
+        stEl.textContent = `✓ AI Director planned ${(plan.shots || []).length} shot(s) · Style: ${plan.style || "anime_edit"}${res.vision_used ? " · 👁 Gemini Vision analyzed frames" : ""}`;
+        const sum = $("montage-plan-summary");
+        sum.innerHTML = `<strong style="font-size:12.5px">AI Director Plan</strong><div class="muted" style="font-size:12px;margin-top:4px">${esc(plan.reasoning || plan.title || "Ready to render beat-synced montage.")}</div>`;
+        sum.hidden = false;
+      } catch (err) {
+        stEl.hidden = true;
+        $("montage-error").textContent = err.message || "AI Director failed";
+        $("montage-error").hidden = false;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("montage-render-btn")?.addEventListener("click", async () => {
+      const sid = $("montage-source-select").value;
+      if (!sid && !montageState.aiPlan?.shots?.length) {
+        toast("Import or select a Studio footage source first", true);
+        return;
+      }
+      const btn = $("montage-render-btn");
+      btn.disabled = true;
+      $("montage-error").hidden = true;
+      $("montage-progress-wrap").hidden = false;
+      $("montage-progress-fill").style.width = "10%";
+      $("montage-progress-pct").textContent = "10%";
+      $("montage-progress-stage").textContent = "Starting montage render…";
+      try {
+        const useDlg = $("montage-dialogue-on").checked;
+        const body = {
+          ...(montageState.aiPlan || {}),
+          source_id: sid || undefined,
+          source_ids: sid ? [sid] : (montageState.aiPlan?.source_ids || []),
+          style: $("montage-style-select").value,
+          caption_style: $("montage-caption-select").value,
+          track_id: $("montage-track-select").value || null,
+          channel_tag: $("montage-tag-text").value.trim(),
+          channel_tag_mode: $("montage-tag-mode").value,
+          dialogue_intro: useDlg ? {
+            enabled: true,
+            source_id: sid,
+            start: parseFloat($("montage-hook-start").value) || 0,
+            end: parseFloat($("montage-hook-end").value) || 5,
+            snap_hook_to_dialogue: true,
+          } : { enabled: false },
+          auto_send_to_library: true,
+        };
+        const res = await apiFetch("/api/montage/render", { method: "POST", body });
+        const jobId = res.job_id || res.id;
+        if (!jobId) {
+          btn.disabled = false;
+          toast("Montage rendered!");
+          $("modal-montage").close();
+          refreshState(true);
+          return;
+        }
+        clearInterval(montageState.pollTimer);
+        montageState.pollTimer = setInterval(async () => {
+          try {
+            const j = await apiFetch(`/api/montage/jobs/${encodeURIComponent(jobId)}`);
+            const pct = Math.max(10, Math.min(100, Number(j.progress_pct || j.progress || 25)));
+            $("montage-progress-fill").style.width = `${pct}%`;
+            $("montage-progress-pct").textContent = `${pct}%`;
+            $("montage-progress-stage").textContent = j.stage || j.status || "Rendering…";
+            if (j.status === "ready" || j.status === "done" || j.state === "ready") {
+              clearInterval(montageState.pollTimer);
+              btn.disabled = false;
+              toast("🎬 Montage ready & sent to Library!");
+              $("modal-montage").close();
+              refreshState(true);
+            } else if (j.status === "error" || j.status === "failed" || j.state === "error") {
+              clearInterval(montageState.pollTimer);
+              btn.disabled = false;
+              $("montage-error").textContent = j.error || "Montage render failed";
+              $("montage-error").hidden = false;
+            }
+          } catch {}
+        }, 3000);
+      } catch (err) {
+        btn.disabled = false;
+        $("montage-progress-wrap").hidden = true;
+        $("montage-error").textContent = err.message || "Could not start montage render";
+        $("montage-error").hidden = false;
+      }
+    });
+  }
+
   async function init() {
     bindEvents();
+    initIosParityFeatures();
 
     // Support optional #token=... or #server=...&token=... bookmark links
     if (window.location.hash && (window.location.hash.includes("token=") || window.location.hash.includes("server="))) {

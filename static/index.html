@@ -229,8 +229,9 @@
                 <h3>Import Source Video to Clip Studio</h3>
                 <span class="muted" style="font-size:12.5px">Paste a YouTube, Frame.io, Google Drive, or direct MP4 URL — or upload a local video file.</span>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" id="studio-upload-file-btn" class="btn btn-secondary btn-sm">⬆ Upload MP4 File</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <button type="button" id="studio-open-montage-btn" class="btn btn-primary btn-sm">🎬 Montage Builder + AI Director</button>
+                <button type="button" id="studio-upload-file-btn" class="btn btn-secondary btn-sm">⬆ Upload MP4 File <span class="muted" style="font-size:11px;font-weight:400">(use the link for hands-free)</span></button>
                 <button type="button" id="studio-clear-sent-btn" class="btn btn-ghost btn-sm" hidden>Clear Sent</button>
               </div>
             </div>
@@ -254,6 +255,13 @@
               <button type="submit" id="studio-import-btn" class="btn btn-primary">Import &amp; Prep</button>
             </form>
             <input type="file" id="studio-file-input" accept="video/mp4,.mp4,.mov,.m4v" hidden>
+            <div id="studio-upload-bar-wrap" style="margin-top:10px" hidden>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px">
+                <span id="studio-upload-label" class="muted">Uploading…</span>
+                <strong id="studio-upload-pct" style="color:var(--accent)">0%</strong>
+              </div>
+              <div class="budget-bar"><div id="studio-upload-fill" class="budget-bar-fill" style="width:0%"></div></div>
+            </div>
             <p id="studio-import-status" class="muted" style="font-size:12px;margin:8px 0 0" hidden></p>
           </div>
 
@@ -535,13 +543,17 @@
                   <span><strong>Auto-Blend Meta Trending Audio on IG</strong><small>Keep OFF for clean native original audio (recommended for consistent IG Reels reach).</small></span>
                   <input type="checkbox" id="set-ig-auto-audio">
                 </label>
+                <label class="toggle-row">
+                  <span><strong>Auto-Download Campaign Footage</strong><small>Automatically discover &amp; pull Frame.io / Drive / YouTube campaign footage into Studio when you open a campaign.</small></span>
+                  <input type="checkbox" id="set-auto-dl-campaign">
+                </label>
               </div>
             </div>
 
             <!-- AI Brain -->
             <div class="panel-card">
               <div class="panel-head">
-                <h3>AI Brain (BYOK)</h3>
+                <h3>AI Brain (BYOK · Groq + Gemini Vision)</h3>
                 <div style="display:flex;gap:8px">
                   <button type="button" id="set-test-ai" class="btn btn-secondary btn-sm">Test AI</button>
                   <button type="button" id="set-save-ai" class="btn btn-primary btn-sm">Save AI</button>
@@ -553,7 +565,7 @@
                   <label class="field-label" for="set-ai-provider">Active Provider</label>
                   <select id="set-ai-provider" class="field-select">
                     <option value="groq">Groq (Fast · GPT-OSS 120B)</option>
-                    <option value="gemini">Google Gemini</option>
+                    <option value="gemini">Google Gemini (Vision · 3.8 Flash)</option>
                   </select>
                 </div>
                 <div>
@@ -604,11 +616,18 @@
   <!-- Video Preview Modal -->
   <dialog id="modal-preview" class="modal modal-narrow">
     <div class="modal-header">
-      <h2 id="preview-title">Video Preview</h2>
+      <div>
+        <h2 id="preview-title">Video Preview</h2>
+        <div id="preview-subtitle" class="muted" style="font-size:12px;margin-top:2px" hidden></div>
+      </div>
       <button type="button" class="modal-close" data-close="modal-preview" aria-label="Close">×</button>
     </div>
     <div class="modal-body" style="padding:14px;text-align:center">
-      <video id="preview-video" controls playsinline style="width:100%;max-height:68vh;border-radius:12px;background:#040705"></video>
+      <video id="preview-video" controls playsinline style="width:100%;max-height:66vh;border-radius:12px;background:#040705"></video>
+      <div id="preview-moment-bar" style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;padding:8px 12px;border-radius:10px;background:var(--surface-alt);border:1px solid var(--border)" hidden>
+        <span id="preview-moment-range" class="muted" style="font-size:12px"></span>
+        <button type="button" id="preview-replay-btn" class="btn btn-secondary btn-xs">↻ Replay Moment</button>
+      </div>
     </div>
   </dialog>
 
@@ -911,6 +930,139 @@
     <div class="modal-footer">
       <a class="btn btn-noisy btn-sm" href="https://noisy.la/" target="_blank" rel="noopener">Submit Video on noisy.la ↗</a>
       <button type="button" class="btn btn-ghost" data-close="modal-noisy">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Montage Builder + AI Director Modal -->
+  <dialog id="modal-montage" class="modal modal-wide">
+    <div class="modal-header">
+      <div>
+        <h2>🎬 Montage Builder + AI Director</h2>
+        <div class="muted" style="font-size:12px;margin-top:2px">Prompt-to-Edit · Scout Influence · Dialogue Intro + Beat-Drop · Channel Tag</div>
+      </div>
+      <button type="button" class="modal-close" data-close="modal-montage" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+      <!-- AI Director Card -->
+      <div class="panel-card" style="margin:0;border-color:rgba(110,231,183,0.35);background:linear-gradient(135deg,rgba(16,42,30,0.65),rgba(10,16,13,0.9))">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:14px">✨ AI Director (Full Auto Prompt-to-Edit)</strong>
+          <span id="montage-vision-badge" class="tag-pill ready">Groq + Gemini Vision</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:stretch;flex-wrap:wrap">
+          <input id="montage-ai-prompt" class="field-input" style="flex:1;min-width:240px" placeholder="e.g. Fast dark Gojo &amp; Geto edit with dialogue intro then beat drop, @finiteclipss tag…">
+          <button type="button" id="montage-ai-direct-btn" class="btn btn-primary btn-sm">✨ AI Direct</button>
+        </div>
+        <p id="montage-ai-status" class="muted" style="font-size:12px;margin:8px 0 0" hidden></p>
+      </div>
+
+      <!-- Scout Influence & Pull to Studio -->
+      <div class="panel-card" style="margin:0;background:var(--surface-alt)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:13px">🔍 Scout Influence &amp; + Pull to Studio</strong>
+          <span id="montage-influence-count" class="muted" style="font-size:11.5px">Select viral edits as pacing/visual influence</span>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input id="montage-scout-query" class="field-input" style="flex:1" placeholder="Search viral edits (e.g. Gojo Geto edit, Doctor Doom edit, DBZ hopecore)…">
+          <button type="button" id="montage-scout-btn" class="btn btn-secondary btn-sm">Scout</button>
+        </div>
+        <div id="montage-scout-results" style="display:flex;gap:10px;overflow-x:auto;padding-top:10px" hidden></div>
+      </div>
+
+      <!-- Footage + Dialogue Intro + Snap to End -->
+      <div class="two-col">
+        <div>
+          <label class="field-label" for="montage-source-select">Studio Footage Source</label>
+          <select id="montage-source-select" class="field-select"></select>
+        </div>
+        <div>
+          <label class="field-label" for="montage-track-select">Soundtrack (Music Library)</label>
+          <select id="montage-track-select" class="field-select"><option value="">No music (original audio)</option></select>
+        </div>
+      </div>
+
+      <div class="panel-card" style="margin:0;background:var(--surface-alt)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <label style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600">
+            <input type="checkbox" id="montage-dialogue-on"> Dialogue Intro before Beat Drop
+          </label>
+          <button type="button" id="montage-snap-dialogue-btn" class="btn btn-secondary btn-xs">✂ Snap to End of Dialogue</button>
+        </div>
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="montage-hook-start">Intro Start (sec)</label>
+            <input id="montage-hook-start" class="field-input" type="number" step="0.1" min="0" value="0">
+          </div>
+          <div>
+            <label class="field-label" for="montage-hook-end">Intro End / Drop Time (sec)</label>
+            <input id="montage-hook-end" class="field-input" type="number" step="0.1" min="0" value="5.0">
+          </div>
+        </div>
+        <div id="montage-dialogue-hint" class="muted" style="font-size:11.5px;margin-top:6px"></div>
+      </div>
+
+      <!-- Preset, Captions, Channel Tag -->
+      <div class="two-col">
+        <div>
+          <label class="field-label" for="montage-style-select">Edit Style / Preset</label>
+          <select id="montage-style-select" class="field-select">
+            <option value="anime_edit">Anime Edit (Fast Beat Cuts + Flash)</option>
+            <option value="hopecore_cinema">Hopecore Cinema (Warm Bloom + Dialogue)</option>
+            <option value="dark_aura">Dark Aura / Dread (High Contrast + Shake)</option>
+            <option value="beat_drop">Beat Drop Velocity</option>
+            <option value="velocity_rhythm">Velocity Rhythm</option>
+            <option value="glitch_impact">Glitch Impact</option>
+            <option value="clean_flow">Clean Flow</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="montage-caption-select">Caption Style (All 11 CutVelo Styles)</label>
+          <select id="montage-caption-select" class="field-select">
+            <option value="highlight_reveal">Highlight Reveal (Active Yellow)</option>
+            <option value="doom_editorial">Doom Editorial (Cinzel + Mint)</option>
+            <option value="bold_pop">Bold Pop</option>
+            <option value="cinema_serif">Cinema Serif (Cinzel)</option>
+            <option value="mint_focus">Mint Focus</option>
+            <option value="editorial_italic">Editorial Italic (FreeSerif)</option>
+            <option value="comic_punch">Comic Punch</option>
+            <option value="gothic_aura">Gothic Aura (Blackletter)</option>
+            <option value="clean_reveal">Clean Reveal</option>
+            <option value="cinema">Cinema</option>
+            <option value="standard">Standard</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <label class="field-label" for="montage-tag-text">Channel Tag / Watermark</label>
+          <input id="montage-tag-text" class="field-input" value="@finiteclipss" placeholder="@yourhandle">
+        </div>
+        <div>
+          <label class="field-label" for="montage-tag-mode">Tag Placement</label>
+          <select id="montage-tag-mode" class="field-select">
+            <option value="both">Corner + Glowing End Card</option>
+            <option value="end_card">Glowing End Card Only</option>
+            <option value="corner">Subtle Corner Only</option>
+            <option value="none">No Channel Tag</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="montage-plan-summary" class="panel-card" style="margin:0;background:var(--surface-alt)" hidden></div>
+
+      <div id="montage-progress-wrap" hidden>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px">
+          <span id="montage-progress-stage" class="muted">Rendering montage…</span>
+          <strong id="montage-progress-pct" style="color:var(--accent)">0%</strong>
+        </div>
+        <div class="budget-bar"><div id="montage-progress-fill" class="budget-bar-fill" style="width:0%"></div></div>
+      </div>
+      <p id="montage-error" class="error-text" hidden></p>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="modal-montage">Close</button>
+      <button type="button" id="montage-render-btn" class="btn btn-primary">🎬 Render Montage &amp; Send to Library</button>
     </div>
   </dialog>
 
