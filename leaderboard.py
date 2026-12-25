@@ -247,7 +247,7 @@ def install_leaderboard(app, store, vault):
                 FROM leaderboard_entries
                 WHERE opted_in = 1
                 ORDER BY total_views DESC, total_likes DESC, updated_at ASC
-                LIMIT 50
+                LIMIT 1000
                 """
             ).fetchall()
             total_opted_in = int(
