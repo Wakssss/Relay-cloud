@@ -562,7 +562,13 @@ def install_analytics(app,store,vault,provider_factory):
                     save(platform,account,item['video_id'],error=str(exc) if isinstance(exc,ProviderError) else 'Instagram connection interrupted. Refresh to try again.')
 
     def work(platform,account,items):
-        try:fetch(platform,account,items)
+        try:
+            fetch(platform,account,items)
+            try:
+                from account_content_profiles import sync_learned_account_profiles
+                sync_learned_account_profiles(store, vault)
+            except Exception:
+                pass
         except Exception as exc:
             error=str(exc) if isinstance(exc,ProviderError) else 'Connection interrupted. Refresh to try again.'
             for item in items:save(platform,account,item['video_id'],error=error)

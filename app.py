@@ -2917,6 +2917,18 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     from user_auth import install_user_auth
     install_user_auth(app, store)
 
+    _learning_lock = threading.Lock()
+    def _refresh_learned_profiles():
+        if not _learning_lock.acquire(blocking=False):
+            return
+        try:
+            from account_content_profiles import sync_learned_account_profiles
+            sync_learned_account_profiles(store, vault, drive_sync=drive_sync)
+        except Exception:
+            pass
+        finally:
+            _learning_lock.release()
+
     _orig_store_add = store.add
     def _scoped_store_add(clip):
         if isinstance(clip, dict):
@@ -2930,11 +2942,21 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     pass
             try:
                 from account_content_profiles import apply_content_routing
-                apply_content_routing(vault, clip)
+                apply_content_routing(vault, clip, store=store)
             except Exception:
                 pass
-        return _orig_store_add(clip)
+        res = _orig_store_add(clip)
+        _refresh_learned_profiles()
+        return res
     store.add = _scoped_store_add
+
+    _orig_store_save = store.save
+    def _scoped_store_save(clip):
+        res = _orig_store_save(clip)
+        if isinstance(clip, dict):
+            _refresh_learned_profiles()
+        return res
+    store.save = _scoped_store_save
 
     install_analytics(app, store, vault, provider_factory)
     from leaderboard import install_leaderboard

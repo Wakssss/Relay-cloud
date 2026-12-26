@@ -134,8 +134,12 @@ def upsert_platform_account(vault, platform, account, set_active=True):
     updated = False
     for idx, existing in enumerate(items):
         if str(existing.get("id")) == aid:
-            # Preserve saved per-handle content differentiation settings across OAuth refreshes
-            for prof_key in ("content_niches", "content_keywords", "content_note", "auto_route"):
+            # Preserve saved per-handle content differentiation & learned history settings across OAuth refreshes
+            for prof_key in (
+                "content_niches", "content_keywords", "content_note", "auto_route",
+                "learned_niches", "learned_niche_weights", "learned_keywords",
+                "learned_sample_count", "learned_history_sources", "last_learned_at",
+            ):
                 if prof_key not in clean and prof_key in existing:
                     clean[prof_key] = existing[prof_key]
             items[idx] = clean
@@ -199,6 +203,9 @@ class DirectPublisher:
         info["content_keywords"] = list(a.get("content_keywords") or [])
         info["content_note"] = str(a.get("content_note") or "")
         info["auto_route"] = bool(a.get("auto_route", True))
+        info["learned_niches"] = list(a.get("learned_niches") or [])
+        info["learned_keywords"] = list(a.get("learned_keywords") or [])
+        info["learned_sample_count"] = int(a.get("learned_sample_count") or 0)
         limit = self.active_limit(platform, a.get("id", ""))
         if limit:
             info["publishing_limit"] = limit
