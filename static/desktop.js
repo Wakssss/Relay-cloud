@@ -670,7 +670,7 @@
           <div class="clip-body">
             <h3 class="clip-title" title="${esc(title)}">${esc(title)}</h3>
             <div class="clip-meta-row">
-              <button type="button" class="clip-cat-pill" data-cat-clip="${esc(c.id)}" title="Click to change Content Type & auto-route">${esc(fmtClipCategory(c.content_category))}</button>
+              ${clipCatPillHtml(c)}
               ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}${isIgPosted(c) ? " ✓" : ""}</span>` : ""}
               ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}${isYtPosted(c) ? " ✓" : ""}</span>` : ""}
               ${isTtPosted(c) ? `<span class="tag-pill live">♪ TikTok ✓</span>` : ""}
@@ -802,7 +802,7 @@
                 <button type="button" class="btn btn-ghost btn-xs" data-sched-clip="${esc(c.id)}" title="Edit slot">${slot ? `⏰ ${esc(fmtSlotSast(slot).replace(" SAST", ""))}` : "+ Slot"}</button>
               </div>
               <div class="clip-meta-row">
-                <button type="button" class="clip-cat-pill" data-cat-clip="${esc(c.id)}" title="Click to change Content Type & auto-route">${esc(fmtClipCategory(c.content_category))}</button>
+                ${clipCatPillHtml(c)}
                 ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}</span>` : ""}
                 ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}</span>` : ""}
                 ${autoArmed ? `<span class="tag-pill live">⚡ Auto-IG Armed</span>` : ""}
@@ -1616,9 +1616,9 @@
         const manualNiches = Array.isArray(a.content_niches) ? a.content_niches : [];
         const learnedNiches = Array.isArray(a.learned_niches) ? a.learned_niches : [];
         const nicheNote = manualNiches.length
-          ? `Pinned: ${manualNiches.map(fmtClipCategory).join(" · ")}`
+          ? `Pinned: ${manualNiches.map((n) => nicheInfo(n).short).join(" · ")}`
           : learnedNiches.length
-            ? `Auto-learned: ${learnedNiches.map(fmtClipCategory).join(" · ")}`
+            ? `Auto-learned: ${learnedNiches.map((n) => nicheInfo(n).short).join(" · ")}`
             : "Auto-Select (learns from history)";
         return `
           <div class="account-row ${a.active ? "active-acc" : ""}" style="${palStyle(pal)}">
@@ -3015,24 +3015,32 @@
   }
 
   const CONTENT_NICHES_FALLBACK = [
-    { key: "anime", label: "Anime", emoji: "⚡", color: "#a78bfa" },
-    { key: "gaming", label: "Gaming", emoji: "🎮", color: "#38bdf8" },
-    { key: "podcasts", label: "Podcasts", emoji: "🎙", color: "#f59e0b" },
-    { key: "sports", label: "Sports", emoji: "🏀", color: "#fb923c" },
-    { key: "movies", label: "Movies & TV", emoji: "🎬", color: "#f472b6" },
-    { key: "music", label: "Music", emoji: "🎵", color: "#34d399" },
-    { key: "comedy", label: "Comedy", emoji: "😂", color: "#facc15" },
-    { key: "irl", label: "IRL & Stream", emoji: "📹", color: "#60a5fa" },
-    { key: "crypto", label: "Finance & Crypto", emoji: "📈", color: "#4ade80" },
-    { key: "fitness", label: "Fitness", emoji: "💪", color: "#f87171" },
-    { key: "tech", label: "Tech & AI", emoji: "🤖", color: "#22d3ee" },
-    { key: "general", label: "General", emoji: "✨", color: "#94a3b8" },
+    { id: "anime_edits", key: "anime_edits", label: "Anime Edits", short: "Anime", color: "#A855F7" },
+    { id: "movies_cinema", key: "movies_cinema", label: "Movies & Cinema", short: "Movies", color: "#38BDF8" },
+    { id: "gaming_streamers", key: "gaming_streamers", label: "Gaming & Streamers", short: "Gaming", color: "#A3FF12" },
+    { id: "podcasts_interviews", key: "podcasts_interviews", label: "Podcasts & Clips", short: "Podcasts", color: "#34D399" },
+    { id: "campaigns_brands", key: "campaigns_brands", label: "Campaigns & Rewards", short: "Campaigns", color: "#F59E0B" },
+    { id: "sports_fitness", key: "sports_fitness", label: "Sports & Fitness", short: "Sports", color: "#F43F5E" },
+    { id: "comedy_memes", key: "comedy_memes", label: "Comedy & Memes", short: "Comedy", color: "#FB923C" },
+    { id: "music_lifestyle", key: "music_lifestyle", label: "Music & Lifestyle", short: "Lifestyle", color: "#EC4899" },
+    { id: "general", key: "general", label: "Mixed / General", short: "Mixed", color: "#94A3B8" },
   ];
 
-  function fmtClipCategory(key) {
-    const k = String(key || "general").toLowerCase();
-    const hit = CONTENT_NICHES_FALLBACK.find((n) => n.key === k);
-    return hit ? `${hit.emoji} ${hit.label}` : `✨ ${k.charAt(0).toUpperCase() + k.slice(1)}`;
+  function nicheInfo(id, catalog) {
+    const k = String(id || "general");
+    const list = catalog && catalog.length ? catalog : CONTENT_NICHES_FALLBACK;
+    const hit = list.find((n) => (n.id || n.key) === k);
+    return hit ? { ...hit, id: hit.id || hit.key, key: hit.id || hit.key } : { id: k, key: k, label: k, short: k, color: "#94A3B8" };
+  }
+
+  function fmtClipCategory(key, clip) {
+    if (clip && clip.content_short) return clip.content_short;
+    return nicheInfo(key).short || nicheInfo(key).label;
+  }
+
+  function clipCatPillHtml(c) {
+    const col = c.content_color || nicheInfo(c.content_category).color || "#94A3B8";
+    return `<button type="button" class="clip-cat-pill" style="color:${esc(col)};border-color:${esc(col)}66;background:${esc(col)}1f" data-cat-clip="${esc(c.id)}" title="Content type: ${esc(c.content_label || "")} — click to change & auto-route">● ${esc(fmtClipCategory(c.content_category, c))}</button>`;
   }
 
   function initIosParityFeatures() {
@@ -3114,10 +3122,10 @@
       try {
         const res = await apiFetch("/api/connections/tiktok/start", {
           method: "POST",
-          body: { return_url: `${window.location.origin}/app?connected=tiktok` },
+          body: {},
         });
-        if (res.auth_url) {
-          window.open(res.auth_url, "_blank", "noopener");
+        if (res.url) {
+          window.open(res.url, "_blank", "noopener");
           toast("Opened TikTok authorization in a new tab");
         } else {
           toast(res.error || "TikTok Login Kit is not configured on this server yet", true);
@@ -3150,8 +3158,8 @@
         const curCat = String(clip.content_category || "general").toLowerCase();
         $("cat-modal-clip-title").textContent = clip.metadata?.youtube_title || clip.metadata?.title || clip.filename || "Clip";
         $("cat-modal-grid").innerHTML = CONTENT_NICHES_FALLBACK.map((n) => `
-          <button type="button" class="cat-niche-btn ${n.key === curCat ? "active" : ""}" data-pick-cat="${esc(n.key)}">
-            <span>${n.emoji}</span><span>${esc(n.label)}</span>
+          <button type="button" class="cat-niche-btn ${n.id === curCat ? "active" : ""}" data-pick-cat="${esc(n.id)}">
+            <span style="width:8px;height:8px;border-radius:50%;background:${esc(n.color)}"></span><span>${esc(n.label)}</span>
           </button>`).join("");
         $("modal-content-category").showModal();
         return;
@@ -3167,7 +3175,7 @@
             body: { content_category: newCat, reroute: true },
           });
           $("modal-content-category").close();
-          toast(`Updated clip niche to ${fmtClipCategory(newCat)} & auto-routed`);
+          toast(`Updated clip content type to ${nicheInfo(newCat).label} & auto-routed`);
           await refreshState(true);
         } catch (err) {
           toast(err.message || "Could not update content category", true);
@@ -3194,17 +3202,17 @@
         return;
       }
       const catalog = Array.isArray(d.niches_catalog) && d.niches_catalog.length ? d.niches_catalog : CONTENT_NICHES_FALLBACK;
-      const nicheMeta = (k) => catalog.find((n) => n.key === k) || { key: k, label: k, emoji: "✨", color: "#94a3b8" };
+      const nicheMeta = (k) => nicheInfo(k, catalog);
       const totals = d.totals || {};
       const accounts = (d.accounts || []).filter((a) => profileState.platFilter === "all" || a.platform === profileState.platFilter);
       const overall = Array.isArray(d.overall_breakdown) ? d.overall_breakdown : [];
 
       const kpiHtml = `
         <div class="profile-kpi-row">
-          <div class="profile-kpi-box"><div class="profile-kpi-label">Connected Handles</div><div class="profile-kpi-val">${fmtNum(totals.accounts ?? (d.accounts || []).length)}</div></div>
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Connected Handles</div><div class="profile-kpi-val">${fmtNum(totals.connected_handles ?? 0)}</div></div>
           <div class="profile-kpi-box"><div class="profile-kpi-label">Total Clips</div><div class="profile-kpi-val">${fmtNum(totals.total_clips ?? 0)}</div></div>
-          <div class="profile-kpi-box"><div class="profile-kpi-label">Posted Clips</div><div class="profile-kpi-val">${fmtNum(totals.posted_clips ?? 0)}</div></div>
-          <div class="profile-kpi-box"><div class="profile-kpi-label">Tracked Views</div><div class="profile-kpi-val">${fmtNum(totals.total_views ?? 0)}</div></div>
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Posted Clips</div><div class="profile-kpi-val" style="color:var(--accent)">${fmtNum(totals.total_posted ?? 0)}</div></div>
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Content Types</div><div class="profile-kpi-val">${fmtNum(totals.content_types_count ?? 0)}</div></div>
         </div>`;
 
       const mixHtml = overall.length ? `
@@ -3215,15 +3223,15 @@
           </div>
           <div class="mix-bar">
             ${overall.map((b) => {
-              const m = nicheMeta(b.key);
+              const m = { label: b.label, color: b.color };
               const pct = Math.max(2, Number(b.pct || 0));
               return `<div class="mix-bar-seg" style="width:${pct}%;background:${esc(m.color || "#a3e635")}" title="${esc(m.label)}: ${pct}%"></div>`;
             }).join("")}
           </div>
           <div class="mix-legend">
             ${overall.map((b) => {
-              const m = nicheMeta(b.key);
-              return `<span class="mix-pill"><span style="width:8px;height:8px;border-radius:50%;background:${esc(m.color || "#a3e635")}"></span>${m.emoji || ""} ${esc(m.label)} · ${b.pct || 0}% (${b.count || 0})</span>`;
+              const m = { label: b.label, color: b.color };
+              return `<span class="mix-pill"><span style="width:8px;height:8px;border-radius:50%;background:${esc(m.color || "#a3e635")}"></span>${esc(m.label)} · ${b.pct || 0}% (${b.count || 0})</span>`;
             }).join("")}
           </div>
         </div>` : "";
@@ -3243,14 +3251,14 @@
         const isEditing = profileState.editingKey === key;
         const manual = Array.isArray(a.content_niches) ? a.content_niches : [];
         const learned = Array.isArray(a.learned_niches) ? a.learned_niches : [];
-        const learnedScores = a.learned_scores || {};
-        const learnedTopics = Array.isArray(a.learned_topics) ? a.learned_topics : [];
+        const learnedScores = a.learned_niche_weights || {};
+        const learnedTopics = Array.isArray(a.learned_keywords) ? a.learned_keywords : [];
         const effective = manual.length ? manual : learned;
         const modeLabel = manual.length
           ? (a.auto_route !== false ? "Pinned · Auto-Route ON" : "Pinned · Manual")
           : "Auto-Select (History)";
-        const platIcon = a.platform === "instagram" ? "◎" : "▶";
-        const handleLabel = a.username ? `@${a.username}` : (a.name || a.id);
+        const platIcon = a.platform === "instagram" ? "◎" : a.platform === "tiktok" ? "♪" : "▶";
+        const handleLabel = a.label || (a.username ? `@${a.username}` : (a.name || a.id));
 
         return `
           <div class="profile-account-card ${isEditing ? "editing" : ""}">
@@ -3260,19 +3268,21 @@
                   <strong style="font-size:14.5px">${platIcon} ${esc(handleLabel)}</strong>
                   <span class="tag-pill ${a.auto_route !== false ? "ready" : ""}" style="font-size:10.5px">${esc(modeLabel)}</span>
                   ${a.active ? `<span class="tag-pill live" style="font-size:10.5px">Default</span>` : ""}
+                  ${a.connected === false ? `<span class="tag-pill" style="font-size:10.5px">Historical</span>` : ""}
+                  ${a.read_only ? `<span class="tag-pill" style="font-size:10.5px">Read-only</span>` : ""}
                 </div>
                 <div class="muted" style="font-size:11.5px;margin-top:3px">
-                  ${fmtNum(a.clip_count || 0)} clips · ${fmtNum(a.posted_count || 0)} posted · ${fmtNum(a.views || 0)} views
+                  ${esc(String(a.platform || "").toUpperCase())} · ${fmtNum(a.posted_count || 0)} posted · ${fmtNum(a.queued_count || 0)} queued · ${fmtNum(a.total_clips || 0)} total
                 </div>
               </div>
-              <button type="button" class="btn btn-secondary btn-xs" data-prof-edit="${esc(key)}">${isEditing ? "Close Editor" : "Edit Content Profile"}</button>
+              ${a.read_only ? "" : `<button type="button" class="btn btn-secondary btn-xs" data-prof-edit="${esc(key)}">${isEditing ? "Close Editor" : "Edit Content Profile"}</button>`}
             </div>
 
             <div class="mix-legend" style="margin-top:0">
               ${effective.length ? effective.map((nk) => {
                 const m = nicheMeta(nk);
-                const share = typeof learnedScores[nk] === "number" ? ` · ${Math.round(learnedScores[nk] * 100)}%` : "";
-                return `<span class="mix-pill" style="border-color:${esc(m.color || "var(--border)")}">${m.emoji || ""} ${esc(m.label)}${share}</span>`;
+                const share = Number(learnedScores[nk]) > 0 ? ` · ${Math.round(learnedScores[nk] * 100)}%` : "";
+                return `<span class="mix-pill" style="border-color:${esc(m.color || "var(--border)")}">${esc(m.label)}${share}</span>`;
               }).join("") : `<span class="muted" style="font-size:12px">No history learned yet — post or assign clips to teach this handle.</span>`}
             </div>
 
@@ -3287,9 +3297,9 @@
                   <label class="field-label" style="margin-top:0">Pin Specific Niches (leave all unchecked for Auto-Select from History)</label>
                   <div class="cat-niche-grid">
                     ${catalog.map((n) => `
-                      <label class="cat-niche-btn ${manual.includes(n.key) ? "active" : ""}" style="user-select:none">
-                        <input type="checkbox" data-prof-niche="${esc(n.key)}" ${manual.includes(n.key) ? "checked" : ""}>
-                        <span>${n.emoji || ""} ${esc(n.label)}</span>
+                      <label class="cat-niche-btn ${manual.includes(n.id || n.key) ? "active" : ""}" style="user-select:none">
+                        <input type="checkbox" data-prof-niche="${esc(n.id || n.key)}" ${manual.includes(n.id || n.key) ? "checked" : ""}>
+                        <span>${esc(n.label)}</span>
                       </label>`).join("")}
                   </div>
                 </div>
@@ -3405,7 +3415,7 @@
         const d = await apiFetch("/api/leaderboard");
         const me = d.me || {};
         const entries = Array.isArray(d.entries) ? d.entries : [];
-        const myRank = me.rank ? `#${me.rank}` : (me.show_views ? "Unranked" : "Hidden (Opt-in OFF)");
+        const myRank = me.opted_in ? (me.rank ? `#${me.rank}` : "1,000+") : "Hidden (Opt-in OFF)";
 
         body.innerHTML = `
           <div class="lb-card">
@@ -3415,11 +3425,11 @@
                 <div class="muted" style="font-size:11.5px;margin-top:2px">Rank: <strong style="color:var(--accent)">${esc(myRank)}</strong> · Total Views: <strong>${fmtNum(me.total_views || 0)}</strong> (YT ${fmtNum(me.youtube_views || 0)} · IG ${fmtNum(me.instagram_views || 0)} · TT ${fmtNum(me.tiktok_views || 0)})</div>
               </div>
               <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:650;cursor:pointer">
-                <input type="checkbox" id="lb-show-views" ${me.show_views ? "checked" : ""}> Show my views on Top 1,000
+                <input type="checkbox" id="lb-show-views" ${me.opted_in ? "checked" : ""}> Show my views on Top 1,000
               </label>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-              <input id="lb-handle-input" class="field-input" style="flex:1;min-width:200px" value="${esc(me.handle || "")}" placeholder="Custom leaderboard handle (cannot match your email)…">
+              <input id="lb-handle-input" class="field-input" style="flex:1;min-width:200px" value="${esc(me.display_handle || "")}" placeholder="Custom leaderboard handle (cannot match your email)…">
               <button type="button" id="lb-save-handle" class="btn btn-primary btn-sm">Save Handle</button>
               <button type="button" id="lb-random-handle" class="btn btn-secondary btn-sm">🎲 Randomize</button>
             </div>
@@ -3444,7 +3454,7 @@
                   return `
                     <tr class="${e.is_me ? "lb-me-row" : ""}">
                       <td><span class="lb-rank-badge ${rank <= 3 ? "top3" : ""}">#${rank}</span></td>
-                      <td><strong>${esc(e.handle || "Creator")}</strong>${e.is_me ? ` <span class="tag-pill ready" style="font-size:10px">You</span>` : ""}</td>
+                      <td><strong>${esc(e.display_handle || "Creator")}</strong>${e.is_me ? ` <span class="tag-pill ready" style="font-size:10px">You</span>` : ""}</td>
                       <td class="num-cell" style="color:var(--accent)">${fmtNum(e.total_views || 0)}</td>
                       <td class="num-cell">${fmtNum(e.youtube_views || 0)}</td>
                       <td class="num-cell">${fmtNum(e.instagram_views || 0)}</td>
@@ -3467,7 +3477,7 @@
         const errEl = $("lb-error");
         if (errEl) errEl.hidden = true;
         try {
-          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { handle } });
+          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { display_handle: handle } });
           toast("Leaderboard handle updated!");
           openLeaderboardModal();
         } catch (err) {
@@ -3486,7 +3496,7 @@
     $("leaderboard-modal-body")?.addEventListener("change", async (e) => {
       if (e.target.id === "lb-show-views") {
         try {
-          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { show_views: Boolean(e.target.checked) } });
+          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { opted_in: Boolean(e.target.checked) } });
           toast(e.target.checked ? "Your views are now visible on Top 1,000!" : "Your views are now hidden from Leaderboard");
           openLeaderboardModal();
         } catch (err) {
@@ -3550,7 +3560,7 @@
       wrap.hidden = false;
       const hookHtml = montageState.hookPick ? `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(163,230,53,0.08);border:1px solid rgba(163,230,53,0.28);margin-bottom:8px;font-size:11.5px">
-          <span>🎯 <strong>Recommended Intro Hook:</strong> ${fmtDur(montageState.hookPick.start || 0)} (${Number(montageState.hookPick.duration || 3.5).toFixed(1)}s) — ${esc(montageState.hookPick.reason || "High-impact opening")}</span>
+          <span>🎯 <strong>Recommended Intro Hook:</strong> ${fmtDur(montageState.hookPick.start || 0)} — ${esc(montageState.hookPick.reason || "High-impact opening")}</span>
           <button type="button" class="btn btn-primary btn-xs" id="montage-apply-hook-pick">Use Hook</button>
         </div>` : "";
 
@@ -3559,7 +3569,7 @@
         <div class="storyboard-grid">
           ${montageState.shots.map((sh, i) => `
             <div class="storyboard-card ${i === montageState.selectedShotIdx ? "active" : ""}" data-sb-shot="${i}">
-              ${sh.frame_url ? `<img src="${esc(mediaUrl(sh.frame_url))}" alt="Shot ${i + 1}" loading="lazy">` : ""}
+              ${sh.thumb ? `<img src="${esc(sh.thumb)}" alt="Shot ${i + 1}">` : ""}
               <div style="padding:7px">
                 <div style="display:flex;justify-content:space-between;font-size:10.5px;font-weight:700;color:var(--accent)">
                   <span>Shot #${i + 1}</span>
@@ -3580,7 +3590,7 @@
           <div class="sp-results-row" style="padding-top:4px">
             ${montageState.alternates.slice(0, 10).map((alt, ai) => `
               <div class="storyboard-card" style="min-width:140px;max-width:140px;flex-shrink:0" data-sb-alt="${ai}">
-                ${alt.frame_url ? `<img src="${esc(mediaUrl(alt.frame_url))}" alt="Alt ${ai + 1}" loading="lazy">` : ""}
+                ${alt.thumb ? `<img src="${esc(alt.thumb)}" alt="Alt ${ai + 1}">` : ""}
                 <div style="padding:6px">
                   <div style="font-size:10.5px;font-weight:700">${fmtDur(alt.start || 0)}</div>
                   <div class="muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(alt.label || alt.reason || "Runner-up")}</div>
@@ -3766,10 +3776,13 @@
     $("montage-storyboard-wrap")?.addEventListener("click", (e) => {
       if (e.target.id === "montage-apply-hook-pick" && montageState.hookPick) {
         $("montage-dialogue-on").checked = true;
-        const st = Number(montageState.hookPick.start || 0);
-        const dur = Number(montageState.hookPick.duration || 3.5);
+        const hp = montageState.hookPick;
+        const st = Number(hp.start || 0);
+        const prevLen = Math.max(1, (parseFloat($("montage-hook-end").value) || 4) - (parseFloat($("montage-hook-start").value) || 0));
+        const hit = montageState.sources.find((x) => x.type === hp.source_type && String(x.id) === String(hp.source_id));
+        if (hit) { $("montage-source-select").value = hit.key; updateDialogueHint(); }
         $("montage-hook-start").value = st.toFixed(1);
-        $("montage-hook-end").value = (st + dur).toFixed(1);
+        $("montage-hook-end").value = (st + prevLen).toFixed(1);
         toast("Applied AI Frame Analyst hook intro!");
         return;
       }

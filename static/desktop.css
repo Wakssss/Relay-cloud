@@ -1997,7 +1997,7 @@ dialog.modal::backdrop {
   }
 }
 
-.tab-panel:not([hidden]) {
+.tab-panel.active {
   animation: cvTabEnter 160ms ease-out;
 }
 
@@ -2354,3 +2354,9 @@ dialog.modal::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+/* Segmented filter group (Creator Profile) */
+.seg-group { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface-alt); border: 1px solid var(--border); }
+.seg-btn { padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--text-muted); background: transparent; cursor: pointer; }
+.seg-btn:hover { color: var(--text); }
+.seg-btn.active { background: var(--accent-soft, rgba(163,230,53,0.16)); color: var(--accent); }
