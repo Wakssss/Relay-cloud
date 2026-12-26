@@ -49,16 +49,25 @@ MONTAGE_STYLES = [
         "id": "viral_glow_loop",
         "name": "Viral Glow Loop",
         "badge": "New · Seamless Loop",
-        "summary": "High-contrast luminous HDR light bloom, chromatic impact frames, randomized swipe-up/down/whip transitions with motion blur & true end-to-start infinite loop.",
+        "summary": "High-contrast luminous HDR light bloom, chromatic & manga impact hits, randomized swipe-up/down, box-expand & split-slice transitions & true end-to-start infinite loop.",
         "default_hook_music_vol": 55,
         "default_music_vol": 115,
         "default_shots": 14,
     },
     {
+        "id": "electric_flash_amv",
+        "name": "Electric Flash AMV",
+        "badge": "New · AE Flash Mix",
+        "summary": "Raw intro → electric grade whiplash, crushed silver-cyan/violet bloom, milky white exposure flash decays, box-expand insets, manga ink hits, randomized swipes & hard blackout reverb outro.",
+        "default_hook_music_vol": 45,
+        "default_music_vol": 115,
+        "default_shots": 16,
+    },
+    {
         "id": "noisy_cinema",
         "name": "Noisy Film Edit",
         "badge": "Noisy · Viral HDR",
-        "summary": "Full 9:16 (or 4:3), Act 1 talking hook + captions, natural 1.0x flow, punch-in zoom, impact flashes, major drops & seamless loop (exact 1.0x Noisy sound).",
+        "summary": "Full 9:16 (or 4:3), Act 1 talking hook + captions, natural 1.0x flow, randomized whip/zoom/exposure transitions, punch-in impact hits & seamless loop (exact 1.0x Noisy sound).",
         "default_hook_music_vol": 38,
         "default_music_vol": 112,
         "default_shots": 16,
@@ -66,8 +75,8 @@ MONTAGE_STYLES = [
     {
         "id": "beauty_reflection",
         "name": "Beauty of... HDR",
-        "badge": "New · Intro VFX",
-        "summary": "Rotating glossy chrome-glass blade intro with rapid memory flashes & zooming Gothic title, bursting into slow HDR painterly shots with soft vertical motion-blur.",
+        "badge": "Intro VFX",
+        "summary": "Rotating glossy chrome-glass blade intro with rapid memory flashes & zooming Gothic title, bursting into slow HDR painterly shots with randomized dreamy glide transitions.",
         "default_hook_music_vol": 68,
         "default_music_vol": 115,
         "default_shots": 11,
@@ -76,46 +85,46 @@ MONTAGE_STYLES = [
         "id": "hopecore_cinema",
         "name": "Hopecore Cinema",
         "badge": "Recommended",
-        "summary": "Full-screen tall HDR framing, warm golden-hour halation glow, whisper-soft speech bed & clean beat cuts.",
+        "summary": "Full-screen tall HDR framing, warm golden-hour halation glow, whisper-soft speech bed & randomized smooth glide/bloom beat cuts.",
         "default_hook_music_vol": 14,
         "default_music_vol": 112,
-        "default_shots": 24,
+        "default_shots": 18,
     },
     {
         "id": "aura_blackout",
         "name": "Aura Blackout VFX",
         "badge": "Action · HDR",
-        "summary": "1 blackout = 1 new scene, beat zoom cut-ins, overexposed white flash slams & crisp high-contrast HDR cuts.",
+        "summary": "Randomized blackout/exposure/box-expand/slice transitions, beat zoom cut-ins, manga ink slams & crisp high-contrast HDR cuts.",
         "default_hook_music_vol": 14,
         "default_music_vol": 115,
-        "default_shots": 24,
+        "default_shots": 18,
     },
     {
         "id": "square_cinema",
         "name": "Square Cinema 1:1",
         "badge": "Anime Edit",
-        "summary": "1:1 square on pure black canvas, cold silver-cyan HDR CC, sharp line-art & beat-synced velocity cuts.",
+        "summary": "1:1 square on pure black canvas, cold silver-cyan HDR CC, sharp line-art & randomized AE velocity/box-expand/flash beat cuts.",
         "default_hook_music_vol": 14,
         "default_music_vol": 105,
-        "default_shots": 20,
+        "default_shots": 16,
     },
     {
         "id": "dark_aura",
         "name": "Dark Aura / Phonk",
         "badge": "Hard Edit",
-        "summary": "Moody high-contrast HDR dark grade, vignette & crisp white impact flashes on major drop beats.",
+        "summary": "Moody high-contrast HDR dark grade, vignette & randomized whip/blackout/chromatic impact transitions on drop beats.",
         "default_hook_music_vol": 12,
         "default_music_vol": 110,
-        "default_shots": 22,
+        "default_shots": 18,
     },
     {
         "id": "velocity_drop",
         "name": "Velocity Ramp",
         "badge": "TikTok Edit",
-        "summary": "Vivid HDR crisp framing with alternating slow-mo & speed-ramp cuts locked to the song's BPM.",
+        "summary": "Vivid HDR crisp framing with randomized slow-mo/speed-ramp cuts, directional motion whips & exposure flashes locked to BPM.",
         "default_hook_music_vol": 16,
         "default_music_vol": 105,
-        "default_shots": 20,
+        "default_shots": 16,
     },
 ]
 VALID_MONTAGE_STYLES = {s["id"] for s in MONTAGE_STYLES}
@@ -860,35 +869,195 @@ _WHIP_TRANSITION_POOL = (
     "slideleft",
     "slideright",
     "zoomin",
+    "rectcrop",
+    "vuslice",
+    "vdslice",
+    "fadewhite",
+    "hblur",
 )
-_VERTICAL_WHIPS = frozenset({"slideup", "slidedown", "smoothup", "smoothdown"})
-_HORIZONTAL_WHIPS = frozenset({"slideleft", "slideright", "smoothleft", "smoothright"})
+_VERTICAL_WHIPS = frozenset({"slideup", "slidedown", "smoothup", "smoothdown", "vuslice", "vdslice"})
+_HORIZONTAL_WHIPS = frozenset({"slideleft", "slideright", "smoothleft", "smoothright", "hblur", "hlslice", "hrslice"})
+
+# Style-curated randomized xfade transition pools so EVERY render across ALL presets feels uniquely edited
+_STYLE_TRANSITION_POOLS: dict[str, tuple[str, ...]] = {
+    "viral_glow_loop": (
+        "slideup", "slideup", "slidedown", "slidedown",
+        "smoothup", "smoothdown",
+        "slideleft", "slideright",
+        "zoomin", "rectcrop", "vuslice", "fadewhite", "hblur",
+    ),
+    "electric_flash_amv": (
+        "fadewhite", "fadewhite", "fadewhite",
+        "rectcrop", "rectcrop",
+        "vuslice", "vdslice",
+        "hblur", "hblur",
+        "zoomin", "slideup", "slidedown", "slideleft", "slideright",
+    ),
+    "noisy_cinema": (
+        "zoomin", "zoomin", "fadewhite", "slideup", "slidedown",
+        "hblur", "rectcrop", "smoothup", "smoothdown", "slideleft",
+    ),
+    "aura_blackout": (
+        "fadeblack", "fadeblack", "fadewhite", "zoomin",
+        "vuslice", "rectcrop", "slideup", "slidedown", "hblur",
+    ),
+    "square_cinema": (
+        "rectcrop", "rectcrop", "fadewhite", "fadewhite",
+        "vuslice", "hblur", "slideup", "slidedown", "zoomin", "slideleft", "slideright",
+    ),
+    "dark_aura": (
+        "fadeblack", "fadeblack", "fadewhite", "zoomin",
+        "hblur", "slideleft", "slideright", "slideup", "slidedown", "rectcrop",
+    ),
+    "velocity_drop": (
+        "slideup", "slidedown", "slideleft", "slideright",
+        "zoomin", "hblur", "vuslice", "rectcrop", "fadewhite",
+    ),
+    "hopecore_cinema": (
+        "smoothup", "smoothdown", "smoothleft", "smoothright",
+        "fadewhite", "hblur", "dissolve", "zoomin",
+    ),
+    "beauty_reflection": (
+        "smoothup", "smoothdown", "dissolve", "dissolve",
+        "fadewhite", "hblur", "horzopen", "vertopen",
+    ),
+}
+
+# Style-curated per-shot randomized AE micro-FX pools (exposure flash decay, manga ink hit, chromatic snap, punch zoom, velocity blur)
+_STYLE_SHOT_FX_POOLS: dict[str, tuple[str, ...]] = {
+    "viral_glow_loop": ("punch_zoom", "punch_zoom", "exposure_flash", "chromatic_hit", "manga_ink", "velocity_blur", "clean"),
+    "electric_flash_amv": ("exposure_flash", "exposure_flash", "manga_ink", "manga_ink", "punch_zoom", "chromatic_hit", "velocity_blur", "clean"),
+    "noisy_cinema": ("punch_zoom", "punch_zoom", "exposure_flash", "chromatic_hit", "clean", "clean"),
+    "aura_blackout": ("blackout_snap", "blackout_snap", "exposure_flash", "manga_ink", "chromatic_hit", "punch_zoom"),
+    "square_cinema": ("exposure_flash", "manga_ink", "punch_zoom", "velocity_blur", "chromatic_hit", "clean"),
+    "dark_aura": ("blackout_snap", "chromatic_hit", "manga_ink", "exposure_flash", "punch_zoom", "clean"),
+    "velocity_drop": ("velocity_blur", "velocity_blur", "punch_zoom", "exposure_flash", "chromatic_hit", "clean"),
+    "hopecore_cinema": ("exposure_flash", "clean", "clean", "clean", "velocity_blur"),
+    "beauty_reflection": ("exposure_flash", "velocity_blur", "clean", "clean", "clean"),
+}
 
 
-def _pick_randomized_whip_transitions(count: int, rng: random.Random | None = None) -> list[str]:
-    """Generate a fresh randomized sequence of swipe-up/down, whip-left/right, and zoom-in transitions.
-    Never repeats the same transition twice in a row and guarantees vertical swipes appear throughout.
+def _pick_randomized_transitions(style_id: str, count: int, rng: random.Random | None = None) -> list[str]:
+    """Generate a fresh per-render randomized sequence of AE-style xfade transitions tailored to the preset.
+    Never repeats the same transition twice in a row.
     """
     r = rng or random.SystemRandom()
     if count <= 0:
         return []
-    # Weighted toward swipe-ups & swipe-downs while keeping directional whips & zoom punches varied
-    weighted_pool = [
-        "slideup", "slideup", "slidedown", "slidedown",
-        "smoothup", "smoothdown",
-        "slideleft", "slideright",
-        "zoomin",
-    ]
+    pool = _STYLE_TRANSITION_POOLS.get(style_id, _WHIP_TRANSITION_POOL)
     chosen: list[str] = []
     for i in range(count):
         prev = chosen[-1] if chosen else ""
-        # Make the final loop-bridge transition a crisp vertical swipe or zoom-in
-        if i == count - 1:
+        if i == 0 and style_id in ("viral_glow_loop", "electric_flash_amv", "aura_blackout"):
+            # Make the Act 1 -> Act 2 drop cut punchy & iconic
+            drop_pool = ("fadewhite", "vuslice", "zoomin", "slideup", "rectcrop")
+            cands = [t for t in drop_pool if t != prev]
+        elif i == count - 1 and style_id == "viral_glow_loop":
             cands = [t for t in ("slideup", "slidedown", "zoomin", "smoothup") if t != prev]
         else:
-            cands = [t for t in weighted_pool if t != prev]
-        chosen.append(r.choice(cands or list(_WHIP_TRANSITION_POOL)))
+            cands = [t for t in pool if t != prev]
+        chosen.append(r.choice(cands or list(pool)))
     return chosen
+
+
+def _pick_randomized_whip_transitions(count: int, rng: random.Random | None = None) -> list[str]:
+    """Backward-compatible wrapper for Viral Glow Loop randomized transitions."""
+    return _pick_randomized_transitions("viral_glow_loop", count, rng=rng)
+
+
+def _pick_randomized_shot_fx(style_id: str, count: int, rng: random.Random | None = None) -> list[str]:
+    """Roll a fresh per-shot AE impact micro-FX sequence for Act 2 so no two renders feel identical."""
+    r = rng or random.SystemRandom()
+    if count <= 0:
+        return []
+    pool = _STYLE_SHOT_FX_POOLS.get(style_id, ("punch_zoom", "exposure_flash", "clean"))
+    chosen: list[str] = []
+    for i in range(count):
+        prev = chosen[-1] if chosen else ""
+        if i == 0:
+            # First beat drop shot always hits hard
+            if style_id == "electric_flash_amv":
+                fx = r.choice(("exposure_flash", "manga_ink", "chromatic_hit"))
+            elif style_id in ("hopecore_cinema", "beauty_reflection"):
+                fx = "exposure_flash"
+            else:
+                fx = r.choice(("punch_zoom", "exposure_flash", "chromatic_hit"))
+            chosen.append(fx)
+            continue
+        # Avoid back-to-back heavy ink/chromatic spam
+        heavy = {"manga_ink", "chromatic_hit", "exposure_flash"}
+        cands = [fx for fx in pool if not (prev in heavy and fx == prev)]
+        chosen.append(r.choice(cands or list(pool)))
+    return chosen
+
+
+def _build_electric_typewriter_filters(
+    *,
+    clean_cap: str,
+    td: Path,
+    out_w: int,
+    out_h: int,
+    h_dur: float,
+    cap_style: str,
+    is_square: bool = False,
+) -> list[str]:
+    """Build Kashimo-style opening typewriter pill caption (0..whip_t) + giant center serif impact word (whip_t..h_dur)."""
+    filters: list[str] = []
+    if not clean_cap:
+        return filters
+    try:
+        from caption_styles import font_for_style
+        dt_font = font_for_style(cap_style) or font_for_style("doom_editorial") or font_for_style("cinema_serif")
+        if not dt_font or not dt_font.is_file():
+            return filters
+        font_copy = td / "elec-cap-font.ttf"
+        shutil.copyfile(dt_font, font_copy)
+        esc_font = str(font_copy).replace("\\", "/").replace(":", "\\:")
+        scale_f = out_w / 1080.0
+        whip_t = round(max(0.85, h_dur * 0.66), 3)
+
+        # Phase 1 (0..whip_t): compact bottom-center letter-by-letter typewriter inside a tight black pill
+        tw_text = clean_cap[:48]
+        n_chars = len(tw_text)
+        step = 1 if n_chars <= 16 else max(2, n_chars // 12)
+        prefixes = [tw_text[:k] for k in range(1, n_chars + 1, step)]
+        if prefixes and prefixes[-1] != tw_text:
+            prefixes.append(tw_text)
+        n_steps = max(1, len(prefixes))
+        type_span = max(0.35, whip_t * 0.68)
+        tw_fs = max(18, round(30 * scale_f))
+        tw_pad = max(5, round(8 * scale_f))
+        tw_y = round(out_h * (0.725 if is_square else 0.785))
+        for si, ptxt in enumerate(prefixes):
+            t0 = round((si / n_steps) * type_span, 3)
+            t1 = round(((si + 1) / n_steps) * type_span, 3) if si < n_steps - 1 else whip_t
+            tf = td / f"tw_{si}.txt"
+            tf.write_text(ptxt, encoding="utf-8")
+            esc_tf = str(tf).replace("\\", "/").replace(":", "\\:")
+            filters.append(
+                f"drawtext=fontfile='{esc_font}':textfile='{esc_tf}':expansion=none:"
+                f"fontsize={tw_fs}:fontcolor=white:box=1:boxcolor=black@0.88:boxborderw={tw_pad}:"
+                f"x=(w-text_w)/2:y={tw_y}-(text_h/2):enable='between(t,{t0:.3f},{t1:.3f})'"
+            )
+
+        # Phase 2 (whip_t..h_dur): giant bold uppercase center impact word slam right before the beat drop
+        words = [w for w in clean_cap.split() if w.strip()]
+        impact_word = (words[-1] if len(words) >= 2 else clean_cap).upper()[:18]
+        if impact_word:
+            itf = td / "tw_impact.txt"
+            itf.write_text(impact_word, encoding="utf-8")
+            esc_itf = str(itf).replace("\\", "/").replace(":", "\\:")
+            imp_fs = max(46, min(round(126 * scale_f), round((out_w * 0.82) / max(3, len(impact_word) * 0.56))))
+            bw = max(3, round(6 * scale_f))
+            filters.append(
+                f"drawtext=fontfile='{esc_font}':textfile='{esc_itf}':expansion=none:"
+                f"fontsize={imp_fs}:fontcolor=white@0.96:borderw={bw}:bordercolor=black@0.95:"
+                f"shadowcolor=0xA855F7@0.85:shadowx=0:shadowy=0:"
+                f"x=(w-text_w)/2:y=(h-text_h)/2:enable='gte(t,{whip_t:.3f})'"
+            )
+    except Exception:
+        return []
+    return filters
 
 
 def _join_parts_with_xfade(
@@ -903,13 +1072,16 @@ def _join_parts_with_xfade(
     td: Path,
     xf_dur: float = 0.14,
     wm_png: dict | None = None,
+    blackout_tail_sec: float = 0.0,
+    square_mask: bool = False,
 ) -> tuple[Path, float]:
-    """Join rendered video parts using overlapping FFmpeg xfade swipe/whip transitions in low-RAM batches (<=4 inputs per pass).
+    """Join rendered video parts using overlapping FFmpeg xfade transitions in low-RAM batches (<=4 inputs per pass).
+    Pins optional wm_png stationary on the final pass and optionally appends a hard pure-black reverb outro via tpad.
     Returns (merged_video_path, exact_duration_sec).
     """
     if not part_specs:
         raise ValueError("No video parts to join.")
-    if len(part_specs) == 1:
+    if len(part_specs) == 1 and not wm_png and blackout_tail_sec <= 0.0:
         shutil.copyfile(part_specs[0][0], out_path)
         return out_path, float(part_specs[0][1])
 
@@ -918,8 +1090,10 @@ def _join_parts_with_xfade(
         batch_trs: list[str],
         dest: Path,
         apply_wm: dict | None = None,
+        tail_black: float = 0.0,
+        apply_sq_mask: bool = False,
     ) -> tuple[Path, float]:
-        if len(batch_specs) == 1 and not apply_wm:
+        if len(batch_specs) == 1 and not apply_wm and tail_black <= 0.0 and not apply_sq_mask:
             return batch_specs[0]
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         for p, _ in batch_specs:
@@ -944,10 +1118,19 @@ def _join_parts_with_xfade(
             )
             cur_lbl = out_lbl
             cur_dur = round(offset + nxt_dur, 3)
+        if apply_sq_mask:
+            fc.append(
+                f"{cur_lbl}drawbox=x=0:y=0:w=iw:h=(ih-iw)/2:color=black:t=fill,"
+                "drawbox=x=0:y=(ih+iw)/2:w=iw:h=(ih-iw)/2:color=black:t=fill[vsq]"
+            )
+            cur_lbl = "[vsq]"
+        pad_op = f"tpad=stop_mode=add:stop_duration={tail_black:.3f}:color=black," if tail_black > 0.02 else ""
         if wm_idx is not None:
-            fc.append(f"{cur_lbl}[{wm_idx}:v]overlay=0:0:shortest=1,format=yuv420p[vout]")
+            fc.append(f"{cur_lbl}[{wm_idx}:v]overlay=0:0:shortest=1,{pad_op}format=yuv420p[vout]")
         else:
-            fc.append(f"{cur_lbl}format=yuv420p[vout]")
+            fc.append(f"{cur_lbl}{pad_op}format=yuv420p[vout]")
+        if tail_black > 0.02:
+            cur_dur = round(cur_dur + tail_black, 3)
         cmd += [
             "-filter_complex", ";".join(fc),
             "-map", "[vout]",
@@ -957,14 +1140,14 @@ def _join_parts_with_xfade(
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         if res.returncode != 0 or not dest.is_file():
-            raise ValueError(f"Swipe transition merge failed: {(res.stderr or '')[:220]}")
+            raise ValueError(f"Transition merge failed: {(res.stderr or '')[:220]}")
         return dest, cur_dur
 
     # Hierarchical low-RAM batch merge (max 4 inputs decoded simultaneously)
     cur_specs = list(part_specs)
     cur_trs = list(transitions)
     level = 0
-    while len(cur_specs) > 1:
+    while len(cur_specs) > 1 or (level == 0 and (wm_png or blackout_tail_sec > 0.02)):
         next_specs: list[tuple[Path, float]] = []
         next_trs: list[str] = []
         batch_size = 4
@@ -975,7 +1158,12 @@ def _join_parts_with_xfade(
             is_final_merge = (start_i == 0 and end_i == len(cur_specs))
             dest = out_path if is_final_merge else (td / f"xf_l{level}_{start_i}.mp4")
             merged_p, merged_d = _merge_batch(
-                sub_specs, sub_trs, dest, apply_wm=(wm_png if is_final_merge else None)
+                sub_specs,
+                sub_trs,
+                dest,
+                apply_wm=(wm_png if is_final_merge else None),
+                tail_black=(blackout_tail_sec if is_final_merge else 0.0),
+                apply_sq_mask=(square_mask if is_final_merge else False),
             )
             next_specs.append((merged_p, merged_d))
             if end_i < len(cur_specs) and (end_i - 1) < len(cur_trs):
@@ -983,7 +1171,54 @@ def _join_parts_with_xfade(
         cur_specs = next_specs
         cur_trs = next_trs
         level += 1
+        if len(cur_specs) == 1:
+            break
     return cur_specs[0][0], cur_specs[0][1]
+
+
+def _build_shot_micro_fx(
+    *,
+    shot_fx: str,
+    transition_in: str,
+    transition_out: str,
+    shot_dur: float,
+    is_hook: bool,
+) -> list[str]:
+    """Build per-shot randomized AE micro-FX (milky white exposure decay, 2-frame manga ink hit,
+    chromatic RGB hit, directional swipe motion blur, blackout snap).
+    """
+    fx_list: list[str] = []
+    if not is_hook:
+        if transition_in in _VERTICAL_WHIPS:
+            fx_list.append("avgblur=sizeX=1:sizeY=22:enable='lt(t,0.12)'")
+        elif transition_in in _HORIZONTAL_WHIPS:
+            fx_list.append("avgblur=sizeX=22:sizeY=1:enable='lt(t,0.12)'")
+
+        if shot_fx == "exposure_flash":
+            # Signature Kashimo milky white exposure blowout decaying smoothly over ~0.18s
+            fx_list.append("fade=t=in:st=0:d=0.18:color=white")
+        elif shot_fx == "manga_ink":
+            # Signature 2-frame stark black-on-white manga ink-threshold impact frame
+            fx_list.append("lutyuv=y='if(gt(val,128),248,14)':u=128:v=128:enable='lt(t,0.068)'")
+            fx_list.append("fade=t=in:st=0.065:d=0.10:color=white")
+        elif shot_fx == "chromatic_hit":
+            # Signature Gojo 2-frame chromatic negate + RGB shift hit
+            fx_list.append("negate=enable='lt(t,0.055)'")
+            fx_list.append("rgbashift=rh=-10:bh=10:enable='lt(t,0.095)'")
+        elif shot_fx == "velocity_blur":
+            fx_list.append("avgblur=sizeX=18:sizeY=18:enable='lt(t,0.10)'")
+        elif shot_fx == "blackout_snap":
+            fx_list.append("drawbox=x=0:y=0:w=iw:h=ih:color=black@1.0:t=fill:enable='lt(t,0.055)'")
+        elif shot_fx == "punch_zoom":
+            fx_list.append("fade=t=in:st=0:d=0.09:color=white")
+
+    if transition_out and shot_dur > 0.24:
+        out_st = round(max(0.08, shot_dur - 0.11), 3)
+        if transition_out in _VERTICAL_WHIPS:
+            fx_list.append(f"avgblur=sizeX=1:sizeY=20:enable='gte(t,{out_st:.3f})'")
+        elif transition_out in _HORIZONTAL_WHIPS:
+            fx_list.append(f"avgblur=sizeX=20:sizeY=1:enable='gte(t,{out_st:.3f})'")
+    return fx_list
 
 
 def _shot_video_filter(
@@ -1002,22 +1237,31 @@ def _shot_video_filter(
     aspect_mode: str = "full_916",
     transition_in: str = "",
     transition_out: str = "",
+    shot_fx: str = "",
+    speed_override: float | None = None,
 ) -> tuple[str, bool]:
     """Build Studio HDR-Enhanced FFmpeg video filter for Act 1 hook or Act 2 shots.
-    Every preset applies AMD CAS Contrast-Adaptive Sharpening + HDR dynamic-range tone curve.
+    Every preset applies AMD CAS Contrast-Adaptive Sharpening + HDR dynamic-range tone curve +
+    per-render randomized AE impact micro-FX & directional motion blur.
     Returns (filter_string, needs_filter_complex).
     """
     is_landscape = src_w > src_h
     hdr_core = "cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1'"
+    micro_fx = _build_shot_micro_fx(
+        shot_fx=shot_fx,
+        transition_in=transition_in,
+        transition_out=transition_out,
+        shot_dur=shot_dur,
+        is_hook=is_hook,
+    )
 
     if style_id == "viral_glow_loop":
-        # High-contrast luminous HDR light-bloom look + chromatic drop impact frame + directional swipe motion blur!
+        # High-contrast luminous HDR light-bloom + chromatic drop impact + randomized whip/box/flash FX!
         fw = (out_w // 2) * 2
         fh = (out_h // 2) * 2
         zw = (int(round(fw * 1.18)) // 2) * 2
         zh = (int(round(fh * 1.18)) // 2) * 2
-        if not is_hook and (transition_in == "zoomin" or seg_idx == 0 or seg_idx % 4 == 0):
-            # Punch-in zoom burst + micro kinetic shake on impact/zoom cuts
+        if not is_hook and (shot_fx == "punch_zoom" or transition_in == "zoomin" or seg_idx == 0):
             shake_x = f"(iw-ow)/2+if(lt(t,0.16),10*sin(56*t)*exp(-14*t),0)"
             shake_y = f"(ih-oh)/2+if(lt(t,0.16),8*cos(50*t)*exp(-14*t),0)"
             frame_op = (
@@ -1030,21 +1274,7 @@ def _shot_video_filter(
         else:
             frame_op = f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1"
 
-        # Directional motion blur synced to each randomized swipe-up/down or whip-left/right transition
-        mb_filters: list[str] = []
-        if not is_hook:
-            if transition_in in _VERTICAL_WHIPS:
-                mb_filters.append("avgblur=sizeX=1:sizeY=24:enable='lt(t,0.13)'")
-            elif transition_in in _HORIZONTAL_WHIPS:
-                mb_filters.append("avgblur=sizeX=24:sizeY=1:enable='lt(t,0.13)'")
-            if seg_idx == 0 or transition_in == "zoomin":
-                mb_filters.append("fade=t=in:st=0:d=0.09:color=white")
-        if transition_out and shot_dur > 0.24:
-            out_st = round(max(0.08, shot_dur - 0.12), 3)
-            if transition_out in _VERTICAL_WHIPS:
-                mb_filters.append(f"avgblur=sizeX=1:sizeY=22:enable='gte(t,{out_st:.3f})'")
-            elif transition_out in _HORIZONTAL_WHIPS:
-                mb_filters.append(f"avgblur=sizeX=22:sizeY=1:enable='gte(t,{out_st:.3f})'")
+        mb_filters = list(micro_fx)
         # Signature 2-frame chromatic impact flash right on the Act 1 -> Act 2 beat drop!
         if is_hook and shot_dur > 0.45:
             imp_a = round(max(0.10, shot_dur - 0.095), 3)
@@ -1061,37 +1291,92 @@ def _shot_video_filter(
             f"[hb][hg]blend=c0_mode=screen:c0_opacity=0.32:c1_mode=normal:c2_mode=normal{mb_tail},vignette=PI/4.5"
         )
         use_fc = True
+    elif style_id == "electric_flash_amv":
+        # Kashimo-inspired AE Flash Mix:
+        # - Full 9:16 OR crisp 1:1 Square on pure black (when aspect_mode == cinema_43)
+        # - Act 1: Clean raw anime intro with gentle zoom-in -> violent electric silver/cyan-violet grade whiplash!
+        # - Act 2: Crushed deep ink blacks, cold silver midtones, selective electric bloom + milky exposure decay & manga ink hits!
+        is_sq = str(aspect_mode or "full_916").strip().lower() == "cinema_43"
+        fw = (min(out_w, out_h) // 2) * 2 if is_sq else (out_w // 2) * 2
+        fh = fw if is_sq else (out_h // 2) * 2
+        y_pad = max(0, (out_h - fh) // 2) if is_sq else 0
+        pad_tail = f",pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1" if is_sq else ""
+
+        elec_curve = "cas=0.62,curves=master='0/0 0.18/0.04 0.50/0.48 0.78/0.92 1/1'"
+        elec_grade = (
+            f"{elec_curve},colorbalance=bs=0.04:bm=0.05:bh=0.10:rs=-0.03:rm=-0.02:rh=0.04,"
+            "eq=contrast=1.28:saturation=0.58:brightness=0.01:gamma=1.02,unsharp=5:5:0.85:5:5:0.0"
+        )
+
+        if is_hook:
+            whip_t = round(max(0.85, shot_dur * 0.66), 3)
+            zw = (int(round(fw * 1.14)) // 2) * 2
+            zh = (int(round(fh * 1.14)) // 2) * 2
+            z_dur = round(max(0.5, shot_dur), 3)
+            zoom_in = (
+                f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop=w='if(lt(t,{z_dur:.3f}),{fw}*(1.12-0.12*t/{z_dur:.3f}),{fw})':"
+                f"h='if(lt(t,{z_dur:.3f}),{fh}*(1.12-0.12*t/{z_dur:.3f}),{fh})':"
+                f"x='(iw-ow)/2':y='(ih-oh)/2',scale={fw}:{fh}:flags=lanczos,setsar=1"
+            )
+            mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
+            base = (
+                f"{zoom_in},split=2[eraw][eel];"
+                f"[eraw]cas=0.35,eq=contrast=1.06:saturation=1.05[eraw1];"
+                f"[eel]{elec_grade},split=2[ehb][ehh];"
+                f"[ehh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,148),(val-148)*2.5,0)':u=128:v=128,gblur=sigma=5.5,scale={fw}:{fh}:flags=bilinear[ehg];"
+                f"[ehb][ehg]blend=c0_mode=screen:c0_opacity=0.38:c1_mode=normal:c2_mode=normal,"
+                f"rgbashift=rh=-8:bh=8:enable='between(t,{whip_t:.3f},{whip_t + 0.14:.3f})'[eel1];"
+                f"[eraw1][eel1]overlay=0:0:enable='gte(t,{whip_t:.3f})'{mb_tail},vignette=PI/4.6{pad_tail}"
+            )
+        else:
+            zw = (int(round(fw * 1.20)) // 2) * 2
+            zh = (int(round(fh * 1.20)) // 2) * 2
+            if shot_fx in ("punch_zoom", "manga_ink", "chromatic_hit") or transition_in == "zoomin" or seg_idx == 0:
+                shake_x = f"(iw-ow)/2+if(lt(t,0.16),11*sin(58*t)*exp(-14*t),0)"
+                shake_y = f"(ih-oh)/2+if(lt(t,0.16),9*cos(52*t)*exp(-14*t),0)"
+                frame_op = (
+                    f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop=w='if(lt(t,0.17),{fw}*(1.17-0.17*t/0.17),{fw})':"
+                    f"h='if(lt(t,0.17),{fh}*(1.17-0.17*t/0.17),{fh})':"
+                    f"x='clip({shake_x},0,iw-ow)':y='clip({shake_y},0,ih-oh)',"
+                    f"scale={fw}:{fh}:flags=lanczos,setsar=1"
+                )
+            else:
+                frame_op = f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1"
+            mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
+            base = (
+                f"{frame_op},{elec_grade},"
+                f"split=2[ehb][ehh];[ehh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,148),(val-148)*2.5,0)':u=128:v=128,gblur=sigma=5.5,scale={fw}:{fh}:flags=bilinear[ehg];"
+                f"[ehb][ehg]blend=c0_mode=screen:c0_opacity=0.38:c1_mode=normal:c2_mode=normal{mb_tail},vignette=PI/4.5{pad_tail}"
+            )
+        use_fc = True
     elif style_id == "noisy_cinema":
         # Full 9:16 edge-to-edge (default) OR Prestige 4:3 cinema frame on pure black:
-        # - Natural 1.00x playback (NEVER sped up!)
-        # - Punch-in zoom on every hard cut (1.16x -> 1.00x over 0.18s)
-        # - Shake + white flash on impact beats ONLY (drop, every <=3 cuts, & final beat)
+        # Natural 1.00x playback + randomized punch-in zoom, shake & impact micro-FX!
         use_full = str(aspect_mode or "full_916").strip().lower() != "cinema_43"
         fw = (out_w // 2) * 2
         fh = (out_h // 2) * 2 if use_full else (int(round(out_w * 0.84)) // 2) * 2
         y_pad = 0 if use_full else max(0, (out_h - fh) // 2)
         pad_tail = "" if use_full else f",pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
         if is_hook:
-            # Hook Rule: instant clear face/mask on frame 1 (no slow dark fade-in!)
             base = (
                 f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1,"
                 f"{hdr_core},"
                 "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
-                f"eq=contrast=1.15:saturation=1.16:brightness=0.005,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.8{pad_tail}"
+                f"eq=contrast=1.15:saturation=1.16:brightness=0.005,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.8{mb_tail}{pad_tail}"
             )
         else:
-            is_impact = (seg_idx == 0) or (seg_idx % 3 == 0)
+            is_impact = (seg_idx == 0) or (shot_fx in ("punch_zoom", "chromatic_hit", "exposure_flash"))
             zw = (int(round(fw * 1.20)) // 2) * 2
             zh = (int(round(fh * 1.20)) // 2) * 2
             if is_impact:
-                # Impact beat: snappy punch-in zoom + micro impact shake + crisp white flash
                 shake_x = f"(iw-ow)/2+if(lt(t,0.16),12*sin(58*t)*exp(-14*t),0)"
                 shake_y = f"(ih-oh)/2+if(lt(t,0.16),9*cos(52*t)*exp(-14*t),0)"
-                flash_f = ",fade=t=in:st=0:d=0.10:color=white"
             else:
                 shake_x = "(iw-ow)/2"
                 shake_y = "(ih-oh)/2"
-                flash_f = ""
             punch_expr = (
                 f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
                 f"crop=w='if(lt(t,0.18),{fw}*(1.16-0.16*t/0.18),{fw})':"
@@ -1103,75 +1388,74 @@ def _shot_video_filter(
                 f"{punch_expr},{hdr_core},"
                 "colorbalance=bs=0.04:bm=0.02:gs=0.02:rs=-0.02:rh=0.03,"
                 "eq=contrast=1.15:saturation=1.16:brightness=0.005,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.8"
-                f"{flash_f}{pad_tail}"
+                f"{mb_tail}{pad_tail}"
             )
         use_fc = False
     elif style_id == "beauty_reflection":
-        # Painterly HDR-Enhanced full-screen vertical shots + dreamy vertical motion-blur cut edges (ZERO blackouts!)
+        # Painterly HDR-Enhanced full-screen vertical shots + randomized dreamy motion-blur transitions (luma-only bloom!)
         crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1"
         zoom_w = int(round(out_w * 1.06))
         zoom_h = int(round(out_h * 1.06))
-        # Silky subtle Ken Burns drift
         kb = (
             f"scale={zoom_w}:{zoom_h}:flags=lanczos,"
             f"crop=w={out_w}:h={out_h}:x='(iw-{out_w})/2':y='(ih-{out_h})/2',setsar=1"
         )
-        # Soft vertical directional motion-blur whip right at entry (0..0.14s) for seamless painterly transitions
-        blur_in = "avgblur=sizeX=1:sizeY=22:enable='lt(t,0.13)'" if seg_idx > 0 else "null"
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else (",avgblur=sizeX=1:sizeY=20:enable='lt(t,0.13)'" if seg_idx > 0 else "")
         base = (
             f"{crop_part},{kb},{hdr_core},"
             "colorbalance=rs=0.03:rm=0.02:rh=0.03:bs=0.02:bm=0.01,"
             "eq=contrast=1.15:saturation=1.24:brightness=0.008,unsharp=5:5:0.65:5:5:0.0,"
-            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,154),(val-154)*2.4,0)',gblur=sigma=4,scale={out_w}:{out_h}:flags=bilinear[hg];"
-            f"[hb][hg]blend=all_mode=screen:all_opacity=0.28,{blur_in},vignette=PI/4.8"
+            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,154),(val-154)*2.4,0)':u=128:v=128,gblur=sigma=4,scale={out_w}:{out_h}:flags=bilinear[hg];"
+            f"[hb][hg]blend=c0_mode=screen:c0_opacity=0.28:c1_mode=normal:c2_mode=normal{mb_tail},vignette=PI/4.8"
         )
         use_fc = True
     elif style_id == "square_cinema":
         sq = (min(out_w, out_h) // 2) * 2
         y_pad = max(0, (out_h - sq) // 2)
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
         base = (
             f"scale={sq}:{sq}:force_original_aspect_ratio=increase:flags=lanczos,crop={sq}:{sq},setsar=1,"
             f"{hdr_core},"
             "colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
-            "eq=contrast=1.16:saturation=1.12,unsharp=5:5:0.75:5:5:0.0,vignette=PI/4.6,"
+            f"eq=contrast=1.16:saturation=1.12,unsharp=5:5:0.75:5:5:0.0{mb_tail},vignette=PI/4.6,"
             f"pad={out_w}:{out_h}:(ow-iw)/2:{y_pad}:color=black,setsar=1"
         )
         use_fc = False
     elif style_id == "hopecore_cinema":
-        # Tall aesthetic 66% crop on 16:9 anime (like @zenixwoahh / JJK / Naruto); clean fill on 9:16
         if is_landscape:
             crop_part = f"crop=iw*0.66:ih:(iw-iw*0.66)/2:0,scale={out_w}:{out_h}:flags=lanczos,setsar=1"
         else:
             crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1"
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
         base = (
             f"{crop_part},{hdr_core},"
             "colorbalance=rs=0.04:rm=0.05:rh=0.06:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
             "eq=contrast=1.12:saturation=1.22:brightness=0.012,unsharp=5:5:0.65:5:5:0.0,"
-            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,154),(val-154)*2.3,0)',gblur=sigma=4,scale={out_w}:{out_h}:flags=bilinear[hg];"
-            "[hb][hg]blend=all_mode=screen:all_opacity=0.27"
+            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,154),(val-154)*2.3,0)':u=128:v=128,gblur=sigma=4,scale={out_w}:{out_h}:flags=bilinear[hg];"
+            f"[hb][hg]blend=c0_mode=screen:c0_opacity=0.27:c1_mode=normal:c2_mode=normal{mb_tail}"
         )
         use_fc = True
     elif style_id == "aura_blackout":
-        # Tall razor-sharp vertical framing (54% crop on 16:9 anime), HDR crisp line-art
         if is_landscape:
             crop_part = f"crop=iw*0.54:ih:(iw-iw*0.54)/2:0"
         else:
             crop_part = f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h}"
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
         if is_hook:
             base = (
                 f"{crop_part},scale={out_w}:{out_h}:flags=lanczos,setsar=1,{hdr_core},"
-                "eq=contrast=1.16:saturation=1.18:brightness=0.01,unsharp=5:5:0.80:5:5:0.0"
+                f"eq=contrast=1.16:saturation=1.18:brightness=0.01,unsharp=5:5:0.80:5:5:0.0{mb_tail}"
             )
         else:
             zoom_w = int(round(out_w * 1.24))
             zoom_h = int(round(out_h * 1.24))
-            if seg_idx % 3 == 1:
+            if shot_fx == "clean":
                 zoom_expr = f"scale={zoom_w}:{zoom_h}:flags=lanczos,crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42,setsar=1"
             else:
                 zoom_expr = (
                     f"scale={zoom_w}:{zoom_h}:flags=lanczos,"
-                    f"crop=w='if(lt(t,0.24),{out_w}*(1.22-0.22*t/0.24),{out_w})':"
-                    f"h='if(lt(t,0.24),{out_h}*(1.22-0.22*t/0.24),{out_h})':"
+                    f"crop=w='if(lt(t,0.22),{out_w}*(1.20-0.20*t/0.22),{out_w})':"
+                    f"h='if(lt(t,0.22),{out_h}*(1.20-0.20*t/0.22),{out_h})':"
                     f"x='(iw-ow)/2':y='(ih-oh)*0.42',"
                     f"scale={out_w}:{out_h}:flags=lanczos,setsar=1"
                 )
@@ -1179,33 +1463,29 @@ def _shot_video_filter(
                 grade = f"{hdr_core},colorbalance=bs=0.05:bm=0.03:gs=0.01:rs=-0.04:rm=-0.02,eq=contrast=1.22:saturation=1.02:brightness=-0.03"
             else:
                 grade = f"{hdr_core},eq=contrast=1.18:saturation=1.22:brightness=0.01"
-            base = f"{crop_part},{zoom_expr},{grade},unsharp=5:5:0.85:5:5:0.0"
-            if seg_idx == 0 or seg_idx % 5 == 0:
-                base += ",fade=t=in:st=0:d=0.11:color=white"
-            else:
-                base += ",drawbox=x=0:y=0:w=iw:h=ih:color=black@1.0:t=fill:enable='lt(t,0.055)'"
+            base = f"{crop_part},{zoom_expr},{grade},unsharp=5:5:0.85:5:5:0.0{mb_tail}"
         use_fc = False
     elif style_id == "dark_aura":
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
         base = (
             f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1,"
             f"{hdr_core},"
-            "eq=contrast=1.20:saturation=0.98:brightness=-0.03,unsharp=5:5:0.70:5:5:0.0,vignette=PI/3.8"
+            f"eq=contrast=1.20:saturation=0.98:brightness=-0.03,unsharp=5:5:0.70:5:5:0.0{mb_tail},vignette=PI/3.8"
         )
-        if not is_hook and (seg_idx == 0 or seg_idx % 4 == 0):
-            base += ",fade=t=in:st=0:d=0.11:color=white"
         use_fc = False
     else:  # velocity_drop
+        mb_tail = ("," + ",".join(micro_fx)) if micro_fx else ""
         base = (
             f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={out_w}:{out_h},setsar=1,"
             f"{hdr_core},"
-            "eq=contrast=1.14:saturation=1.20,unsharp=5:5:0.65:5:5:0.0"
+            f"eq=contrast=1.14:saturation=1.20,unsharp=5:5:0.65:5:5:0.0{mb_tail}"
         )
         use_fc = False
 
-    # Velocity speed-ramp for square_cinema / velocity_drop Act 2 shots (never speed up noisy_cinema — keep natural 1.0x flow!)
+    # Randomized velocity speed-ramp for square_cinema / velocity_drop Act 2 shots (never speed up noisy_cinema!)
     speed_prefix = ""
     if not is_hook and style_id in ("square_cinema", "velocity_drop"):
-        speed = 0.74 if (seg_idx % 2 == 0) else 1.32
+        speed = float(speed_override) if speed_override else (0.74 if (seg_idx % 2 == 0) else 1.32)
         speed_prefix = f"setpts=PTS/{speed:.3f},"
 
     tail = [f"fps={fps}"]
@@ -1345,30 +1625,42 @@ def render_montage(
         # Optional Goku-style channel watermark (in-video) and spaced glowing end-card PNGs
         wm_png = None
         end_png = None
+        is_square_frame = (style_id == "square_cinema") or (style_id == "electric_flash_amv" and eff_aspect == "cinema_43")
         if clean_tag and tag_mode != "off":
             from caption_styles import render_channel_watermark_png, render_channel_endcard_png
-            is_boxed = (style_id == "square_cinema") or (style_id == "noisy_cinema" and eff_aspect == "cinema_43")
-            wm_y = 0.760 if style_id == "square_cinema" else (0.775 if is_boxed else 0.865)
+            is_boxed = is_square_frame or (style_id == "noisy_cinema" and eff_aspect == "cinema_43")
+            wm_y = 0.815 if is_square_frame else (0.775 if is_boxed else 0.865)
             if tag_mode in ("in_video", "both"):
                 wm_png = render_channel_watermark_png(clean_tag, td / "channel_wm.png", width=out_w, height=out_h, caption_style=cap_style, y_ratio=wm_y)
             if tag_mode in ("end_card", "both"):
                 end_png = render_channel_endcard_png(clean_tag, td / "channel_end.png", width=out_w, height=out_h, caption_style=cap_style)
 
-        # Optional styled opening-line caption PNG (supports all CutVelo bundled fonts & styles)
+        # Optional styled opening-line caption PNG (electric_flash_amv uses animated typewriter + giant serif impact smash instead!)
         clean_cap = re.sub(r"[^\x20-\x7E]", "", str(hook_caption or "")).strip()[:96]
+        use_electric_typewriter = (style_id == "electric_flash_amv") and bool(clean_cap)
         cap_png = _render_hook_caption_png(
             clean_cap, td / "hook_cap.png", width=out_w, height=out_h, caption_style=cap_style
-        ) if clean_cap else None
+        ) if (clean_cap and not use_electric_typewriter) else None
         try:
             cap_dur = float(hook_caption_duration) if (hook_caption_duration is not None and str(hook_caption_duration).strip() != "") else min(5.5, max(2.0, h_dur * 0.40))
         except (TypeError, ValueError):
             cap_dur = min(5.5, max(2.0, h_dur * 0.40))
         cap_dur = round(max(1.2, min(h_dur - 0.15, cap_dur)), 2)
 
-        # Build optional CutVelo-transcribed word-synced Act 1 caption drawtext filters
+        # Build optional Act 1 caption drawtext filters (either Electric Flash typewriter/impact smash OR word-synced transcript)
         hook_dt_filters: list[str] = []
         hook_cues = hook_src.get("cues") or hook_src.get("transcript") or []
-        if burn_hook_transcript and not cap_png and style_id != "beauty_reflection" and hook_cues:
+        if use_electric_typewriter:
+            hook_dt_filters = _build_electric_typewriter_filters(
+                clean_cap=clean_cap,
+                td=td,
+                out_w=out_w,
+                out_h=out_h,
+                h_dur=h_dur,
+                cap_style=cap_style,
+                is_square=is_square_frame,
+            )
+        elif burn_hook_transcript and not cap_png and style_id != "beauty_reflection" and hook_cues:
             try:
                 from caption_styles import (
                     reveal_cues,
@@ -1424,16 +1716,23 @@ def render_montage(
             except Exception:
                 hook_dt_filters = []
 
+        # Universal per-render randomization across ALL presets so no two renders are ever identical!
+        rng = random.SystemRandom()
         is_viral_loop = style_id == "viral_glow_loop"
-        xf_dur = 0.14 if is_viral_loop else 0.0
+        is_electric_amv = style_id == "electric_flash_amv"
+        use_xfade = True
+        xf_dur = (
+            0.14 if is_viral_loop
+            else (0.13 if is_electric_amv
+                  else (0.18 if style_id in ("hopecore_cinema", "beauty_reflection") else 0.12))
+        )
         loop_dur = 0.44 if is_viral_loop else 0.0
+        blackout_tail_sec = 0.85 if is_electric_amv else 0.0
         actual_h_start = h_start
         loop_tail_start = h_start
-        whip_transitions: list[str] = []
         part_specs: list[tuple[Path, float]] = []
 
         if is_viral_loop:
-            rng = random.SystemRandom()
             # Carve the 0.44s immediately BEFORE Act 1 as the closing loop-bridge so frame N flows seamlessly into frame 0!
             if hook_src["duration"] >= h_start + h_dur + loop_dur + 0.06:
                 loop_tail_start = round(h_start, 3)
@@ -1441,17 +1740,25 @@ def render_montage(
             elif h_start >= loop_dur:
                 loop_tail_start = round(h_start - loop_dur, 3)
                 actual_h_start = round(h_start, 3)
-            # Randomize Act 2 shot frames slightly per render so no two edits are identical
-            jittered: list[tuple[dict, float, float]] = []
-            for src_obj, s0, sd in resolved_shots:
-                jsd = round(max(0.38, min(1.85, sd + rng.uniform(-0.04, 0.04))), 3)
-                max_s0 = max(0.0, float(src_obj["duration"]) - jsd - xf_dur - 0.08)
-                js0 = round(max(0.0, min(max_s0, s0 + rng.uniform(-0.28, 0.28))), 3)
-                jittered.append((src_obj, js0, jsd))
-            resolved_shots = jittered
-            whip_transitions = _pick_randomized_whip_transitions(len(resolved_shots) + 1, rng=rng)
 
-        # 1. Render Act 1: either Rotating Glossy Blade Reflection Intro (beauty_reflection) or Uncut Speech Hook
+        # Randomize Act 2 shot timestamps & subtle beat rhythm per render on ALL presets
+        jittered: list[tuple[dict, float, float]] = []
+        for src_obj, s0, sd in resolved_shots:
+            jsd = round(max(0.36, min(2.20, sd + rng.uniform(-0.035, 0.035))), 3)
+            max_s0 = max(0.0, float(src_obj["duration"]) - jsd - xf_dur - 0.08)
+            js0 = round(max(0.0, min(max_s0, s0 + rng.uniform(-0.26, 0.26))), 3)
+            jittered.append((src_obj, js0, jsd))
+        resolved_shots = jittered
+
+        n_transitions = len(resolved_shots) + (1 if is_viral_loop else 0)
+        edit_transitions = _pick_randomized_transitions(style_id, n_transitions, rng=rng)
+        shot_fx_plan = _pick_randomized_shot_fx(style_id, len(resolved_shots), rng=rng)
+        speed_plan = [
+            round(rng.uniform(0.68, 0.80) if (i % 2 == 0 or rng.random() < 0.45) else rng.uniform(1.24, 1.40), 3)
+            for i in range(len(resolved_shots))
+        ]
+
+        # 1. Render Act 1: either Rotating Glossy Blade Reflection Intro (beauty_reflection) or Speech/Visual Hook
         p0 = td / "part_000.mp4"
         if style_id == "beauty_reflection":
             prog(12, "Rendering glossy HDR reflection intro...")
@@ -1473,25 +1780,30 @@ def render_montage(
             parts.append(p0)
             part_specs.append((p0, h_dur))
         else:
-            prog(12, "Rendering high-contrast luminous intro..." if is_viral_loop else "Rendering Act 1 speech hook...")
-            h_render_dur = round(h_dur + (xf_dur if is_viral_loop else 0.0), 3)
+            intro_label = (
+                "Rendering high-contrast luminous intro..." if is_viral_loop
+                else ("Rendering raw -> electric whiplash intro..." if is_electric_amv else "Rendering Act 1 speech hook...")
+            )
+            prog(12, intro_label)
+            h_render_dur = round(h_dur + xf_dur, 3)
             if actual_h_start + h_render_dur > hook_src["duration"]:
                 h_render_dur = round(max(2.0, hook_src["duration"] - actual_h_start - 0.02), 3)
             hook_vf, use_fc_hook = _shot_video_filter(
                 style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
                 seg_idx=0, is_hook=True,
-                fade_in=(0.0 if style_id in ("viral_glow_loop", "noisy_cinema", "aura_blackout") else 0.35),
+                fade_in=(0.0 if style_id in ("viral_glow_loop", "electric_flash_amv", "noisy_cinema", "aura_blackout") else 0.35),
                 shot_dur=h_render_dur,
                 aspect_mode=eff_aspect,
-                transition_out=(whip_transitions[0] if whip_transitions else ""),
+                transition_out=(edit_transitions[0] if edit_transitions else ""),
             )
             if hook_dt_filters:
-                hook_vf = hook_vf + "," + ",".join(hook_dt_filters)
+                hook_vf = hook_vf + "," + ",".join(hook_dt_filters) + ",format=yuv420p"
             cmd0 = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{actual_h_start:.3f}", "-t", f"{h_render_dur + 0.12:.3f}", "-i", str(hook_src["path"]),
             ]
-            part_wm = None if is_viral_loop else wm_png
+            # Watermark is pinned stationary on the final xfade merge pass so it never slides during swipes!
+            part_wm = None if use_xfade else wm_png
             if cap_png or part_wm:
                 fc_parts0 = [f"[0:v]{hook_vf}[vcur0]"]
                 cur_lbl = "[vcur0]"
@@ -1499,8 +1811,8 @@ def render_montage(
                 if cap_png:
                     fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
                     cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
-                    cap_st = 0.0 if style_id in ("noisy_cinema", "viral_glow_loop") else 0.12
-                    cap_in = 0.05 if style_id in ("noisy_cinema", "viral_glow_loop") else 0.20
+                    cap_st = 0.0 if style_id in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv") else 0.12
+                    cap_in = 0.05 if style_id in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv") else 0.20
                     fc_parts0.append(
                         f"[{in_idx0}:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
                         f"fade=t=in:st={cap_st:.2f}:d={cap_in:.2f}:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap]"
@@ -1529,20 +1841,23 @@ def render_montage(
             parts.append(p0)
             part_specs.append((p0, h_render_dur))
 
-        # 2. Render Act 2 beat-synced shots across all selected clips/episodes
+        # 2. Render Act 2 beat-synced shots with randomized AE micro-FX across all presets
         n_shots = len(resolved_shots)
         for idx, (src_obj, s0, sd) in enumerate(resolved_shots):
             pct = 18 + int((idx / max(1, n_shots)) * 58)
             prog(pct, f"Rendering HDR shot {idx + 1}/{n_shots}...")
             pi = td / f"part_{idx + 1:03d}.mp4"
             is_last = idx == n_shots - 1
-            # Ending / Loop Rule: NO fade-to-black on noisy_cinema or viral_glow_loop so TikTok/Reels loops seamlessly!
-            want_fade_out = is_last and style_id not in ("noisy_cinema", "viral_glow_loop")
-            render_sd = round(sd + (xf_dur if is_viral_loop else 0.0), 3)
+            # Ending Rule: NO slow fade-out on seamless loops OR hard-cut blackout AMV!
+            want_fade_out = is_last and style_id not in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv")
+            has_trailing_xf = (not is_last) or is_viral_loop
+            render_sd = round(sd + (xf_dur if has_trailing_xf else 0.0), 3)
             if s0 + render_sd > src_obj["duration"]:
                 s0 = round(max(0.0, src_obj["duration"] - render_sd - 0.02), 3)
-            tr_in = whip_transitions[idx] if (is_viral_loop and idx < len(whip_transitions)) else ""
-            tr_out = whip_transitions[idx + 1] if (is_viral_loop and (idx + 1) < len(whip_transitions)) else ""
+            tr_in = edit_transitions[idx] if idx < len(edit_transitions) else ""
+            tr_out = edit_transitions[idx + 1] if (has_trailing_xf and (idx + 1) < len(edit_transitions)) else ""
+            fx_i = shot_fx_plan[idx] if idx < len(shot_fx_plan) else ""
+            spd_i = speed_plan[idx] if idx < len(speed_plan) else None
             vf_i, use_fc_i = _shot_video_filter(
                 style_id, src_obj["width"], src_obj["height"], out_w, out_h, fps,
                 seg_idx=(0 if (is_last and style_id == "noisy_cinema") else idx),
@@ -1553,15 +1868,16 @@ def render_montage(
                 aspect_mode=eff_aspect,
                 transition_in=tr_in,
                 transition_out=tr_out,
+                shot_fx=fx_i,
+                speed_override=spd_i,
             )
-            # Read slightly more source footage when speed-ramping > 1x (never speed up noisy_cinema!)
-            read_dur = round(render_sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(render_sd + 0.14, 3)
+            read_dur = round(render_sd * 1.50, 3) if style_id in ("square_cinema", "velocity_drop") else round(render_sd + 0.14, 3)
             cmd_i = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{s0:.3f}", "-t", f"{read_dur:.3f}", "-i", str(src_obj["path"]),
             ]
-            want_end_card = is_last and (end_png is not None) and (not is_viral_loop)
-            shot_wm = None if is_viral_loop else wm_png
+            want_end_card = is_last and (end_png is not None) and (not is_viral_loop) and (not is_electric_amv)
+            shot_wm = None if use_xfade else wm_png
             if shot_wm or want_end_card:
                 fc_pi = [f"[0:v]{vf_i}[vs0]"]
                 cur_s = "[vs0]"
@@ -1603,7 +1919,7 @@ def render_montage(
             prog(78, "Building seamless end-to-start loop bridge...")
             p_loop = td / "part_loop.mp4"
             loop_render_dur = round(loop_dur + xf_dur, 3)
-            tr_loop_in = whip_transitions[-1] if whip_transitions else "slideup"
+            tr_loop_in = edit_transitions[-1] if edit_transitions else "slideup"
             vf_loop, _ = _shot_video_filter(
                 style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
                 seg_idx=999,
@@ -1612,6 +1928,7 @@ def render_montage(
                 aspect_mode=eff_aspect,
                 transition_in=tr_loop_in,
                 transition_out="",
+                shot_fx="clean",
             )
             cmd_lp = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -1627,12 +1944,12 @@ def render_montage(
                 part_specs.append((p_loop, loop_render_dur))
 
         merged_video_path: Path | None = None
-        if is_viral_loop and len(part_specs) > 1:
-            prog(82, "Blending randomized swipe-up / swipe-down transitions...")
+        if use_xfade and len(part_specs) > 1:
+            prog(82, "Blending randomized AE transitions & swipes...")
             merged_video_path, total_dur = _join_parts_with_xfade(
                 ffmpeg=ffmpeg,
                 part_specs=part_specs,
-                transitions=whip_transitions,
+                transitions=edit_transitions,
                 out_path=td / "xfaded_video.mp4",
                 fps=fps,
                 enc_args=enc_args,
@@ -1640,6 +1957,8 @@ def render_montage(
                 td=td,
                 xf_dur=xf_dur,
                 wm_png=wm_png,
+                blackout_tail_sec=blackout_tail_sec,
+                square_mask=is_square_frame,
             )
             video_in_args = ["-i", str(merged_video_path)]
         else:
@@ -1650,8 +1969,8 @@ def render_montage(
             video_in_args = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
 
         # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
-        prog(87, "Isolating speech & mixing exact-speed Noisy drop..." if style_id == "noisy_cinema" else "Mixing beat-synced drop & loop audio...")
-        has_hook_audio = (style_id != "beauty_reflection") and (style_id not in ("noisy_cinema", "viral_glow_loop") or bool(keep_hook_speech)) and _has_audio_stream(hook_src["path"])
+        prog(87, "Isolating speech & mixing exact-speed Noisy drop..." if style_id == "noisy_cinema" else "Mixing beat-synced drop & transitions audio...")
+        has_hook_audio = (style_id != "beauty_reflection") and (style_id not in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv") or bool(keep_hook_speech)) and _has_audio_stream(hook_src["path"])
         audio_inputs = list(video_in_args)
         next_idx = 1
         hook_a_idx = None
@@ -1726,6 +2045,17 @@ def render_montage(
                         f"volume={full_g:.4f},"
                         f"afade=t=in:st=0:d=0.05,afade=t=out:st={max(0.1, total_dur - 0.05):.3f}:d=0.05[sa]"
                     )
+            elif style_id == "electric_flash_amv":
+                # Kashimo-style -6 dB raw intro -> +6 dB full beat slam -> hard-blackout reverb decay tail!
+                full_g = min(1.22, max(0.95, drop_gain))
+                duck_g = max(0.35, min(0.62, hook_gain if hook_gain > 0.05 else 0.48))
+                vol_expr = f"if(lt(t,{max(0.05, h_dur - 0.04):.3f}),{duck_g:.4f},{full_g:.4f})"
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    "aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume='{vol_expr}':eval=frame,"
+                    f"afade=t=in:st=0:d=0.05,afade=t=out:st={max(0.2, total_dur - 0.90):.3f}:d=0.90[sa]"
+                )
             elif style_id == "beauty_reflection":
                 # Smooth lush atmospheric swell across the 4.80s glossy reflection intro -> full bloom on Shot 1!
                 intro_g = max(0.58, min(0.85, hook_gain if hook_gain > 0.25 else 0.68))
@@ -1835,9 +2165,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
         style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
         default_n = (
             14 if style_id == "viral_glow_loop"
-            else (22 if style_id == "noisy_cinema"
-                  else (11 if style_id == "beauty_reflection"
-                        else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20)))
+            else (16 if style_id in ("electric_flash_amv", "noisy_cinema", "square_cinema", "velocity_drop")
+                  else (11 if style_id == "beauty_reflection" else 18))
         )
         target_shots = int(body.get("target_shots") or default_n)
         seed_offset = int(body.get("seed_offset") or 0)
@@ -1856,7 +2185,12 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             raise ValueError("Select at least one Studio video or Library clip first.")
 
         song_info = None
-        beat_sec = 0.48 if style_id == "viral_glow_loop" else (0.52 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50))
+        beat_sec = (
+            0.43 if style_id == "electric_flash_amv"
+            else (0.48 if style_id == "viral_glow_loop"
+                  else (0.52 if style_id == "noisy_cinema"
+                        else (1.20 if style_id == "beauty_reflection" else 0.50)))
+        )
         if track_id:
             from background_music import get_track
             t = get_track(data, track_id)
@@ -1865,6 +2199,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                 bpm = float(sa.get("bpm") or 120.0)
                 if style_id == "beauty_reflection":
                     beat_sec = 1.20
+                elif style_id == "electric_flash_amv":
+                    beat_sec = round(max(0.38, min(0.48, 60.0 / max(115.0, min(160.0, bpm)))), 3)
                 elif style_id in ("noisy_cinema", "viral_glow_loop"):
                     beat_sec = round(max(0.40, min(0.54, 60.0 / max(95.0, min(160.0, bpm)))), 3)
                 else:
@@ -2213,9 +2549,10 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
 
         song_info = None
         beat_sec = (
-            0.48 if style_id == "viral_glow_loop"
-            else (0.52 if style_id == "noisy_cinema"
-                  else (1.20 if style_id == "beauty_reflection" else 0.50))
+            0.43 if style_id == "electric_flash_amv"
+            else (0.48 if style_id == "viral_glow_loop"
+                  else (0.52 if style_id == "noisy_cinema"
+                        else (1.20 if style_id == "beauty_reflection" else 0.50)))
         )
         if plan.get("track_id"):
             t = get_track(data, plan["track_id"])
@@ -2224,6 +2561,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                 bpm = float(sa.get("bpm") or 120.0)
                 if style_id == "beauty_reflection":
                     beat_sec = 1.20
+                elif style_id == "electric_flash_amv":
+                    beat_sec = round(max(0.38, min(0.48, 60.0 / max(115.0, min(160.0, bpm)))), 3)
                 elif style_id == "viral_glow_loop":
                     beat_sec = round(max(0.40, min(0.54, 60.0 / max(105.0, min(155.0, bpm)))), 3)
                 elif style_id == "noisy_cinema":
