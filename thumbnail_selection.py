@@ -20,29 +20,66 @@ def transcript_cues(clip, store, folder, vault=None):
             source = json.loads(row["body"])
             export = next((e for e in source.get("exports", []) if e["id"] == provenance.get("export_id")), None)
             if export:
-                start = export["moment"]["start"]
-                end = export["moment"]["end"]
-                cues = [
-                    dict(start=max(0, c["start"] - start), end=min(end, c["end"]) - start, text=c["text"])
-                    for c in source.get("cues", [])
-                    if c["end"] > start and c["start"] < end
-                ]
+                start = float(export["moment"]["start"])
+                end = float(export["moment"]["end"])
+                cues = []
+                for c in source.get("cues", []):
+                    if c["end"] <= start or c["start"] >= end:
+                        continue
+                    c_words = c.get("words")
+                    if c_words:
+                        sliced_w = []
+                        for w in c_words:
+                            ws, we = float(w["start"]), float(w["end"])
+                            ov = min(end, we) - max(start, ws)
+                            w_span = max(0.02, we - ws)
+                            w_mid = 0.5 * (ws + we)
+                            if ov >= 0.03 and (ov / w_span >= 0.35 or (start <= w_mid <= end)):
+                                sliced_w.append({
+                                    "start": round(max(0.0, ws - start), 3),
+                                    "end": round(min(end, we) - start, 3),
+                                    "text": w["text"],
+                                })
+                        if sliced_w:
+                            cues.append({
+                                "start": sliced_w[0]["start"],
+                                "end": sliced_w[-1]["end"],
+                                "text": " ".join(x["text"] for x in sliced_w),
+                                "words": sliced_w,
+                            })
+                    else:
+                        cues.append({
+                            "start": round(max(0.0, c["start"] - start), 3),
+                            "end": round(min(end, c["end"]) - start, 3),
+                            "text": c["text"],
+                        })
                 if cues:
                     return cues, "Saved Studio transcript"
+    from transcript_quality import build_whisper_prompt
+    prompt_hint = build_whisper_prompt(
+        filename=(clip.get("metadata") or {}).get("youtube_title") or clip.get("filename", ""),
+        campaign=provenance.get("campaign"),
+    )
     target = folder / "transcript"
     if vault is not None:
         try:
             from groq_ai import transcribe_via_groq
-            if transcribe_via_groq(vault, clip["video"], target):
+            if transcribe_via_groq(vault, clip["video"], target, prompt_hint=prompt_hint):
                 from studio import normalized_cues
-                cues = normalized_cues(json.loads((target / "transcript.json").read_text(encoding="utf-8-sig")), clip["info"]["duration"])
+                cues = normalized_cues(
+                    json.loads((target / "transcript.json").read_text(encoding="utf-8-sig")),
+                    clip["info"]["duration"],
+                    keep_word_times=True,
+                )
                 if cues:
                     return cues, "Groq Whisper Turbo clip transcription"
         except Exception:
             pass
     from local_transcription import transcription_command
 
-    cmd = transcription_command(clip["video"], target, data_dir=store.directory, voyager_path=shutil.which("voyager"))
+    cmd = transcription_command(
+        clip["video"], target, data_dir=store.directory, voyager_path=shutil.which("voyager"), prompt_hint=prompt_hint
+    )
     if not cmd:
         return [], "Local transcription unavailable; visual-quality fallback"
     try:
@@ -51,7 +88,11 @@ def transcript_cues(clip, store, folder, vault=None):
             raise ValueError("Local transcription failed")
         from studio import normalized_cues
 
-        cues = normalized_cues(json.loads((target / "transcript.json").read_text(encoding="utf-8-sig")), clip["info"]["duration"])
+        cues = normalized_cues(
+            json.loads((target / "transcript.json").read_text(encoding="utf-8-sig")),
+            clip["info"]["duration"],
+            keep_word_times=True,
+        )
         return cues, "Local clip transcription"
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return [], "Transcription unavailable; visual-quality fallback"

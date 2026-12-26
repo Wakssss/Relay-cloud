@@ -1527,6 +1527,69 @@ def _shot_video_filter(
     return speed_prefix + base + "," + ",".join(tail), use_fc
 
 
+def _ensure_hook_cues(hook_src: dict, store, data_dir: Path, vault=None, prog_cb=None) -> list[dict]:
+    """Ensure Act 1 hook source has word-timed transcript cues (on-demand for Library clips or untranscribed Studio sources)."""
+    existing = hook_src.get("cues") or hook_src.get("transcript") or []
+    if existing:
+        return existing
+    vpath = Path(hook_src.get("path") or "")
+    if not vpath.is_file():
+        return []
+    if callable(prog_cb):
+        try:
+            prog_cb(8, "Transcribing Act 1 dialogue...")
+        except Exception:
+            pass
+    try:
+        with tempfile.TemporaryDirectory(prefix="cutvelo_hook_tr_") as tmp:
+            t_dir = Path(tmp)
+            if hook_src.get("source_type") == "clip":
+                clip = store.get(str(hook_src.get("source_id") or ""))
+                if clip:
+                    from thumbnail_selection import transcript_cues
+                    cues, origin = transcript_cues(clip, store, t_dir, vault=vault)
+                    if cues:
+                        hook_src["cues"] = cues
+                        try:
+                            clip["library_transcript"] = cues
+                            clip["library_transcript_origin"] = origin
+                            store.save(clip)
+                        except Exception:
+                            pass
+                        return cues
+            from transcript_quality import build_whisper_prompt
+            from studio import normalized_cues
+            prompt_hint = build_whisper_prompt(filename=str(hook_src.get("name") or vpath.name))
+            used_groq = False
+            out_tr = t_dir / "tr"
+            if vault is not None:
+                try:
+                    from groq_ai import transcribe_via_groq
+                    used_groq = bool(transcribe_via_groq(vault, vpath, out_tr, prompt_hint=prompt_hint))
+                except Exception:
+                    used_groq = False
+            if not used_groq:
+                from local_transcription import transcription_command
+                cmd = transcription_command(
+                    vpath, out_tr, data_dir=data_dir, voyager_path=shutil.which("voyager"), prompt_hint=prompt_hint
+                )
+                if cmd:
+                    subprocess.run(cmd, capture_output=True, timeout=240, check=False)
+            tr_json = out_tr / "transcript.json"
+            if tr_json.is_file():
+                cues = normalized_cues(
+                    json.loads(tr_json.read_text(encoding="utf-8-sig")),
+                    float(hook_src.get("duration") or 60.0),
+                    keep_word_times=True,
+                )
+                if cues:
+                    hook_src["cues"] = cues
+                    return cues
+    except Exception:
+        pass
+    return []
+
+
 def render_montage(
     *,
     store,
@@ -1552,6 +1615,7 @@ def render_montage(
     snap_hook_to_dialogue: bool = False,
     channel_tag: str = "",
     channel_tag_mode: str = "both",
+    vault=None,
     on_progress=None,
 ) -> dict:
     """Render a complete multi-clip beat-synced Montage MP4 from Act 1 hook + Act 2 shots + Music track."""
@@ -1578,6 +1642,14 @@ def render_montage(
     hook_src = resolve_input_source(store, hook_source_type, hook_source_id)
     if not hook_src:
         raise ValueError("Selected Act 1 speech source was not found.")
+    clean_cap_preview = re.sub(r"[^\x20-\x7E]", "", str(hook_caption or "")).strip()[:96]
+    need_hook_transcript = bool(
+        snap_hook_to_dialogue
+        or (burn_hook_transcript and not clean_cap_preview and style_id != "beauty_reflection")
+    )
+    if need_hook_transcript and not (hook_src.get("cues") or hook_src.get("transcript")):
+        _ensure_hook_cues(hook_src, store, data_dir, vault=vault, prog_cb=prog)
+
     h_start = max(0.0, float(hook_start or 0.0))
     h_dur = max(3.0, min(26.0, float(hook_duration or 12.0)))
     if snap_hook_to_dialogue:
@@ -1677,76 +1749,7 @@ def render_montage(
             cap_dur = min(5.5, max(2.0, h_dur * 0.40))
         cap_dur = round(max(1.2, min(h_dur - 0.15, cap_dur)), 2)
 
-        # Build optional Act 1 caption drawtext filters (either Electric Flash typewriter/impact smash OR word-synced transcript)
-        hook_dt_filters: list[str] = []
-        hook_cues = hook_src.get("cues") or hook_src.get("transcript") or []
-        if use_electric_typewriter:
-            hook_dt_filters = _build_electric_typewriter_filters(
-                clean_cap=clean_cap,
-                td=td,
-                out_w=out_w,
-                out_h=out_h,
-                h_dur=h_dur,
-                cap_style=cap_style,
-                is_square=is_square_frame,
-            )
-        elif burn_hook_transcript and not cap_png and style_id != "beauty_reflection" and hook_cues:
-            try:
-                from caption_styles import (
-                    reveal_cues,
-                    preset_appearance,
-                    font_for_style,
-                    ACTIVE_HIGHLIGHT_STYLES,
-                    MIXED_CASE_STYLES,
-                    DYNAMIC_STYLES,
-                )
-                dt_font = font_for_style(cap_style)
-                if dt_font and dt_font.is_file():
-                    font_copy = td / "hook-cap-font.ttf"
-                    shutil.copyfile(dt_font, font_copy)
-                    esc_font = str(font_copy).replace("\\", "/").replace(":", "\\:")
-                    v_cues = reveal_cues(hook_cues, h_start, h_start + h_dur - 0.08, preserve_case=(cap_style in MIXED_CASE_STYLES))
-                    canvas_scale = out_w / 1080.0
-                    f_cache = {}
-                    for ci, cue in enumerate(v_cues[:80]):
-                        tf = td / f"hcap_{ci}.txt"
-                        tf.write_text(cue["text"], encoding="utf-8")
-                        esc_tf = str(tf).replace("\\", "/").replace(":", "\\:")
-                        preset = preset_appearance(cap_style, cue["text"], out_w, out_h)
-                        if preset:
-                            app_str = preset["filter"]
-                            f_sz = preset["size"]
-                        else:
-                            f_sz = min(58, 900 / max(1, len(cue["text"])) / 0.65) * canvas_scale
-                            app_str = (
-                                f"fontsize={f_sz}:fontcolor=white:borderw={max(2, round(4 * canvas_scale))}:"
-                                f"bordercolor=black@0.95:shadowcolor=black@0.75:shadowx=2:shadowy=3:box=0:"
-                                f"x=(w-text_w)/2:y={out_h * 0.72}-(text_h/2)"
-                            )
-                        hook_dt_filters.append(
-                            f"drawtext=fontfile='{esc_font}':textfile='{esc_tf}':expansion=none:{app_str}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'"
-                        )
-                        if cap_style in ACTIVE_HIGHLIGHT_STYLES and cue.get("active_text"):
-                            from PIL import ImageFont as _IF
-                            atf = td / f"hcap_a_{ci}.txt"
-                            atf.write_text(cue["active_text"], encoding="utf-8")
-                            esc_atf = str(atf).replace("\\", "/").replace(":", "\\:")
-                            pt_sz = max(12, round(f_sz))
-                            face = f_cache.get(pt_sz)
-                            if face is None:
-                                face = _IF.truetype(str(dt_font), pt_sz)
-                                f_cache[pt_sz] = face
-                            ax = out_w / 2 - float(face.getlength(cue["text"])) / 2 + float(face.getlength(cue.get("prefix", "")))
-                            ay = preset["y"] if preset else f"{out_h * 0.72}-(text_h/2)"
-                            acol = (preset["active_color"] if preset and preset.get("active_color") else "0x50F0A4")
-                            abw = max(1, round(3 * canvas_scale))
-                            hook_dt_filters.append(
-                                f"drawtext=fontfile='{esc_font}':textfile='{esc_atf}':expansion=none:fontsize={f_sz}:fontcolor={acol}:borderw={abw}:bordercolor=black@0.92:shadowcolor=black@0.75:shadowx=2:shadowy=3:box=0:x={ax:.1f}:y={ay}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'"
-                            )
-            except Exception:
-                hook_dt_filters = []
-
-        # Universal per-render randomization across ALL presets so no two renders are ever identical!
+        # Universal per-render randomization & loop-bridge offset BEFORE computing Act 1 caption timings!
         rng = random.SystemRandom()
         is_viral_loop = style_id == "viral_glow_loop"
         is_electric_amv = style_id == "electric_flash_amv"
@@ -1770,6 +1773,87 @@ def render_montage(
             elif h_start >= loop_dur:
                 loop_tail_start = round(h_start - loop_dur, 3)
                 actual_h_start = round(h_start, 3)
+
+        # Build optional Act 1 caption filters (Electric Flash typewriter/impact smash OR word-synced transcript locked to actual_h_start)
+        hook_dt_filters: list[str] = []
+        hook_cues = hook_src.get("cues") or hook_src.get("transcript") or []
+        if use_electric_typewriter:
+            hook_dt_filters = _build_electric_typewriter_filters(
+                clean_cap=clean_cap,
+                td=td,
+                out_w=out_w,
+                out_h=out_h,
+                h_dur=h_dur,
+                cap_style=cap_style,
+                is_square=is_square_frame,
+            )
+        elif burn_hook_transcript and not cap_png and style_id != "beauty_reflection" and hook_cues:
+            try:
+                from caption_styles import (
+                    reveal_cues,
+                    preset_appearance,
+                    font_for_style,
+                    build_ass_captions,
+                    ACTIVE_HIGHLIGHT_STYLES,
+                    MIXED_CASE_STYLES,
+                    FONTS_DIR,
+                )
+                from transcript_quality import low_ram_environment
+                dt_font = font_for_style(cap_style)
+                if dt_font and dt_font.is_file():
+                    cap_end_t = min(float(hook_src["duration"]), actual_h_start + h_dur - 0.08)
+                    v_cues = reveal_cues(hook_cues, actual_h_start, cap_end_t, preserve_case=(cap_style in MIXED_CASE_STYLES))
+                    if v_cues:
+                        if low_ram_environment() or len(v_cues) > 36:
+                            ass_file = td / "hook_captions.ass"
+                            ass_file.write_text(build_ass_captions(v_cues, cap_style, out_w, out_h), encoding="utf-8")
+                            fonts_dir = FONTS_DIR if FONTS_DIR.is_dir() else dt_font.parent
+                            esc_ass = str(ass_file).replace("\\", "/").replace(":", "\\:")
+                            esc_fdir = str(fonts_dir).replace("\\", "/").replace(":", "\\:")
+                            hook_dt_filters.append(f"subtitles='{esc_ass}':fontsdir='{esc_fdir}'")
+                        else:
+                            font_copy = td / "hook-cap-font.ttf"
+                            shutil.copyfile(dt_font, font_copy)
+                            esc_font = str(font_copy).replace("\\", "/").replace(":", "\\:")
+                            canvas_scale = out_w / 1080.0
+                            f_cache = {}
+                            for ci, cue in enumerate(v_cues[:80]):
+                                tf = td / f"hcap_{ci}.txt"
+                                tf.write_text(cue["text"], encoding="utf-8")
+                                esc_tf = str(tf).replace("\\", "/").replace(":", "\\:")
+                                preset = preset_appearance(cap_style, cue["text"], out_w, out_h)
+                                if preset:
+                                    app_str = preset["filter"]
+                                    f_sz = preset["size"]
+                                else:
+                                    f_sz = min(58, 900 / max(1, len(cue["text"])) / 0.65) * canvas_scale
+                                    app_str = (
+                                        f"fontsize={f_sz}:fontcolor=white:borderw={max(2, round(4 * canvas_scale))}:"
+                                        f"bordercolor=black@0.95:shadowcolor=black@0.75:shadowx=2:shadowy=3:box=0:"
+                                        f"x=(w-text_w)/2:y={out_h * 0.72}-(text_h/2)"
+                                    )
+                                hook_dt_filters.append(
+                                    f"drawtext=fontfile='{esc_font}':textfile='{esc_tf}':expansion=none:{app_str}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'"
+                                )
+                                if cap_style in ACTIVE_HIGHLIGHT_STYLES and cue.get("active_text"):
+                                    from PIL import ImageFont as _IF
+                                    atf = td / f"hcap_a_{ci}.txt"
+                                    atf.write_text(cue["active_text"], encoding="utf-8")
+                                    esc_atf = str(atf).replace("\\", "/").replace(":", "\\:")
+                                    pt_sz = max(12, round(f_sz))
+                                    face = f_cache.get(pt_sz)
+                                    if face is None:
+                                        face = _IF.truetype(str(dt_font), pt_sz)
+                                        f_cache[pt_sz] = face
+                                    ax = out_w / 2 - float(face.getlength(cue["text"])) / 2 + float(face.getlength(cue.get("prefix", "")))
+                                    ay = preset["y"] if preset else f"{out_h * 0.72}-(text_h/2)"
+                                    acol = (preset["active_color"] if preset and preset.get("active_color") else "0x50F0A4")
+                                    abw = max(1, round(3 * canvas_scale))
+                                    hook_dt_filters.append(
+                                        f"drawtext=fontfile='{esc_font}':textfile='{esc_atf}':expansion=none:fontsize={f_sz}:fontcolor={acol}:borderw={abw}:bordercolor=black@0.92:shadowcolor=black@0.75:shadowx=2:shadowy=3:box=0:x={ax:.1f}:y={ay}:enable='gte(t,{cue['start']:.3f})*lt(t,{cue['end']:.3f})'"
+                                    )
+            except Exception:
+                hook_dt_filters = []
 
         # Randomize Act 2 shot timestamps & subtle beat rhythm per render on ALL presets
         jittered: list[tuple[dict, float, float]] = []
@@ -2355,6 +2439,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                     or store.settings().get("brand_channel_tag_mode")
                     or "both"
                 ),
+                vault=vault,
                 on_progress=lambda p, s: update(p, s),
             )
 

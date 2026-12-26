@@ -228,81 +228,189 @@ def verify_and_save_atomic(vault, provider, api_key="", model="", viral_baseline
     return {"ok": True, "verified": True, "reply": reply.get("note", "connected"), **get_ai_settings(vault)}
 
 
-def transcribe_via_groq(vault, video_path, output_folder):
-    """Fast cloud speech-to-text via Groq whisper-large-v3-turbo (~5s for 1hr video, ~0 RAM)."""
+def _probe_audio_duration(video_path: str | Path) -> float:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return 0.0
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        return max(0.0, float((proc.stdout or "").strip() or 0.0))
+    except Exception:
+        return 0.0
+
+
+def _extract_speech_m4a(
+    ffmpeg: str,
+    video_path: str | Path,
+    audio_path: Path,
+    start_sec: float | None = None,
+    dur_sec: float | None = None,
+) -> None:
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    seek_args: list[str] = []
+    if start_sec is not None and start_sec > 0:
+        seek_args += ["-ss", f"{start_sec:.3f}"]
+    dur_args: list[str] = []
+    if dur_sec is not None and dur_sec > 0:
+        dur_args += ["-t", f"{dur_sec:.3f}"]
+
+    # Speech-band conditioning lifts quiet anime/mic voices above sub-bass music & rumble
+    for af in ("highpass=f=75,lowpass=f=7800,dynaudnorm=f=200:g=11:p=0.92", None):
+        cmd = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            *seek_args, "-i", str(video_path), *dur_args,
+            "-vn", "-ac", "1", "-ar", "16000",
+        ]
+        if af:
+            cmd += ["-af", af]
+        cmd += ["-c:a", "aac", "-b:a", "40k", str(audio_path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, creationflags=flags)
+        if proc.returncode == 0 and audio_path.is_file() and audio_path.stat().st_size >= 512:
+            return
+        if af is None:
+            err_tail = (proc.stderr or "").strip()[-200:]
+            raise ValueError(f"Could not extract audio for Groq Whisper ({err_tail or 'no audio track'}).")
+
+
+def _post_groq_whisper_chunk(api_key: str, audio_path: Path, prompt_hint: str = "") -> dict:
+    import time as _time
+
+    form_fields: list[tuple[str, str]] = [
+        ("model", GROQ_WHISPER_MODEL),
+        ("response_format", "verbose_json"),
+        ("temperature", "0"),
+        ("timestamp_granularities[]", "word"),
+        ("timestamp_granularities[]", "segment"),
+    ]
+    if prompt_hint:
+        form_fields.append(("prompt", str(prompt_hint)[:220]))
+
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            with audio_path.open("rb") as fp:
+                resp = requests.post(
+                    f"{GROQ_API_BASE}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    files={"file": ("audio.m4a", fp, "audio/mp4")},
+                    data=form_fields,
+                    timeout=150,
+                )
+        except requests.RequestException as exc:
+            last_err = exc
+            if attempt < 2:
+                _time.sleep(1.2 * (attempt + 1))
+                continue
+            raise ValueError("Could not reach Groq Whisper API. Check your internet connection.") from None
+
+        if resp.ok:
+            return resp.json()
+        if resp.status_code in (401, 403):
+            raise ValueError("Groq API key was rejected (401). Update your Groq key in Settings.")
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+            retry_after = 1.8 * (attempt + 1)
+            try:
+                retry_after = min(8.0, max(retry_after, float(resp.headers.get("Retry-After") or 0)))
+            except (TypeError, ValueError):
+                pass
+            _time.sleep(retry_after)
+            continue
+        if resp.status_code == 429:
+            raise ValueError("Groq Whisper rate limit reached (429). Wait a moment and retry.")
+        raise ValueError(f"Groq Whisper transcription failed (HTTP {resp.status_code}).")
+
+    if last_err:
+        raise ValueError(f"Groq Whisper network error: {last_err}")
+    raise ValueError("Groq Whisper transcription failed.")
+
+
+def transcribe_via_groq(vault, video_path, output_folder, prompt_hint: str = ""):
+    """Fast cloud speech-to-text via Groq whisper-large-v3-turbo (~5s/hr, ~0 RAM, auto-chunked for multi-hour VODs)."""
     cfg = get_groq_config(vault)
     prefs = get_ai_settings(vault)
     if not cfg["api_key"] or not prefs["groq_whisper_enabled"]:
         return False
 
     from media_tools import ensure_media_tools
+    from transcript_quality import build_whisper_prompt, clean_and_repair_words, dedupe_chunk_boundary_words
     ensure_media_tools()
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return False
 
+    effective_prompt = str(prompt_hint or "").strip() or build_whisper_prompt(filename=Path(str(video_path)).name)
+    total_dur = _probe_audio_duration(video_path)
+    max_single_bytes = 23 * 1024 * 1024
+    chunk_step_sec = 2100.0  # 35-min chunks stay ~10.5 MB at 40kbps mono AAC
+    overlap_sec = 1.6
+
+    words: list[dict] = []
+    detected_lang = "en"
+
     with tempfile.TemporaryDirectory() as tmp:
-        audio_path = Path(tmp) / "audio.m4a"
-        proc = subprocess.run(
-            [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-i", str(video_path),
-                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "32k",
-                str(audio_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
-        if proc.returncode != 0 or not audio_path.is_file() or audio_path.stat().st_size < 512:
-            err_tail = (proc.stderr or "").strip()[-200:]
-            raise ValueError(f"Could not extract audio for Groq Whisper ({err_tail or 'no audio track'}).")
-        # Groq audio endpoint supports up to 25 MB per file (~100 min at 32kbps mono)
-        if audio_path.stat().st_size > 24 * 1024 * 1024:
-            raise ValueError("Audio exceeds Groq Whisper's 24 MB (~100 min) single-file limit. Trim the VOD or import an SRT.")
+        tmp_dir = Path(tmp)
+        need_chunks = total_dur > 3300.0
+        single_audio = tmp_dir / "audio_full.m4a"
+        if not need_chunks:
+            _extract_speech_m4a(ffmpeg, video_path, single_audio)
+            if single_audio.stat().st_size > max_single_bytes:
+                need_chunks = True
+                if total_dur <= 0:
+                    # Estimate conservative upper bound if ffprobe didn't return format duration
+                    total_dur = max(3600.0, (single_audio.stat().st_size / 5000.0) * 1.15)
+                single_audio.unlink(missing_ok=True)
 
-        with audio_path.open("rb") as fp:
-            resp = requests.post(
-                f"{GROQ_API_BASE}/audio/transcriptions",
-                headers={"Authorization": f"Bearer {cfg['api_key']}"},
-                files={"file": ("audio.m4a", fp, "audio/mp4")},
-                data={
-                    "model": GROQ_WHISPER_MODEL,
-                    "response_format": "verbose_json",
-                    "timestamp_granularities[]": "word",
-                },
-                timeout=120,
+        if not need_chunks:
+            payload = _post_groq_whisper_chunk(cfg["api_key"], single_audio, prompt_hint=effective_prompt)
+            detected_lang = payload.get("language", "en")
+            words = clean_and_repair_words(
+                payload.get("words") or [],
+                raw_segments=payload.get("segments") or [],
+                duration=total_dur if total_dur > 0 else None,
             )
-        if not resp.ok:
-            if resp.status_code == 401:
-                raise ValueError("Groq API key was rejected (401). Update your Groq key in Settings.")
-            if resp.status_code == 429:
-                raise ValueError("Groq Whisper rate limit reached (429). Wait a moment and retry.")
-            raise ValueError(f"Groq Whisper transcription failed (HTTP {resp.status_code}).")
-        payload = resp.json()
+        else:
+            cursor = 0.0
+            chunk_idx = 0
+            carry_prompt = effective_prompt
+            while cursor < total_dur - 0.25 and chunk_idx < 24:
+                win_dur = min(chunk_step_sec + overlap_sec, total_dur - cursor + 0.5)
+                if win_dur < 0.4:
+                    break
+                c_path = tmp_dir / f"chunk_{chunk_idx:02d}.m4a"
+                _extract_speech_m4a(ffmpeg, video_path, c_path, start_sec=cursor, dur_sec=win_dur)
+                payload = _post_groq_whisper_chunk(cfg["api_key"], c_path, prompt_hint=carry_prompt)
+                c_path.unlink(missing_ok=True)
+                if chunk_idx == 0 and payload.get("language"):
+                    detected_lang = payload["language"]
+                chunk_words = clean_and_repair_words(
+                    payload.get("words") or [],
+                    raw_segments=payload.get("segments") or [],
+                    duration=total_dur,
+                    time_offset=cursor,
+                )
+                words = dedupe_chunk_boundary_words(words, chunk_words, chunk_start_sec=cursor, overlap_sec=overlap_sec)
+                if words:
+                    tail_context = " ".join(w["text"] for w in words[-18:])
+                    carry_prompt = (f"{effective_prompt}. {tail_context}" if effective_prompt else tail_context)[-220:]
+                cursor += chunk_step_sec
+                chunk_idx += 1
 
-    words = []
-    for w in payload.get("words") or []:
-        t = (w.get("word") or "").strip()
-        s = float(w.get("start") or 0)
-        e = float(w.get("end") or s)
-        if t and e > s:
-            words.append({"text": t, "start": round(s, 3), "end": round(e, 3)})
-    if not words:
-        for seg in payload.get("segments") or []:
-            t = (seg.get("text") or "").strip()
-            s = float(seg.get("start") or 0)
-            e = float(seg.get("end") or s)
-            if t and e > s:
-                words.append({"text": t, "start": round(s, 3), "end": round(e, 3)})
     if not words:
         return False
 
     out = Path(output_folder)
     out.mkdir(parents=True, exist_ok=True)
     (out / "transcript.json").write_text(
-        json.dumps({"words": words, "language": payload.get("language", "en"), "engine": "groq_whisper"}),
+        json.dumps({"words": words, "language": detected_lang, "engine": "groq_whisper"}),
         encoding="utf-8",
     )
     return True

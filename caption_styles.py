@@ -109,22 +109,39 @@ def reveal_cues(cues, start, end, preserve_case=False):
     for cue in cues:
         if cue['end'] <= start or cue['start'] >= end:
             continue
+        has_word_times = bool(cue.get('words'))
         for segment in cue.get('words') or [cue]:
             tokens = segment['text'].split()
+            if not tokens:
+                continue
             for i, text in enumerate(tokens):
                 a = segment['start'] + (segment['end'] - segment['start']) * i / len(tokens)
                 b = segment['start'] + (segment['end'] - segment['start']) * (i + 1) / len(tokens)
                 if b <= start or a >= end:
                     continue
-                # Avoid displaying an entire partially clipped phrase at the cut.
+                # Require meaningful overlap at clip boundaries so grazed neighbour words never flash for 1 frame
+                ov = min(end, b) - max(start, a)
+                w_span = max(0.02, b - a)
+                w_mid = 0.5 * (a + b)
+                if has_word_times and not (ov >= 0.03 and (ov / w_span >= 0.35 or (start <= w_mid <= end))):
+                    continue
                 tok_out = text if preserve_case else text.upper()
                 words.append({
-                    'start': max(0, a - start),
+                    'start': max(0.0, a - start),
                     'end': min(end, b) - start,
                     'text': tok_out,
-                    'estimated': not cue.get('words') or len(tokens) > 1,
+                    'estimated': not has_word_times or len(tokens) > 1,
                 })
-    words.sort(key=lambda w: w['start'])
+    words.sort(key=lambda w: (w['start'], w['end']))
+    # Ensure monotonic non-overlapping word starts inside the clipped window
+    for idx in range(1, len(words)):
+        if words[idx]['start'] < words[idx - 1]['end']:
+            mid = 0.5 * (words[idx - 1]['end'] + words[idx]['start'])
+            if mid > words[idx - 1]['start'] + 0.015 and words[idx]['end'] > mid + 0.015:
+                words[idx - 1]['end'] = mid
+                words[idx]['start'] = mid
+            else:
+                words[idx]['start'] = min(words[idx - 1]['end'], max(words[idx]['start'], words[idx]['end'] - 0.02))
     phrases = []
     phrase = []
     for word in words:
@@ -132,7 +149,7 @@ def reveal_cues(cues, start, end, preserve_case=False):
             phrases.append(phrase)
             phrase = []
         phrase.append(word)
-        if re.search(r'[.!?]["\u201d\u2019]*$', word['text']):
+        if re.search(r'[.!?]["\'\u201d\u2019)]*$', word['text']):
             phrases.append(phrase)
             phrase = []
     if phrase:
@@ -144,8 +161,8 @@ def reveal_cues(cues, start, end, preserve_case=False):
             finish = phrase[i + 1]['start'] if i + 1 < len(phrase) else min(next_phrase, word['end'] + .25, end - start)
             if finish > word['start']:
                 events.append({
-                    'start': word['start'],
-                    'end': finish,
+                    'start': round(word['start'], 3),
+                    'end': round(finish, 3),
                     'text': ' '.join(w['text'] for w in phrase[:i + 1]),
                     'active_text': word['text'],
                     'prefix': ' '.join(w['text'] for w in phrase[:i]) + (' ' if i else ''),

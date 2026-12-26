@@ -213,50 +213,103 @@ def export_quality(info):
 
 
 def parse_srt(text, duration):
+    import html as _html
+    from transcript_quality import is_hallucinated_segment
+
     if len(text) > 2_000_000:
         raise ValueError("Transcript is too large (maximum 2 MB of text).")
-    cues = []
+    cleaned_src = text.lstrip("\ufeff").replace("\r", "").strip()
+    if not cleaned_src:
+        raise ValueError("No valid SRT subtitles were found.")
+
     def seconds(value):
-        h, m, s = value.replace(",", ".").split(":")
-        return int(h)*3600 + int(m)*60 + float(s)
-    pattern = r"(\d{2,}:\d{2}:\d{2}[,.]\d{3})\s*-->\s*(\d{2,}:\d{2}:\d{2}[,.]\d{3})[^\n]*\n(.+)"
-    for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
-        match = re.search(pattern, block, re.S)
+        parts = value.strip().replace(",", ".").split(":")
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+        raise ValueError("Invalid subtitle timestamp.")
+
+    ts_tok = r"((?:\d{1,}:)?\d{1,2}:\d{2}[,.]\d{2,3})"
+    pattern = re.compile(rf"{ts_tok}\s*-->\s*{ts_tok}[^\n]*\n(.+)", re.S)
+    dur_f = max(0.05, float(duration))
+    cues = []
+    saw_timing = False
+    out_of_range = 0
+    for block in re.split(r"\n\s*\n", cleaned_src):
+        b_strip = block.strip()
+        if not b_strip or b_strip.upper().startswith(("WEBVTT", "NOTE", "STYLE", "REGION")):
+            continue
+        match = pattern.search(b_strip)
         if not match:
             continue
-        start, end = seconds(match[1]), seconds(match[2])
-        words = re.sub(r"<[^>]+>", "", match[3]).strip()
-        if words and 0 <= start < end <= duration + .25:
-            cues.append({"start": start, "end": min(end, duration), "text": words})
-        else:
-            raise ValueError("Subtitle timings must be inside the source video.")
+        saw_timing = True
+        raw_start, raw_end = seconds(match[1]), seconds(match[2])
+        if raw_end <= 0 or raw_start >= dur_f:
+            out_of_range += 1
+            continue
+        start = round(max(0.0, raw_start), 3)
+        end = round(min(dur_f, raw_end), 3)
+        if end <= start:
+            out_of_range += 1
+            continue
+        body_clean = _html.unescape(re.sub(r"<[^>]+>", "", match[3]))
+        words = " ".join(body_clean.split()).strip()
+        if not words or is_hallucinated_segment(words):
+            continue
+        cues.append({"start": start, "end": end, "text": words})
     if not cues:
+        if saw_timing and out_of_range:
+            raise ValueError("Subtitle timings must be inside the source video.")
         raise ValueError("No valid SRT subtitles were found.")
-    return sorted(cues, key=lambda c: c["start"])
+    cues.sort(key=lambda c: (c["start"], c["end"]))
+    return cues
 
 
 def normalized_cues(data, duration, keep_word_times=False):
-    """Accept Voyager word-time transcripts or segment-style local output."""
+    """Accept Voyager word-time transcripts, Groq/Whisper word+segment output, or segment-style local output."""
+    from transcript_quality import clean_and_repair_words
+
     if isinstance(data.get("transcript"), dict):
         data = data["transcript"]
-    words = data.get("words") or data.get("segments") or []
-    if not words:
-        words = data.get("tokens", [])
+    raw_segments = data.get("segments") if isinstance(data.get("segments"), list) else None
+    raw_words = data.get("words") if isinstance(data.get("words"), list) else None
+    if not raw_words:
+        raw_words = raw_segments or data.get("tokens") or []
+
+    dur_f = max(0.05, float(duration))
+    words = clean_and_repair_words(raw_words, raw_segments=raw_segments, duration=dur_f)
     cues, group = [], []
+    sent_end_re = re.compile(r"[.!?][\"'\u201d\u2019)]*$")
     for w in words:
-        text = w.get("text", w.get("word", "")).strip()
-        start = w.get("start", w.get("startUs", 0)/1_000_000)
-        end = w.get("end", w.get("endUs", 0)/1_000_000)
-        if not text or not (0 <= start < end <= duration+.25):
+        text = w["text"]
+        start = w["start"]
+        end = min(w["end"], dur_f)
+        if not text or end <= start:
             continue
-        if group and (start-group[0]["start"] > 1.8 or start-group[-1]["end"] > .45 or len(group) >= 4 or group[-1]["text"].endswith((".", "!", "?"))):
-            cues.append({"start": group[0]["start"], "end": group[-1]["end"], "text": " ".join(x["text"] for x in group)})
-            if keep_word_times:cues[-1]['words']=list(group)
+        if group and (
+            start - group[0]["start"] > 1.8
+            or start - group[-1]["end"] > 0.45
+            or len(group) >= 4
+            or bool(sent_end_re.search(group[-1]["text"]))
+        ):
+            cues.append({
+                "start": round(group[0]["start"], 3),
+                "end": round(group[-1]["end"], 3),
+                "text": " ".join(x["text"] for x in group),
+            })
+            if keep_word_times:
+                cues[-1]["words"] = list(group)
             group = []
-        group.append({"start": start, "end": min(end, duration), "text": text})
+        group.append({"start": round(start, 3), "end": round(end, 3), "text": text})
     if group:
-        cues.append({"start": group[0]["start"], "end": group[-1]["end"], "text": " ".join(x["text"] for x in group)})
-        if keep_word_times:cues[-1]['words']=list(group)
+        cues.append({
+            "start": round(group[0]["start"], 3),
+            "end": round(group[-1]["end"], 3),
+            "text": " ".join(x["text"] for x in group),
+        })
+        if keep_word_times:
+            cues[-1]["words"] = list(group)
     if not cues:
         raise ValueError("No timed speech was detected. Import an SRT or add a moment manually.")
     return cues
@@ -495,11 +548,34 @@ def caption_cues(cues, start, end):
     for cue in cues:
         if cue["end"] <= start or cue["start"] >= end:
             continue
-        a, b = max(start,cue["start"])-start, min(end,cue["end"])-start
+        cue_words = cue.get("words")
+        if cue_words:
+            in_slice = []
+            for w in cue_words:
+                ws, we = float(w["start"]), float(w["end"])
+                ov = min(end, we) - max(start, ws)
+                w_span = max(0.02, we - ws)
+                w_mid = 0.5 * (ws + we)
+                if ov >= 0.03 and (ov / w_span >= 0.35 or (start <= w_mid <= end)):
+                    in_slice.append({
+                        "start": max(0.0, ws - start),
+                        "end": min(end, we) - start,
+                        "text": w["text"],
+                    })
+            for i in range(0, len(in_slice), 6):
+                grp = in_slice[i:i + 6]
+                if grp and grp[-1]["end"] > grp[0]["start"]:
+                    result.append({
+                        "start": round(grp[0]["start"], 3),
+                        "end": round(grp[-1]["end"], 3),
+                        "text": " ".join(x["text"] for x in grp),
+                    })
+            continue
+        a, b = max(start, cue["start"]) - start, min(end, cue["end"]) - start
         words = cue["text"].split()
-        chunks = [" ".join(words[i:i+6]) for i in range(0,len(words),6)]
+        chunks = [" ".join(words[i:i + 6]) for i in range(0, len(words), 6)]
         for i, text in enumerate(chunks):
-            result.append({"start": a+(b-a)*i/len(chunks), "end": a+(b-a)*(i+1)/len(chunks), "text": text})
+            result.append({"start": a + (b - a) * i / len(chunks), "end": a + (b - a) * (i + 1) / len(chunks), "text": text})
     return result
 
 
@@ -1852,16 +1928,21 @@ def install_studio(app, store, data, import_export, vault=None):
             if energy:source['audio_energy']=energy
         return energy
 
-    def apply_cues(id,cues,origin):
+    def apply_cues(id,cues,origin,preserve_kept=False):
         source=get(id)
         if source.get('campaign'):
             source['campaign']=campaign_plan(app.config['CAMPAIGNS'],source['campaign']['id'])
-        if source["moments"]:
-            source.setdefault("moment_history",[]).append(source["moments"])
+        prev_moments=list(source.get("moments") or [])
+        if prev_moments:
+            source.setdefault("moment_history",[]).append(prev_moments)
         energy=ensure_energy(source)
-        source.update(cues=cues, transcript_count=len(cues), transcript_origin=origin, moments=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),source_context=source.get('filename',''),audio_energy=energy),state="ready",error="",progress_pct=100,progress_stage="Ready")
         bank=sound_catalog()
-        for m in source['moments']:m['sfx']=suggest_events(cues,m,bank,source.get('campaign'))
+        kept=[m for m in prev_moments if m.get("feedback")=="keep"] if preserve_kept else []
+        fresh=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),excluded=kept+source.get('removed_rejected_moments',[]),source_context=source.get('filename',''),audio_energy=energy)
+        for m in fresh:
+            m['sfx']=suggest_events(cues,m,bank,source.get('campaign'))
+        merged_moments = kept + fresh if kept else fresh
+        source.update(cues=cues, transcript_count=len(cues), transcript_origin=origin, moments=merged_moments, state="ready", error="", progress_pct=100, progress_stage="Ready")
         save(source)
 
     @app.get('/api/studio/sounds')
@@ -1897,19 +1978,24 @@ def install_studio(app, store, data, import_export, vault=None):
 
     def transcribe_work(id):
         from local_transcription import transcription_command
+        from transcript_quality import build_whisper_prompt
         source=get(id)
         folder=root/id/('transcript-'+uuid.uuid4().hex)
+        prompt_hint=build_whisper_prompt(
+            filename=source.get('source_title') or source.get('filename',''),
+            campaign=source.get('campaign'),
+        )
         used_groq = False
         groq_err = ""
         if vault is not None:
             try:
                 from groq_ai import transcribe_via_groq
-                used_groq = transcribe_via_groq(vault, source['video'], folder)
+                used_groq = transcribe_via_groq(vault, source['video'], folder, prompt_hint=prompt_hint)
             except Exception as exc:
                 groq_err = str(exc)
                 used_groq = False
         if not used_groq:
-            cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'))
+            cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'),prompt_hint=prompt_hint)
             if not cmd:
                 if groq_err:
                     raise ValueError(f"Groq Whisper failed: {groq_err}")
@@ -1919,7 +2005,8 @@ def install_studio(app, store, data, import_export, vault=None):
             latest=get(id);latest.update(progress_pct=75,progress_stage='Analysing speech & finding hooks...');save(latest)
         transcript=json.loads((folder/'transcript.json').read_text(encoding='utf-8-sig'))
         cues=normalized_cues(transcript,source['info']['duration'],keep_word_times=True)
-        origin_label = 'Groq Whisper Turbo (fast cloud transcription)' if used_groq else 'Local transcription (distil-large-v3 · review the words)'
+        model_used = transcript.get('model') or 'distil-large-v3'
+        origin_label = 'Groq Whisper Turbo (fast cloud transcription)' if used_groq else f'Local transcription ({model_used} · review the words)'
         with lock:apply_cues(id,cues,origin_label)
 
     def auto_find_and_keep_work(id):
@@ -2045,11 +2132,13 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.post("/api/studio/<id>/transcript")
     def import_transcript(id):
+        from transcript_quality import merge_srt_preserving_words
         with lock:
             source=get(id);require_idle(source)
             if not source.get("info"): raise ValueError("Inspect the video first.")
             cues=parse_srt(str((request.get_json(silent=True) or {}).get("srt","")),source["info"]["duration"])
-            apply_cues(id,cues,"Imported SRT")
+            cues=merge_srt_preserving_words(cues, source.get("cues"))
+            apply_cues(id,cues,"Imported SRT",preserve_kept=True)
         return jsonify(ok=True)
 
     @app.post('/api/studio/<id>/moments/remove-rejected')

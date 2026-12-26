@@ -2150,6 +2150,28 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 raise ValueError('Wait until this unsubmitted clip is ready.')
             cues = clip.get('library_transcript') or []
             clip_copy = dict(clip)
+        transcribed_origin = None
+        if not cues:
+            try:
+                vpath = Path(clip_copy.get('video') or '')
+                if not vpath.is_file() and clip_copy.get('drive_file_id'):
+                    with lock_for(id):
+                        fresh_clip = store.get(id)
+                        if fresh_clip:
+                            fresh_clip = drive_sync.ensure_clip_local(fresh_clip, need_cover=False)
+                            persist(fresh_clip)
+                            clip_copy = dict(fresh_clip)
+                            vpath = Path(clip_copy.get('video') or '')
+                if vpath.is_file():
+                    from thumbnail_selection import transcript_cues
+                    folder = vpath.parent / ('ai-titles-tr-' + uuid.uuid4().hex)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    try:
+                        cues, transcribed_origin = transcript_cues(clip_copy, store, folder, vault=vault)
+                    finally:
+                        shutil.rmtree(folder, ignore_errors=True)
+            except Exception:
+                cues = []
         from groq_ai import suggest_titles_unified
         result = suggest_titles_unified(vault, clip_copy, cues)
         with lock_for(id):
@@ -2157,6 +2179,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if clip:
                 clip.setdefault('title_options_history', []).append(clip.get('title_options', []))
                 clip['title_options'] = result['options']
+                if cues and not clip.get('library_transcript'):
+                    clip['library_transcript'] = cues
+                    if transcribed_origin:
+                        clip['library_transcript_origin'] = transcribed_origin
                 persist(clip)
         return jsonify(ok=True, **result)
 
