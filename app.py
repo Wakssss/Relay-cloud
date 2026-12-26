@@ -398,6 +398,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if reason:result['music_blocked_reason']=reason
         except Exception:
             pass
+        try:
+            from account_content_profiles import enrich_clip_content_meta
+            enrich_clip_content_meta(result)
+        except Exception:
+            pass
         ai_stars = _compute_ai_star_rating(clip)
         raw_user = clip.get('user_star_rating')
         user_stars = int(raw_user) if isinstance(raw_user, (int, float)) and 1 <= int(raw_user) <= 5 else None
@@ -2914,13 +2919,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     _orig_store_add = store.add
     def _scoped_store_add(clip):
-        if isinstance(clip, dict) and not clip.get("owner_user_id"):
+        if isinstance(clip, dict):
+            if not clip.get("owner_user_id"):
+                try:
+                    ua = app.extensions.get("user_auth") or {}
+                    u = ua.get("resolve_current_user", lambda: None)()
+                    if u and u.get("id"):
+                        clip["owner_user_id"] = str(u["id"])
+                except RuntimeError:
+                    pass
             try:
-                ua = app.extensions.get("user_auth") or {}
-                u = ua.get("resolve_current_user", lambda: None)()
-                if u and u.get("id"):
-                    clip["owner_user_id"] = str(u["id"])
-            except RuntimeError:
+                from account_content_profiles import apply_content_routing
+                apply_content_routing(vault, clip)
+            except Exception:
                 pass
         return _orig_store_add(clip)
     store.add = _scoped_store_add
@@ -2928,6 +2939,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     install_analytics(app, store, vault, provider_factory)
     from leaderboard import install_leaderboard
     install_leaderboard(app, store, vault)
+    from account_content_profiles import install_account_profiles
+    install_account_profiles(app, store, vault, drive_sync=drive_sync)
     install_automatic_analytics(app, store, vault, provider_factory)
     install_campaigns(app, store, vault=vault, drive_sync=drive_sync)
     install_noisy(app, store, data)
