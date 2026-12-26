@@ -2418,3 +2418,27 @@ dialog.modal::backdrop {
 #cv-tour-card{position:fixed;width:340px;max-width:calc(100vw - 24px);background:#0c140e;border:1px solid var(--accent);border-radius:16px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.6);transition:all .35s ease}
 #cv-tour-card h3{margin:10px 0 4px;font-size:17px}#cv-tour-card p{margin:0 0 10px;line-height:1.5}
 #cv-tour-dots{display:flex;gap:6px;margin-bottom:6px}#cv-tour-dots i{width:7px;height:7px;border-radius:50%;background:var(--border-strong)}#cv-tour-dots i.on{background:var(--accent);width:18px;border-radius:6px}
+
+/* onboarding background animation + skip */
+.cv-bg{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.cv-stage{position:relative;z-index:1}
+.cv-skip{position:fixed;top:20px;right:24px;z-index:3;background:rgba(182,232,107,.1);border:1px solid var(--border-strong);color:var(--text);padding:9px 18px;border-radius:999px;font-weight:700;cursor:pointer}
+.cv-skip:hover{border-color:var(--accent);color:var(--accent)}
+.cv-orb{position:absolute;border-radius:50%;filter:blur(70px);opacity:.5;animation:cvFloat 14s ease-in-out infinite}
+.cv-orb.o1{width:420px;height:420px;background:#2f6b2a;left:-100px;top:-80px}
+.cv-orb.o2{width:360px;height:360px;background:#b6e86b;opacity:.22;right:-80px;top:30%;animation-delay:-5s;animation-duration:18s}
+.cv-orb.o3{width:320px;height:320px;background:#1d5a45;left:35%;bottom:-120px;animation-delay:-9s}
+@keyframes cvFloat{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(70px,50px) scale(1.12)}66%{transform:translate(-50px,80px) scale(.92)}}
+.cv-grid{position:absolute;inset:-60px;background-image:linear-gradient(rgba(182,232,107,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(182,232,107,.07) 1px,transparent 1px);background-size:56px 56px;animation:cvGrid 8s linear infinite;-webkit-mask-image:radial-gradient(circle at 50% 50%,#000 0,transparent 75%);mask-image:radial-gradient(circle at 50% 50%,#000 0,transparent 75%)}
+@keyframes cvGrid{to{transform:translate(56px,56px)}}
+.cv-reel{position:absolute;left:-30%;width:160%;height:64px;border-top:6px dashed rgba(182,232,107,.18);border-bottom:6px dashed rgba(182,232,107,.18);background:rgba(182,232,107,.03);animation:cvReel 22s linear infinite}
+.cv-reel.r1{top:14%;transform:rotate(-8deg)}
+.cv-reel.r2{top:62%;transform:rotate(6deg);animation-duration:30s;animation-direction:reverse}
+.cv-reel.r3{top:84%;transform:rotate(-4deg);animation-duration:26s}
+@keyframes cvReel{from{background-position:0 0}to{background-position:400px 0}}
+.cv-reel{background-image:repeating-linear-gradient(90deg,rgba(182,232,107,.1) 0 70px,transparent 70px 100px)}
+.cv-spark{position:absolute;bottom:-20px;width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--accent);animation:cvRise 9s linear infinite}
+.cv-spark.s1{left:8%}.cv-spark.s2{left:20%;animation-delay:-3s;animation-duration:11s}.cv-spark.s3{left:33%;animation-delay:-6s}.cv-spark.s4{left:47%;animation-delay:-1s;animation-duration:13s}
+.cv-spark.s5{left:61%;animation-delay:-4s}.cv-spark.s6{left:74%;animation-delay:-7s;animation-duration:10s}.cv-spark.s7{left:86%;animation-delay:-2s;animation-duration:12s}.cv-spark.s8{left:94%;animation-delay:-5s}
+@keyframes cvRise{0%{transform:translateY(0) scale(.6);opacity:0}15%{opacity:.9}100%{transform:translateY(-105vh) scale(1.3);opacity:0}}
+@media(prefers-reduced-motion:reduce){.cv-orb,.cv-grid,.cv-reel,.cv-spark{animation:none}}

@@ -20,6 +20,8 @@
   let session = readJson(K.session);
   let mode = "signup";
   let busy = false;
+  let skipped = false;
+  try { skipped = sessionStorage.getItem("cutvelo_onboarding_skipped") === "1"; } catch {}
 
   // Attach the customer session token to same-origin API calls.
   const origFetch = window.fetch.bind(window);
@@ -59,6 +61,7 @@
     show("cv-onboard", !!name);
     ["cv-splash", "cv-auth", "cv-terms"].forEach((s) => show(s, s === "cv-" + name));
     document.body.style.overflow = name ? "hidden" : "";
+    show("cv-skip", name === "auth" && !(session && session.token));
   }
   function setErr(id, msg) { const el = $(id); if (!el) return; el.textContent = msg || ""; el.hidden = !msg; }
 
@@ -76,7 +79,7 @@
     return !!(t && t.version === TERMS_VERSION);
   }
   function next() {
-    if (!editionOn()) { stage(null); return; }
+    if (!editionOn() || skipped) { stage(null); return; }
     if (!session || !session.token) return openAuth();
     if (!termsOk()) return openTerms();
     stage(null);
@@ -84,6 +87,8 @@
   }
 
   function openAuth(withSplash) {
+    skipped = false;
+    try { sessionStorage.removeItem("cutvelo_onboarding_skipped"); } catch {}
     resetAuthForms();
     if (withSplash) {
       stage("splash");
@@ -292,6 +297,11 @@
       p.type = hide ? "text" : "password"; $("cv-pw-toggle").textContent = hide ? "Hide" : "Show";
     };
     $("cv-google").onclick = googleStart;
+    $("cv-skip").onclick = () => {
+      skipped = true;
+      try { sessionStorage.setItem("cutvelo_onboarding_skipped", "1"); } catch {}
+      stage(null);
+    };
     $("cv-forgot-open").onclick = openReset;
     $("cv-reset-back").onclick = () => { resetAuthForms(); setMode("login"); };
     $("cv-reset-submit").onclick = submitReset;
@@ -325,7 +335,7 @@
     }
     updateSettings();
     if (await handleGoogleReturn()) return;
-    if (!editionOn()) return;
+    if (!editionOn() || (skipped && !(session && session.token))) return;
     if (session && session.token) {
       // Validate the stored session; drop it if the server says it's no longer valid.
       try {
