@@ -2634,3 +2634,115 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
 
         return jsonify(resp), 200
 
+    @app.post("/api/montage/analyze-frames")
+    def montage_analyze_frames_route():
+        """AI Frame Analyst: visually inspect candidate frames via Gemini Vision (or local cohesive clustering)
+        to curate a cohesive 1-2 scene arc (or multi-source mix) with editable runner-up swap frames.
+        """
+        from frame_analyst import analyze_frames_for_edit
+
+        body = request.get_json(silent=True) or {}
+        hook_ref = body.get("hook_source") or {}
+        montage_refs = body.get("montage_sources") or []
+        track_id = str(body.get("track_id") or "").strip() or None
+        style_id = str(body.get("style") or "viral_glow_loop").strip().lower()
+        focus_prompt = str(body.get("focus_prompt") or "").strip()
+        scope_mode = str(body.get("scope_mode") or "cohesive_arc").strip().lower()
+        seed_offset = int(body.get("seed_offset") or 0)
+
+        default_n = (
+            14 if style_id == "viral_glow_loop"
+            else (16 if style_id in ("electric_flash_amv", "noisy_cinema", "square_cinema", "velocity_drop")
+                  else (11 if style_id == "beauty_reflection" else 16))
+        )
+        target_shots = int(body.get("target_shots") or default_n)
+
+        hook_src = resolve_input_source(store, hook_ref.get("source_type", ""), hook_ref.get("source_id", ""))
+        montage_srcs = []
+        for ref in montage_refs[:10]:
+            s_obj = resolve_input_source(store, ref.get("source_type", ""), ref.get("source_id", ""))
+            if s_obj:
+                montage_srcs.append(s_obj)
+        if not montage_srcs and hook_src:
+            montage_srcs = [hook_src]
+        if not hook_src and montage_srcs:
+            hook_src = montage_srcs[0]
+        if not montage_srcs:
+            raise ValueError("Select at least one Studio video or Library clip first.")
+
+        song_info = None
+        beat_sec = (
+            0.43 if style_id == "electric_flash_amv"
+            else (0.48 if style_id == "viral_glow_loop"
+                  else (0.52 if style_id == "noisy_cinema"
+                        else (1.20 if style_id == "beauty_reflection" else 0.50)))
+        )
+        if track_id:
+            from background_music import get_track
+            t = get_track(data, track_id)
+            if t and t.get("path") and Path(t["path"]).is_file():
+                sa = detect_song_drop(Path(t["path"]))
+                bpm = float(sa.get("bpm") or 120.0)
+                if style_id == "beauty_reflection":
+                    beat_sec = 1.20
+                elif style_id == "electric_flash_amv":
+                    beat_sec = round(max(0.38, min(0.48, 60.0 / max(115.0, min(160.0, bpm)))), 3)
+                elif style_id in ("noisy_cinema", "viral_glow_loop"):
+                    beat_sec = round(max(0.40, min(0.54, 60.0 / max(95.0, min(160.0, bpm)))), 3)
+                else:
+                    beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
+                song_info = {
+                    "track_id": t["id"],
+                    "name": t.get("title") or t.get("name") or t["id"],
+                    "song_drop_sec": sa["song_drop_sec"],
+                    "bpm": round(bpm, 1),
+                    "beat_sec": beat_sec,
+                    "reason": sa.get("reason", ""),
+                }
+
+        hooks = suggest_speech_hooks(hook_src, max_results=3) if hook_src else []
+        best_h = hooks[0] if hooks else None
+        exclude_win = (
+            (
+                hook_src["source_type"],
+                hook_src["source_id"],
+                float(best_h["start"]),
+                float(best_h["start"] + best_h["duration"]),
+            )
+            if (hook_src and best_h)
+            else None
+        )
+        pacing_mode = str(body.get("pacing_mode") or ("major_drops" if style_id == "noisy_cinema" else "rapid_beats")).strip().lower()
+
+        result = analyze_frames_for_edit(
+            vault=vault,
+            sources=montage_srcs,
+            target_shots=target_shots,
+            beat_sec=beat_sec,
+            focus_prompt=focus_prompt,
+            scope_mode=scope_mode,
+            pacing_mode=pacing_mode,
+            exclude_window=exclude_win,
+            seed_offset=seed_offset,
+        )
+        return jsonify(
+            ok=True,
+            hook_suggestions=hooks,
+            song_info=song_info,
+            pacing_mode=pacing_mode,
+            **result,
+        )
+
+    @app.get("/api/montage/scene-packs")
+    def montage_scene_packs_route():
+        """Search YouTube for clean raw anime/movie scene packs & Twixtor fight clips to grab into Studio."""
+        from frame_analyst import search_scene_packs
+
+        q = str(request.args.get("q") or "").strip()
+        if len(q) < 2:
+            raise ValueError("Type a character, fight, or movie scene to search (e.g. 'Gojo vs Toji').")
+        limit = max(3, min(14, int(request.args.get("limit") or 10)))
+        items = search_scene_packs(q, limit=limit)
+        return jsonify(ok=True, query=q, items=items)
+
+
