@@ -754,7 +754,8 @@ def install_user_auth(app, store):
             ), 501
         body = request.get_json(silent=True) or {}
         raw_ret = str(body.get("return_url") or "").strip()
-        return_url = raw_ret if re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I) else ""
+        same_origin_app = request.host_url.rstrip("/") + "/app"
+        return_url = raw_ret if (re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I) or raw_ret == same_origin_app) else ""
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = (

@@ -6,7 +6,9 @@
   <title>CutVelo — Creator Studio & Publisher</title>
   <meta name="description" content="CutVelo Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
   <link rel="icon" href="/static/cutvelo.ico?v=20261226a">
-  <link rel="stylesheet" href="/static/desktop.css?v=20261226a">
+  <link rel="stylesheet" href="/static/desktop.css?v=20261226b">
+  <script src="/static/legal_terms.js?v=20261226b" defer></script>
+  <script src="/static/onboarding.js?v=20261226b" defer></script>
   <script src="/static/desktop.js?v=20261226a" defer></script>
 </head>
 <body>
@@ -529,6 +531,20 @@
               </div>
             </div>
             <button type="button" id="set-open-profile-btn" class="btn btn-primary btn-sm">Open Creator Profile ↗</button>
+          </div>
+
+          <!-- Customer Edition (sign-up, terms, tutorial) -->
+          <div class="panel-card" style="margin-bottom:14px">
+            <div class="panel-head"><div><h3>Customer Edition</h3>
+              <span class="muted" style="font-size:12px">Mirrors the CutVelo iOS customer flow: sign-up / login, Terms &amp; Conditions, then a guided tutorial.</span></div></div>
+            <label class="cv-check-row" style="margin:6px 0 12px"><input type="checkbox" id="set-customer-edition"><span>Enable Customer Edition on this desktop</span></label>
+            <p id="set-customer-status" class="muted" style="font-size:12px;margin:0 0 10px">Not signed in.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="set-replay-intro" class="btn btn-secondary btn-sm">Replay Intro / Login</button>
+              <button type="button" id="set-replay-terms" class="btn btn-secondary btn-sm">Replay Terms</button>
+              <button type="button" id="set-replay-tutorial" class="btn btn-secondary btn-sm">Replay Tutorial</button>
+              <button type="button" id="set-customer-signout" class="btn btn-ghost btn-sm">Sign Out</button>
+            </div>
           </div>
 
           <div class="settings-grid">
@@ -1243,6 +1259,111 @@
       <button type="button" class="btn btn-ghost" data-close="modal-content-category">Cancel</button>
     </div>
   </dialog>
+
+  <!-- CutVelo onboarding: launch / sign-up / login, terms, tutorial -->
+  <div id="cv-onboard" hidden>
+    <section id="cv-splash" class="cv-stage" hidden>
+      <div class="cv-splash-logo">CV</div>
+      <div class="cv-splash-sub">WELCOME TO</div>
+      <div class="cv-splash-title">CutVelo</div>
+    </section>
+
+    <section id="cv-auth" class="cv-stage" hidden>
+      <div class="cv-neon-card">
+        <div class="cv-neon-inner">
+          <div class="cv-brand"><span class="cv-brand-mark">CV</span><span>CutVelo</span></div>
+          <div id="cv-auth-main">
+            <div class="cv-seg">
+              <button type="button" id="cv-mode-signup" class="active">Sign up</button>
+              <button type="button" id="cv-mode-login">Log in</button>
+            </div>
+            <h2 id="cv-auth-title">Create your account</h2>
+            <p id="cv-auth-sub" class="cv-muted">Clip, caption, schedule and track — all in one place.</p>
+            <label id="cv-handle-wrap" class="cv-label">Handle<input id="cv-handle" class="cv-input" autocomplete="username" maxlength="30" placeholder="yourhandle"></label>
+            <label class="cv-label">Email<input id="cv-email" class="cv-input" type="email" autocomplete="email" placeholder="you@example.com"></label>
+            <label class="cv-label">Password
+              <span class="cv-pw"><input id="cv-password" class="cv-input" type="password" autocomplete="current-password" placeholder="At least 6 characters"><button type="button" id="cv-pw-toggle" class="cv-link">Show</button></span>
+            </label>
+            <div id="cv-auth-error" class="cv-error" hidden></div>
+            <button type="button" id="cv-auth-submit" class="cv-btn-primary">Create account</button>
+            <button type="button" id="cv-forgot-open" class="cv-link cv-center" hidden>Forgot password?</button>
+            <div class="cv-or"><span>or</span></div>
+            <button type="button" id="cv-google" class="cv-btn-ghost">Continue with Google</button>
+            <p class="cv-muted cv-note">Sign in with Apple is available in the CutVelo iOS app.</p>
+          </div>
+
+          <div id="cv-auth-reset" hidden>
+            <h2>Reset password</h2>
+            <p id="cv-reset-sub" class="cv-muted">Enter your email and we'll send a 6-digit code.</p>
+            <label class="cv-label">Email<input id="cv-reset-email" class="cv-input" type="email" placeholder="you@example.com"></label>
+            <div id="cv-reset-verify" hidden>
+              <label class="cv-label">6-digit code<input id="cv-reset-code" class="cv-input" inputmode="numeric" maxlength="6" placeholder="123456"></label>
+              <label class="cv-label">New password<input id="cv-reset-password" class="cv-input" type="password" autocomplete="new-password" placeholder="At least 6 characters"></label>
+            </div>
+            <div id="cv-reset-error" class="cv-error" hidden></div>
+            <button type="button" id="cv-reset-submit" class="cv-btn-primary">Send code</button>
+            <button type="button" id="cv-reset-back" class="cv-link cv-center">Back to log in</button>
+          </div>
+
+          <div id="cv-auth-welcome" hidden>
+            <div class="cv-check-big">✓</div>
+            <h2 id="cv-welcome-text">Welcome!</h2>
+            <p class="cv-muted">Next: quick Terms review, then a short tour.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="cv-terms" class="cv-stage" hidden>
+      <div class="cv-terms-card">
+        <header class="cv-terms-head">
+          <div id="cv-terms-badge" class="cv-badge"></div>
+          <h2>Terms &amp; Conditions</h2>
+          <p class="cv-muted">Please review what CutVelo is and is not responsible for before starting your tour.</p>
+        </header>
+        <div class="cv-terms-scroll">
+          <div class="cv-summary">
+            <div><b class="cv-ok">WHAT CUTVELO IS</b><p>An independent video clipping, AI editing, captioning, scheduling, and analytics tool for footage you own or have permission to use.</p></div>
+            <div><b class="cv-warn">WHAT CUTVELO IS NOT RESPONSIBLE FOR</b>
+              <ul>
+                <li>Third-party campaigns (Whop, Content Rewards, Vyro, Noisy) or their payouts</li>
+                <li>Copyright strikes, Content ID claims, DMCA notices, or unauthorized clips</li>
+                <li>Social media bans, shadowbans, API outages, or failed/delayed posts</li>
+                <li>Guaranteed views, viral performance, campaign approvals, or income</li>
+                <li>AI caption/edit mistakes not reviewed by you prior to publishing</li>
+              </ul></div>
+          </div>
+          <div id="cv-terms-sections"></div>
+          <p class="cv-muted"><a href="/terms" target="_blank" rel="noopener">Full Web Terms</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></p>
+        </div>
+        <footer class="cv-terms-foot">
+          <label class="cv-check-row"><input type="checkbox" id="cv-agree-terms"><span>I have read and agree to the <b>CutVelo Terms &amp; Conditions</b>, <b>Privacy Policy</b>, Indemnification, and Limitation of Liability.</span></label>
+          <label class="cv-check-row"><input type="checkbox" id="cv-agree-rights"><span>I confirm I will only upload/edit content I own or have permission to use, and I understand <b>CutVelo does not own or pay out third-party campaigns</b>.</span></label>
+          <div id="cv-terms-hint" class="cv-error" hidden>Please tick both boxes above to accept the Terms and continue.</div>
+          <div class="cv-terms-actions">
+            <button type="button" id="cv-terms-decline" class="cv-btn-ghost">Decline &amp; Sign Out</button>
+            <button type="button" id="cv-terms-accept" class="cv-btn-primary cv-muted-btn">Accept &amp; Continue</button>
+          </div>
+        </footer>
+      </div>
+    </section>
+  </div>
+
+  <div id="cv-tour" hidden>
+    <div id="cv-tour-spot"></div>
+    <div id="cv-tour-card" role="dialog" aria-label="CutVelo tutorial">
+      <div id="cv-tour-count" class="cv-badge"></div>
+      <h3 id="cv-tour-title"></h3>
+      <p id="cv-tour-body" class="cv-muted"></p>
+      <div id="cv-tour-dots"></div>
+      <div class="cv-terms-actions">
+        <button type="button" id="cv-tour-skip" class="cv-link">Skip tour</button>
+        <span style="flex:1"></span>
+        <button type="button" id="cv-tour-back" class="cv-btn-ghost">Back</button>
+        <button type="button" id="cv-tour-next" class="cv-btn-primary">Next</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Toast -->
   <div id="toast" role="status" hidden></div>

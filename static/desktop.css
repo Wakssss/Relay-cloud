@@ -2360,3 +2360,61 @@ dialog.modal::backdrop {
 .seg-btn { padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--text-muted); background: transparent; cursor: pointer; }
 .seg-btn:hover { color: var(--text); }
 .seg-btn.active { background: var(--accent-soft, rgba(163,230,53,0.16)); color: var(--accent); }
+
+/* ===== CutVelo onboarding (sign-up / terms / tutorial) ===== */
+#cv-onboard,#cv-tour{font-family:inherit}
+#cv-onboard[hidden],#cv-tour[hidden],.cv-stage[hidden],#cv-onboard [hidden],#cv-tour [hidden]{display:none!important}
+#cv-onboard{position:fixed;inset:0;z-index:9000;background:radial-gradient(circle at 50% 20%,#102014 0%,#090f0b 70%);overflow:auto}
+.cv-stage{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px;flex-direction:column;box-sizing:border-box}
+.cv-splash-logo{width:92px;height:92px;border-radius:24px;background:var(--accent);color:var(--accent-dark);font-weight:900;font-size:38px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 60px rgba(182,232,107,.45);animation:cvPop .9s ease both}
+.cv-splash-sub{margin-top:26px;letter-spacing:.35em;font-size:12px;color:var(--text-muted);animation:cvFade 1s .4s both}
+.cv-splash-title{font-size:44px;font-weight:900;color:var(--accent);animation:cvFade 1s .6s both}
+@keyframes cvPop{from{transform:scale(.4);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes cvFade{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@property --cv-ang{syntax:'<angle>';inherits:false;initial-value:0deg}
+.cv-neon-card{position:relative;width:min(430px,100%);padding:2px;border-radius:22px;background:conic-gradient(from var(--cv-ang),#b6e86b,#1a2f1d 25%,#b6e86b 50%,#1a2f1d 75%,#b6e86b);animation:cvSpin 4s linear infinite;box-shadow:0 0 40px rgba(182,232,107,.18)}
+@keyframes cvSpin{to{--cv-ang:360deg}}
+.cv-neon-inner{background:#0c140e;border-radius:20px;padding:26px 26px 22px}
+.cv-brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;margin-bottom:16px}
+.cv-brand-mark{width:34px;height:34px;border-radius:10px;background:var(--accent);color:var(--accent-dark);display:flex;align-items:center;justify-content:center;font-weight:900}
+.cv-neon-inner h2,.cv-terms-head h2{margin:12px 0 4px;font-size:22px}
+.cv-muted{color:var(--text-muted);font-size:13px}
+.cv-note{text-align:center;font-size:11.5px;margin:12px 0 0}
+.cv-seg{display:flex;background:#111c14;border-radius:12px;padding:4px;gap:4px}
+.cv-seg button{flex:1;border:0;background:transparent;color:var(--text-muted);padding:8px;border-radius:9px;font-weight:700;cursor:pointer}
+.cv-seg button.active{background:var(--accent);color:var(--accent-dark)}
+.cv-label{display:block;margin-top:12px;font-size:12px;font-weight:700;color:var(--text-muted)}
+.cv-input{display:block;width:100%;box-sizing:border-box;margin-top:5px;padding:11px 12px;border-radius:11px;border:1px solid var(--border-strong);background:#0a110c;color:var(--text);font-size:14px}
+.cv-input:focus{outline:none;border-color:var(--accent)}
+.cv-pw{position:relative;display:block}.cv-pw .cv-input{padding-right:58px}
+.cv-pw .cv-link{position:absolute;right:10px;top:50%;transform:translateY(-35%)}
+.cv-link{background:none;border:0;color:var(--accent);cursor:pointer;font-size:12.5px;font-weight:700;padding:4px}
+.cv-center{display:block;margin:10px auto 0}
+.cv-btn-primary,.cv-btn-ghost{width:100%;box-sizing:border-box;margin-top:14px;padding:12px 16px;border-radius:12px;font-weight:800;font-size:14px;cursor:pointer;border:1px solid var(--accent)}
+.cv-btn-primary{background:var(--accent);color:var(--accent-dark)}.cv-btn-primary:hover{background:var(--accent-hover)}
+.cv-btn-primary:disabled{opacity:.6;cursor:wait}
+.cv-btn-ghost{background:transparent;color:var(--text);border-color:var(--border-strong)}.cv-btn-ghost:hover{border-color:var(--accent)}
+.cv-muted-btn{opacity:.45}
+.cv-error{margin-top:10px;padding:9px 11px;border-radius:10px;background:rgba(248,113,113,.12);color:#f87171;font-size:12.5px}
+.cv-or{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--text-dim);font-size:12px}
+.cv-or:before,.cv-or:after{content:"";flex:1;height:1px;background:var(--border)}
+.cv-check-big{width:64px;height:64px;border-radius:50%;background:var(--accent);color:var(--accent-dark);font-size:34px;font-weight:900;display:flex;align-items:center;justify-content:center;margin:10px auto;animation:cvPop .5s both}
+#cv-auth-welcome{text-align:center;padding:12px 0}
+.cv-badge{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--accent);background:var(--accent-soft);padding:5px 10px;border-radius:999px}
+.cv-terms-card{width:min(760px,100%);height:min(88vh,860px);display:flex;flex-direction:column;background:#0c140e;border:1px solid var(--border-strong);border-radius:20px;overflow:hidden}
+.cv-terms-head{padding:20px 24px 12px;border-bottom:1px solid var(--border)}
+.cv-terms-scroll{flex:1;overflow:auto;padding:16px 24px}
+.cv-summary{display:grid;grid-template-columns:1fr 1fr;gap:16px;background:#101b13;border:1px solid var(--border-strong);border-radius:14px;padding:14px 16px;margin-bottom:16px;font-size:13px}
+.cv-summary p{margin:5px 0 0;color:var(--text-muted)}.cv-summary ul{margin:6px 0 0;padding-left:18px;color:var(--text-muted)}
+.cv-ok{color:var(--accent)}.cv-warn{color:#fde047}
+.cv-sec{margin-bottom:14px}.cv-sec h4{margin:0 0 4px;font-size:14px}.cv-sec p{margin:0;font-size:12.8px;line-height:1.55;color:var(--text-muted)}
+.cv-terms-foot{padding:14px 24px 18px;border-top:1px solid var(--border);background:#0a110c}
+.cv-check-row{display:flex;gap:10px;align-items:flex-start;font-size:13px;margin-bottom:8px;cursor:pointer}
+.cv-check-row input{margin-top:3px;accent-color:#b6e86b;width:16px;height:16px;flex:none}
+.cv-terms-actions{display:flex;gap:10px;align-items:center}.cv-terms-actions .cv-btn-primary,.cv-terms-actions .cv-btn-ghost{margin-top:8px;width:auto;flex:1}
+@media(max-width:640px){.cv-summary{grid-template-columns:1fr}}
+#cv-tour{position:fixed;inset:0;z-index:9500}
+#cv-tour-spot{position:fixed;border-radius:14px;box-shadow:0 0 0 9999px rgba(3,8,5,.78),0 0 0 2px var(--accent),0 0 30px rgba(182,232,107,.5);transition:all .35s ease;pointer-events:none}
+#cv-tour-card{position:fixed;width:340px;max-width:calc(100vw - 24px);background:#0c140e;border:1px solid var(--accent);border-radius:16px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.6);transition:all .35s ease}
+#cv-tour-card h3{margin:10px 0 4px;font-size:17px}#cv-tour-card p{margin:0 0 10px;line-height:1.5}
+#cv-tour-dots{display:flex;gap:6px;margin-bottom:6px}#cv-tour-dots i{width:7px;height:7px;border-radius:50%;background:var(--border-strong)}#cv-tour-dots i.on{background:var(--accent);width:18px;border-radius:6px}
