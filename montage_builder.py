@@ -1972,7 +1972,7 @@ def render_montage(
 
         # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
         prog(87, "Isolating speech & mixing exact-speed Noisy drop..." if style_id == "noisy_cinema" else "Mixing beat-synced drop & transitions audio...")
-        has_hook_audio = (style_id != "beauty_reflection") and (style_id not in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv") or bool(keep_hook_speech)) and _has_audio_stream(hook_src["path"])
+        has_hook_audio = (style_id != "beauty_reflection") and bool(keep_hook_speech) and _has_audio_stream(hook_src["path"])
         audio_inputs = list(video_in_args)
         next_idx = 1
         hook_a_idx = None
@@ -2067,6 +2067,16 @@ def render_montage(
                     "aecho=0.84:0.86:48|88:0.20|0.12,"
                     f"volume='if(lt(t,{h_dur:.3f}),{intro_g:.4f}+({drop_gain - intro_g:.4f})*t/{max(0.1, h_dur):.3f},{drop_gain:.4f})':eval=frame,"
                     f"afade=t=in:st=0:d=0.35,afade=t=out:st={max(0.2, total_dur - 0.85):.3f}:d=0.85[sa]"
+                )
+            elif hook_a_idx is None:
+                # Music-only edit (e.g., Noisy dance/AMV): crisp full-spectrum music from frame 1, surging cleanly on drop!
+                full_g = min(1.18, max(0.90, drop_gain))
+                intro_g = max(0.72, min(full_g, hook_gain if hook_gain > 0.35 else full_g * 0.88))
+                af_parts.append(
+                    f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                    "aresample=48000,aformat=channel_layouts=stereo,"
+                    f"volume='if(lt(t,{h_dur:.3f}),{intro_g:.4f}+({full_g - intro_g:.4f})*t/{max(0.1, h_dur):.3f},{full_g:.4f})':eval=frame,"
+                    f"afade=t=in:st=0:d=0.06,afade=t=out:st={max(0.2, total_dur - 0.65):.3f}:d=0.65[sa]"
                 )
             elif hook_gain <= 0.001:
                 af_parts.append(
