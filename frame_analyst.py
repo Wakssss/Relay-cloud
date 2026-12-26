@@ -276,11 +276,12 @@ def _extract_candidate_frames(
     # Keep visually distinct top candidates, then order chronologically per source so Vision sees real story flow!
     ranked = sorted(raw_cands, key=lambda c: c["score"], reverse=True)
     kept: list[dict] = []
+    kept_obj_ids: set[int] = set()
     for relax in (0.12, 0.05, 0.0):
         for c in ranked:
             if len(kept) >= max_candidates:
                 break
-            if c in kept:
+            if id(c) in kept_obj_ids:
                 continue
             if relax > 0 and any(
                 k["source_id"] == c["source_id"]
@@ -290,6 +291,7 @@ def _extract_candidate_frames(
             ):
                 continue
             kept.append(c)
+            kept_obj_ids.add(id(c))
         if len(kept) >= max_candidates:
             break
 
@@ -366,7 +368,8 @@ def _select_local_cohesive_cluster(
                     best_sum = s
                     best_i = i
             pool = primary[best_i : best_i + win_len]
-            rest = [c for c in candidates if c not in pool]
+            pool_ids = {c["id"] for c in pool}
+            rest = [c for c in candidates if c["id"] not in pool_ids]
         else:
             pool = list(candidates)
             rest = []
@@ -396,7 +399,15 @@ def _select_local_cohesive_cluster(
         for c in alts
     ]
     hook_pick = (
-        {"id": top[0]["id"], "start": top[0]["start"], "source_type": top[0]["source_type"], "source_id": top[0]["source_id"], "reason": "Strongest opening scene frame"}
+        {
+            "id": top[0]["id"],
+            "start": top[0]["start"],
+            "source_type": top[0]["source_type"],
+            "source_id": top[0]["source_id"],
+            "source_name": top[0]["source_name"],
+            "reason": "Strongest opening scene frame",
+            "thumb": top[0]["thumb"],
+        }
         if top else None
     )
     summary = (
@@ -405,6 +416,14 @@ def _select_local_cohesive_cluster(
         else f"Selected {len(selected)} highest-contrast frames across your selected clips."
     )
     return selected, alternates, hook_pick, summary
+
+
+def _parse_frame_id(val) -> int:
+    """Safely parse integer frame IDs even if Gemini formats them as '#04' or 'Frame 4'."""
+    if isinstance(val, int):
+        return val
+    m = re.search(r"\d+", str(val or ""))
+    return int(m.group(0)) if m else 0
 
 
 def analyze_frames_for_edit(
@@ -519,7 +538,7 @@ def analyze_frames_for_edit(
                 for item in raw.get("selected") or []:
                     if not isinstance(item, dict):
                         continue
-                    cid = int(item.get("id") or 0)
+                    cid = _parse_frame_id(item.get("id"))
                     if cid in cand_by_id and cid not in used_ids:
                         used_ids.add(cid)
                         role = str(item.get("role") or "action").strip().lower()
@@ -532,7 +551,7 @@ def analyze_frames_for_edit(
                 for item in raw.get("alternates") or []:
                     if not isinstance(item, dict):
                         continue
-                    cid = int(item.get("id") or 0)
+                    cid = _parse_frame_id(item.get("id"))
                     if cid in cand_by_id and cid not in used_ids:
                         used_ids.add(cid)
                         role = str(item.get("role") or "action").strip().lower()
@@ -544,7 +563,7 @@ def analyze_frames_for_edit(
                             break
                 hp = raw.get("hook_pick")
                 if isinstance(hp, dict):
-                    hid = int(hp.get("id") or 0)
+                    hid = _parse_frame_id(hp.get("id"))
                     if hid in cand_by_id:
                         hc = cand_by_id[hid]
                         hook_pick = {

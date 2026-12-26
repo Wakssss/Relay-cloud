@@ -610,11 +610,13 @@ def scan_cinematic_shots(
 
     # If still short (e.g. a single short 10s clip), allow closer spacing to fill target_shots
     if len(picked) < target_shots:
+        picked_obj_ids = {id(p) for p in picked}
         for c in ranked:
             if len(picked) >= target_shots:
                 break
-            if c not in picked:
+            if id(c) not in picked_obj_ids:
                 picked.append(c)
+                picked_obj_ids.add(id(c))
 
     # Order cleanly: preserve story arc progression across sources (or chronological within 1 source)
     if len(sources) == 1:
@@ -2262,8 +2264,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             track_id = str(payload.get("track_id") or "").strip() or None
             pacing_mode = str(payload.get("pacing_mode") or ("major_drops" if style_id == "noisy_cinema" else "rapid_beats")).strip().lower()
 
-            # Auto-plan shots if caller passed montage_sources without explicit shots
-            if not shots:
+            # Auto-plan shots if caller passed montage_sources with fewer than 2 explicit shots
+            if len(shots) < 2:
                 m_srcs = []
                 for ref in (payload.get("montage_sources") or [])[:10]:
                     s_obj = resolve_input_source(store, ref.get("source_type", ""), ref.get("source_id", ""))
@@ -2741,7 +2743,10 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
         q = str(request.args.get("q") or "").strip()
         if len(q) < 2:
             raise ValueError("Type a character, fight, or movie scene to search (e.g. 'Gojo vs Toji').")
-        limit = max(3, min(14, int(request.args.get("limit") or 10)))
+        try:
+            limit = max(3, min(14, int(request.args.get("limit") or 10)))
+        except (TypeError, ValueError):
+            limit = 10
         items = search_scene_packs(q, limit=limit)
         return jsonify(ok=True, query=q, items=items)
 
