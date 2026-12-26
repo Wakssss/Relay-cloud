@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CutVelo — Creator Studio & Publisher</title>
   <meta name="description" content="CutVelo Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
-  <link rel="icon" href="/static/cutvelo.ico?v=20261215a">
-  <link rel="stylesheet" href="/static/desktop.css?v=20261215a">
-  <script src="/static/desktop.js?v=20261215a" defer></script>
+  <link rel="icon" href="/static/cutvelo.ico?v=20261226a">
+  <link rel="stylesheet" href="/static/desktop.css?v=20261226a">
+  <script src="/static/desktop.js?v=20261226a" defer></script>
 </head>
 <body>
 
@@ -15,7 +15,7 @@
   <div id="auth-gate" class="auth-gate" hidden>
     <form id="auth-form" class="auth-card">
       <div class="auth-brand">
-        <img src="/static/cutvelo-logo.png?v=20261215a" alt="CutVelo logo">
+        <img src="/static/cutvelo-logo.png?v=20261226a" alt="CutVelo logo">
         <span>Cut<span class="dot">Velo</span></span>
       </div>
       <h1>Unlock CutVelo Desktop</h1>
@@ -37,7 +37,7 @@
     <!-- Left Navigation Rail -->
     <aside class="sidebar" aria-label="Main navigation">
       <a class="brand-link" href="/app" id="brand-home">
-        <img class="brand-logo" src="/static/cutvelo-logo.png?v=20261215a" alt="CutVelo">
+        <img class="brand-logo" src="/static/cutvelo-logo.png?v=20261226a" alt="CutVelo">
         <span class="brand-word">Cut<span class="dot">Velo</span></span>
         <span class="brand-tag">Desktop</span>
       </a>
@@ -103,7 +103,8 @@
             <span id="topbar-channel-count" class="channel-count" hidden>2</span>
             <span aria-hidden="true">▾</span>
           </button>
-          <button type="button" id="topbar-music-btn" class="btn btn-secondary btn-sm" title="Manage offloaded music tracks">♪ Music</button>
+          <button type="button" id="topbar-profile-btn" class="btn btn-secondary btn-sm" title="Creator Profile &amp; Per-Handle Content Breakdown">👤 Profile</button>
+          <button type="button" id="topbar-music-btn" class="btn-icon" title="Music Library" aria-label="Music Library">♪</button>
           <button type="button" id="topbar-alerts-btn" class="btn-icon" title="New Campaign Alerts" aria-label="Campaign alerts">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span id="topbar-bell-dot" class="bell-dot" hidden>0</span>
@@ -227,7 +228,7 @@
             <div class="panel-head">
               <div>
                 <h3>Import Source Video to Clip Studio</h3>
-                <span class="muted" style="font-size:12.5px">Paste a YouTube, Frame.io, Google Drive, or direct MP4 URL — or upload a local video file.</span>
+                <span class="muted" style="font-size:12.5px">Paste a YouTube, Twitch, Kick, TikTok, Instagram, Frame.io, Google Drive, or direct MP4 URL (strictly 720p+ HD, 1080p+ preferred) — or upload a local file.</span>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                 <button type="button" id="studio-open-montage-btn" class="btn btn-primary btn-sm">🎬 Montage Builder + AI Director</button>
@@ -237,8 +238,8 @@
             </div>
             <form id="studio-import-url-form" style="display:grid;grid-template-columns:1fr 220px 110px 110px auto;gap:10px;align-items:end">
               <div>
-                <label class="field-label" for="studio-url-input">Video / Frame.io / YouTube URL</label>
-                <input id="studio-url-input" class="field-input" type="url" placeholder="https://youtube.com/watch?v=… or Frame.io / Drive link" required>
+                <label class="field-label" for="studio-url-input">YouTube / Twitch / Kick / TikTok / Frame.io / Drive URL</label>
+                <input id="studio-url-input" class="field-input" type="url" placeholder="https://youtube.com/watch?v=… · twitch.tv · kick.com · tiktok.com · Frame.io" required>
               </div>
               <div>
                 <label class="field-label" for="studio-campaign-select">Attach Campaign (optional)</label>
@@ -295,9 +296,37 @@
               <button type="button" class="pill-tab" data-camp-mode="pinned">Pinned Brief</button>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <button type="button" id="camp-alerts-open-btn" class="btn btn-secondary btn-sm">🔔 Campaign Alerts</button>
-              <button type="button" id="camp-refresh-btn" class="btn btn-primary btn-sm">Refresh Campaigns</button>
+              <button type="button" id="camp-cutvelo-btn" class="btn btn-secondary btn-sm">⚡ CutVelo Exclusive</button>
+              <button type="button" id="camp-alerts-open-btn" class="btn btn-secondary btn-sm">🔔 Alerts</button>
+              <button type="button" id="camp-refresh-btn" class="btn btn-primary btn-sm">Refresh</button>
             </div>
+          </div>
+
+          <!-- CutVelo Exclusive Personal Campaign Dropdown -->
+          <div id="camp-cutvelo-dropdown" class="panel-card" style="border-color:rgba(163,255,18,0.35);background:linear-gradient(135deg,rgba(163,255,18,0.08),rgba(20,25,20,0.95));margin-bottom:12px" hidden>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+              <div style="flex:1;min-width:240px">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                  <span class="tag-pill ready">⚡ CUTVELO EXCLUSIVE</span>
+                  <strong style="font-size:14px">Launch Your Own Personal Campaign on CutVelo</strong>
+                </div>
+                <p class="muted" style="font-size:12.5px;margin:0;line-height:1.45">Contact the CutVelo team if you want to add your own personal campaign exclusive to CutVelo — reach verified Shorts, Reels &amp; TikTok clippers directly with custom CPM payouts.</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <a class="btn btn-primary btn-sm" href="mailto:support@cutvelo.app?subject=CutVelo%20Exclusive%20Campaign%20Inquiry">Contact CutVelo Team ↗</a>
+                <button type="button" id="camp-cutvelo-close" class="btn btn-ghost btn-xs">Dismiss</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3rd-Party Campaigns Legal & Payout Verification Banner -->
+          <div id="camp-disclaimer-banner" class="panel-card" style="padding:10px 14px;margin-bottom:12px;border-color:rgba(245,158,11,0.32);background:rgba(245,158,11,0.06);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div style="font-size:12px;color:var(--text-muted);line-height:1.45;flex:1;min-width:260px">
+              <strong style="color:#F59E0B">3rd-Party Campaigns Notice:</strong> Content Rewards (Whop), Vyro &amp; Noisy campaigns are owned and paid by independent 3rd parties — CutVelo does not own or process payouts. Sign up &amp; verify your own account on
+              <a href="https://whop.com/content-rewards" target="_blank" rel="noopener" style="color:var(--accent)">Whop (Content Rewards) ↗</a> or
+              <a href="https://vyro.com" target="_blank" rel="noopener" style="color:var(--accent)">Vyro ↗</a> to receive payouts.
+            </div>
+            <button type="button" id="camp-disclaimer-dismiss" class="btn btn-ghost btn-xs">Got it</button>
           </div>
 
           <!-- Sub-view A: Discover -->
@@ -418,6 +447,7 @@
             <div class="pill-group">
               <button type="button" class="pill-tab active" data-an-plat="instagram">◎ Instagram Reels</button>
               <button type="button" class="pill-tab" data-an-plat="youtube">▶ YouTube Shorts</button>
+              <button type="button" class="pill-tab" data-an-plat="tiktok">♪ TikTok (Read-Only)</button>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <div id="an-channel-pills" class="pill-group"></div>
@@ -427,11 +457,12 @@
                 <option value="likes">Most Likes</option>
                 <option value="comments">Most Comments</option>
               </select>
+              <button type="button" id="an-leaderboard-btn" class="btn btn-secondary btn-sm">🏆 Leaderboard</button>
               <button type="button" id="an-refresh-btn" class="btn btn-primary btn-sm">Refresh Stats</button>
             </div>
           </div>
 
-          <div class="kpi-grid">
+          <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(175px,1fr))">
             <div class="kpi-card">
               <div class="kpi-label">Tracked Videos</div>
               <div id="an-kpi-videos" class="kpi-value">0</div>
@@ -452,9 +483,18 @@
               <div id="an-kpi-comments" class="kpi-value">—</div>
               <div id="an-cov-comments" class="kpi-sub">cumulative snapshot</div>
             </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Est. Campaign Earnings</div>
+              <div id="an-kpi-earnings" class="kpi-value live">$0.00</div>
+              <div class="kpi-sub" style="display:flex;align-items:center;gap:5px;margin-top:4px">
+                <span>RPM $</span>
+                <input id="an-rpm-input" type="number" step="0.25" min="0.1" max="50" value="1.50" style="width:54px;padding:2px 5px;font-size:11px;border-radius:6px;border:1px solid var(--border);background:var(--input-bg);color:var(--text)">
+                <span>/ 1K</span>
+              </div>
+            </div>
           </div>
 
-          <p id="an-note" class="muted" style="font-size:12px;margin:0 0 12px"></p>
+          <p id="an-note" class="muted" style="font-size:11.5px;opacity:0.78;margin:0 0 12px"></p>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -473,19 +513,31 @@
           </div>
           <div id="an-empty" class="empty-box" style="margin-top:14px" hidden>
             <h3>No tracked posts on this channel yet</h3>
-            <p>Once CutVelo posts to this Instagram or YouTube channel, live performance metrics appear here automatically.</p>
+            <p>Once CutVelo posts to this Instagram or YouTube channel (or connects TikTok read-only analytics), live performance metrics appear here automatically.</p>
           </div>
         </section>
 
         <!-- ==================== TAB 6: SETTINGS ==================== -->
         <section id="panel-settings" class="tab-panel">
+          <!-- Creator Profile Banner (Matches iOS Settings Top Card) -->
+          <div class="panel-card" style="margin-bottom:14px;border-color:rgba(163,255,18,0.32);background:linear-gradient(135deg,rgba(163,255,18,0.08),rgba(20,25,20,0.96));display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:12px;min-width:0">
+              <div class="profile-avatar-lg">CV</div>
+              <div>
+                <h3 style="margin:0;font-size:15.5px;font-weight:800">Creator Profile &amp; Per-Handle Content Breakdown</h3>
+                <p id="set-profile-summary" class="muted" style="font-size:12px;margin:3px 0 0">Self-learning content history &amp; auto-routing across your connected YouTube &amp; Instagram handles.</p>
+              </div>
+            </div>
+            <button type="button" id="set-open-profile-btn" class="btn btn-primary btn-sm">Open Creator Profile ↗</button>
+          </div>
+
           <div class="settings-grid">
             <!-- Connected Accounts -->
             <div class="panel-card">
               <div class="panel-head">
                 <div>
                   <h3>Connected Channels</h3>
-                  <span class="muted" style="font-size:12px">Switch active default channels or connect multiple YouTube &amp; Instagram accounts.</span>
+                  <span class="muted" style="font-size:12px">Switch active default channels or connect multiple YouTube &amp; Instagram accounts. CutVelo auto-learns each handle's content history.</span>
                 </div>
               </div>
 
@@ -507,8 +559,22 @@
 
               <div class="field-label">YouTube Shorts Channels</div>
               <div id="set-yt-list"></div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 16px">
                 <button type="button" id="set-connect-yt" class="btn btn-secondary btn-sm">＋ Add YouTube Channel</button>
+              </div>
+
+              <div class="field-label">TikTok Analytics (Read-Only)</div>
+              <div id="set-tiktok-box" class="panel-card" style="background:var(--input-bg);padding:10px 12px;margin:4px 0 0">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <div style="font-size:12.5px"><strong id="set-tiktok-status">Not connected</strong></div>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" id="set-connect-tiktok" class="btn btn-secondary btn-xs">Connect TikTok Analytics</button>
+                    <button type="button" id="set-disconnect-tiktok" class="btn btn-danger btn-xs" hidden>Disconnect</button>
+                  </div>
+                </div>
+                <p class="muted" style="font-size:11px;margin:6px 0 0;line-height:1.4">
+                  Note: CutVelo cannot post directly to TikTok (export MP4 &amp; post in the TikTok app). Connecting TikTok syncs read-only view analytics &amp; Leaderboard stats only.
+                </p>
               </div>
             </div>
 
@@ -588,7 +654,7 @@
             <!-- Drive Sync, Storage & Session -->
             <div class="panel-card">
               <div class="panel-head">
-                <h3>CutVelo iOS Cloud Sync, Backup &amp; Session</h3>
+                <h3>CutVelo iOS Cloud Sync, Backup &amp; Legal</h3>
                 <button type="button" id="set-drive-sync" class="btn btn-secondary btn-sm">Sync Google Drive</button>
               </div>
               <label class="field-label" for="set-server-url">Linked CutVelo Cloud Server (Same as CutVelo iOS)</label>
@@ -598,9 +664,12 @@
               </div>
               <p id="set-storage-text" class="muted" style="font-size:13px;margin:0 0 14px">Checking server storage…</p>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" id="set-open-music" class="btn btn-secondary btn-sm">♪ Open Music Library</button>
-                <button type="button" id="set-open-alerts" class="btn btn-secondary btn-sm">🔔 Campaign Alerts</button>
-                <a class="btn btn-ghost btn-sm" href="/setup" target="_blank" rel="noopener noreferrer">OAuth Setup Guide ↗</a>
+                <button type="button" id="set-open-music" class="btn btn-secondary btn-sm">♪ Music Library</button>
+                <button type="button" id="set-open-alerts" class="btn btn-secondary btn-sm">🔔 Alerts</button>
+                <a class="btn btn-ghost btn-sm" href="/setup" target="_blank" rel="noopener noreferrer">OAuth Guide ↗</a>
+                <a class="btn btn-ghost btn-sm" href="/terms" target="_blank" rel="noopener noreferrer">Terms ↗</a>
+                <a class="btn btn-ghost btn-sm" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy ↗</a>
+                <a class="btn btn-ghost btn-sm" href="mailto:dmca@cutvelo.app?subject=DMCA%20Takedown%20Request">DMCA ↗</a>
                 <button type="button" id="set-signout" class="btn btn-danger btn-sm" hidden>Lock / Sign Out</button>
               </div>
             </div>
@@ -933,12 +1002,12 @@
     </div>
   </dialog>
 
-  <!-- Montage Builder + AI Director Modal -->
+  <!-- Montage Builder + AI Director + AI Frame Analyst Modal -->
   <dialog id="modal-montage" class="modal modal-wide">
     <div class="modal-header">
       <div>
-        <h2>🎬 Montage Builder + AI Director</h2>
-        <div class="muted" style="font-size:12px;margin-top:2px">Prompt-to-Edit · Scout Influence · Dialogue Intro + Beat-Drop · Channel Tag</div>
+        <h2>🎬 Montage Builder + AI Director + Frame Analyst</h2>
+        <div class="muted" style="font-size:12px;margin-top:2px">Scout-First HD Scene Packs · AI Frame Analyst · 9 Live Presets · Dialogue Intro + Beat-Drop · Channel Tag</div>
       </div>
       <button type="button" class="modal-close" data-close="modal-montage" aria-label="Close">×</button>
     </div>
@@ -950,30 +1019,46 @@
           <span id="montage-vision-badge" class="tag-pill ready">Groq + Gemini Vision</span>
         </div>
         <div style="display:flex;gap:8px;align-items:stretch;flex-wrap:wrap">
-          <input id="montage-ai-prompt" class="field-input" style="flex:1;min-width:240px" placeholder="e.g. Fast dark Gojo &amp; Geto edit with dialogue intro then beat drop, @finiteclipss tag…">
+          <input id="montage-ai-prompt" class="field-input" style="flex:1;min-width:240px" placeholder="e.g. Fast viral glow loop Gojo edit with high contrast transitions, dialogue intro then beat drop…">
           <button type="button" id="montage-ai-direct-btn" class="btn btn-primary btn-sm">✨ AI Direct</button>
         </div>
         <p id="montage-ai-status" class="muted" style="font-size:12px;margin:8px 0 0" hidden></p>
       </div>
 
+      <!-- Scout-First HD Scene Pack Helper (720p+ / 1080p+ / 4K) -->
+      <div class="panel-card" style="margin:0;background:var(--surface-alt);border-color:rgba(163,230,53,0.28)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+          <strong style="font-size:13px">🎯 Scout-First HD Scene Pack Helper</strong>
+          <span class="tag-pill ready" style="font-size:10.5px">Scout Viral First · 720p+ / 1080p–4K Gate</span>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-bottom:8px">Scouts viral edits first to extract trending angles, then pulls varied raw 1080p+/4K scene packs (strictly rejects &lt;720p slop).</div>
+        <div style="display:flex;gap:8px">
+          <input id="montage-scenepack-query" class="field-input" style="flex:1" placeholder="Character / anime / topic (e.g. Gojo Satoru, Sung Jin-Woo, Sukuna, Spider-Man)…">
+          <button type="button" id="montage-scenepack-btn" class="btn btn-primary btn-sm">🔍 Scout + Find HD Packs</button>
+        </div>
+        <div id="montage-scenepack-scout" class="sp-scout-strip" hidden></div>
+        <div id="montage-scenepack-results" class="sp-results-row" hidden></div>
+      </div>
+
       <!-- Scout Influence & Pull to Studio -->
       <div class="panel-card" style="margin:0;background:var(--surface-alt)">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <strong style="font-size:13px">🔍 Scout Influence &amp; + Pull to Studio</strong>
+          <strong style="font-size:13px">🔥 Viral Edit Scout &amp; Style Influence</strong>
           <span id="montage-influence-count" class="muted" style="font-size:11.5px">Select viral edits as pacing/visual influence</span>
         </div>
         <div style="display:flex;gap:8px">
-          <input id="montage-scout-query" class="field-input" style="flex:1" placeholder="Search viral edits (e.g. Gojo Geto edit, Doctor Doom edit, DBZ hopecore)…">
+          <input id="montage-scout-query" class="field-input" style="flex:1" placeholder="Search viral edits (e.g. Gojo edit, Doctor Doom edit, DBZ hopecore)…">
           <button type="button" id="montage-scout-btn" class="btn btn-secondary btn-sm">Scout</button>
         </div>
         <div id="montage-scout-results" style="display:flex;gap:10px;overflow-x:auto;padding-top:10px" hidden></div>
       </div>
 
-      <!-- Footage + Dialogue Intro + Snap to End -->
+      <!-- Footage + Soundtrack -->
       <div class="two-col">
         <div>
-          <label class="field-label" for="montage-source-select">Studio Footage Source</label>
+          <label class="field-label" for="montage-source-select">Primary Studio Footage Source</label>
           <select id="montage-source-select" class="field-select"></select>
+          <div id="montage-source-quality-note" class="muted" style="font-size:11px;margin-top:4px" hidden></div>
         </div>
         <div>
           <label class="field-label" for="montage-track-select">Soundtrack (Music Library)</label>
@@ -981,6 +1066,31 @@
         </div>
       </div>
 
+      <!-- AI Frame Analyst -->
+      <div class="panel-card" style="margin:0;background:var(--surface-alt);border-color:rgba(167,139,250,0.32)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:13px">👁 AI Frame Analyst (Curated Storyboard + 1-Tap Swap)</strong>
+          <span id="montage-analyst-badge" class="muted" style="font-size:11px">Scans source footage for sharpest, highest-impact frames</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <input id="montage-analyst-focus" class="field-input" style="flex:2;min-width:200px" placeholder="Focus moment (e.g. Gojo Hollow Purple, eyes reveal, domain expansion)…">
+          <select id="montage-analyst-scope" class="field-select" style="flex:1;min-width:140px">
+            <option value="focused">Focused (1–2 sources)</option>
+            <option value="varied">Varied (multi-source)</option>
+          </select>
+          <select id="montage-pacing-mode" class="field-select" style="flex:1;min-width:130px">
+            <option value="auto">Pacing: Auto</option>
+            <option value="fast">Fast Cuts</option>
+            <option value="balanced">Balanced</option>
+            <option value="cinematic">Cinematic Slow</option>
+          </select>
+          <button type="button" id="montage-analyze-btn" class="btn btn-secondary btn-sm">👁 Analyze Frames</button>
+        </div>
+        <div id="montage-storyboard-wrap" hidden></div>
+        <div id="montage-swap-tray" class="swap-tray" hidden></div>
+      </div>
+
+      <!-- Dialogue Intro + Snap to End -->
       <div class="panel-card" style="margin:0;background:var(--surface-alt)">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
           <label style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600">
@@ -995,24 +1105,26 @@
           </div>
           <div>
             <label class="field-label" for="montage-hook-end">Intro End / Drop Time (sec)</label>
-            <input id="montage-hook-end" class="field-input" type="number" step="0.1" min="0" value="5.0">
+            <input id="montage-hook-end" class="field-input" type="number" step="0.1" min="0" value="4.0">
           </div>
         </div>
         <div id="montage-dialogue-hint" class="muted" style="font-size:11.5px;margin-top:6px"></div>
       </div>
 
-      <!-- Preset, Captions, Channel Tag -->
+      <!-- Preset, Aspect Mode, Captions, Channel Tag -->
       <div class="two-col">
         <div>
-          <label class="field-label" for="montage-style-select">Edit Style / Preset</label>
+          <label class="field-label" for="montage-style-select">Edit Style / Preset (All 9 Live Presets)</label>
           <select id="montage-style-select" class="field-select">
-            <option value="anime_edit">Anime Edit (Fast Beat Cuts + Flash)</option>
+            <option value="viral_glow_loop">Viral Glow Loop (High-Contrast + Swipe/Whirl + Seamless Loop)</option>
+            <option value="electric_flash_amv">Electric Flash AMV (Impact Strobes + Fast Beat Cuts)</option>
+            <option value="noisy_cinema">Noisy Cinema (Clean Music Campaign Full-HD)</option>
+            <option value="beauty_reflection">Beauty Reflection (Soft Glow + Smooth Dissolves)</option>
             <option value="hopecore_cinema">Hopecore Cinema (Warm Bloom + Dialogue)</option>
+            <option value="aura_blackout">Aura Blackout (Dark Vignette + Blackout Flash)</option>
+            <option value="square_cinema">Square Cinema (4:3 Editorial Letterbox)</option>
             <option value="dark_aura">Dark Aura / Dread (High Contrast + Shake)</option>
-            <option value="beat_drop">Beat Drop Velocity</option>
-            <option value="velocity_rhythm">Velocity Rhythm</option>
-            <option value="glitch_impact">Glitch Impact</option>
-            <option value="clean_flow">Clean Flow</option>
+            <option value="velocity_drop">Velocity Drop (Rhythm Speed-Ramp + Drop)</option>
           </select>
         </div>
         <div>
@@ -1035,16 +1147,30 @@
 
       <div class="two-col">
         <div>
+          <label class="field-label" for="montage-aspect-mode">Framing / Aspect Mode</label>
+          <select id="montage-aspect-mode" class="field-select">
+            <option value="full_916">Full 9:16 Vertical (1080×1920 Full HD)</option>
+            <option value="cinema_43">Cinema 4:3 Editorial Frame</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="montage-hook-caption">Optional Intro Hook Text</label>
+          <input id="montage-hook-caption" class="field-input" placeholder="Optional bold hook overlay on intro…">
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
           <label class="field-label" for="montage-tag-text">Channel Tag / Watermark</label>
           <input id="montage-tag-text" class="field-input" value="@finiteclipss" placeholder="@yourhandle">
         </div>
         <div>
           <label class="field-label" for="montage-tag-mode">Tag Placement</label>
           <select id="montage-tag-mode" class="field-select">
-            <option value="both">Corner + Glowing End Card</option>
+            <option value="both">In-Video + Glowing End Card</option>
             <option value="end_card">Glowing End Card Only</option>
-            <option value="corner">Subtle Corner Only</option>
-            <option value="none">No Channel Tag</option>
+            <option value="in_video">Subtle In-Video Only</option>
+            <option value="off">No Channel Tag</option>
           </select>
         </div>
       </div>
@@ -1063,6 +1189,58 @@
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close="modal-montage">Close</button>
       <button type="button" id="montage-render-btn" class="btn btn-primary">🎬 Render Montage &amp; Send to Library</button>
+    </div>
+  </dialog>
+
+  <!-- Creator Profile & Per-Handle Content Breakdown Modal -->
+  <dialog id="modal-profile" class="modal modal-wide">
+    <div class="modal-header">
+      <div>
+        <h2>👤 Creator Profile &amp; Account Content Breakdown</h2>
+        <div class="muted" style="font-size:12px;margin-top:2px">Self-learning recency-weighted per-handle content niches · Auto-routes clips to the right YouTube &amp; Instagram channel</div>
+      </div>
+      <button type="button" class="modal-close" data-close="modal-profile" aria-label="Close">×</button>
+    </div>
+    <div id="profile-modal-body" class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+      <div class="muted">Loading Creator Profile…</div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" id="profile-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh Profile</button>
+      <button type="button" class="btn btn-ghost" data-close="modal-profile">Close</button>
+    </div>
+  </dialog>
+
+  <!-- CutVelo Top 1,000 Leaderboard Modal -->
+  <dialog id="modal-leaderboard" class="modal modal-wide">
+    <div class="modal-header">
+      <div>
+        <h2>🏆 CutVelo Top 1,000 Leaderboard</h2>
+        <div class="muted" style="font-size:12px;margin-top:2px">Opt-in creator rankings across YouTube, Instagram &amp; TikTok · Randomized or custom handle (never exposes email)</div>
+      </div>
+      <button type="button" class="modal-close" data-close="modal-leaderboard" aria-label="Close">×</button>
+    </div>
+    <div id="leaderboard-modal-body" class="modal-body" style="display:flex;flex-direction:column;gap:14px">
+      <div class="muted">Loading Leaderboard…</div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" id="leaderboard-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh</button>
+      <button type="button" class="btn btn-ghost" data-close="modal-leaderboard">Close</button>
+    </div>
+  </dialog>
+
+  <!-- Clip Content Type Quick Modal -->
+  <dialog id="modal-content-category" class="modal modal-narrow">
+    <div class="modal-header">
+      <h2>🏷 Clip Content Type &amp; Auto-Route</h2>
+      <button type="button" class="modal-close" data-close="modal-content-category" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <p id="cat-modal-clip-title" style="margin:0 0 10px;font-weight:650;font-size:13.5px"></p>
+      <p class="muted" style="margin:0 0 12px;font-size:12px">Pick the content niche for this clip. CutVelo will automatically route unposted clips to the best-matching YouTube &amp; Instagram handle.</p>
+      <div id="cat-modal-grid" class="cat-niche-grid"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close="modal-content-category">Cancel</button>
     </div>
   </dialog>
 

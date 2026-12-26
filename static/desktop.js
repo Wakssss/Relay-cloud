@@ -670,6 +670,7 @@
           <div class="clip-body">
             <h3 class="clip-title" title="${esc(title)}">${esc(title)}</h3>
             <div class="clip-meta-row">
+              <button type="button" class="clip-cat-pill" data-cat-clip="${esc(c.id)}" title="Click to change Content Type & auto-route">${esc(fmtClipCategory(c.content_category))}</button>
               ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}${isIgPosted(c) ? " ✓" : ""}</span>` : ""}
               ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}${isYtPosted(c) ? " ✓" : ""}</span>` : ""}
               ${isTtPosted(c) ? `<span class="tag-pill live">♪ TikTok ✓</span>` : ""}
@@ -801,6 +802,7 @@
                 <button type="button" class="btn btn-ghost btn-xs" data-sched-clip="${esc(c.id)}" title="Edit slot">${slot ? `⏰ ${esc(fmtSlotSast(slot).replace(" SAST", ""))}` : "+ Slot"}</button>
               </div>
               <div class="clip-meta-row">
+                <button type="button" class="clip-cat-pill" data-cat-clip="${esc(c.id)}" title="Click to change Content Type & auto-route">${esc(fmtClipCategory(c.content_category))}</button>
                 ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}</span>` : ""}
                 ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}</span>` : ""}
                 ${autoArmed ? `<span class="tag-pill live">⚡ Auto-IG Armed</span>` : ""}
@@ -1500,21 +1502,24 @@
   // ==================== TAB 5: ANALYTICS ====================
   async function loadAndRenderAnalytics(refresh = false) {
     document.querySelectorAll("[data-an-plat]").forEach((b) => b.classList.toggle("active", b.dataset.anPlat === state.analyticsPlat));
-    const accs = getConnectedAccounts(state.analyticsPlat);
-    if (!state.analyticsAccountId || !accs.some((a) => String(a.id || a.channel_id) === state.analyticsAccountId)) {
+    const isTikTok = state.analyticsPlat === "tiktok";
+    const accs = isTikTok ? [] : getConnectedAccounts(state.analyticsPlat);
+    if (!isTikTok && (!state.analyticsAccountId || !accs.some((a) => String(a.id || a.channel_id) === state.analyticsAccountId))) {
       const def = accs.find((a) => a.active) || accs[0];
       state.analyticsAccountId = def ? String(def.id || def.channel_id || "") : "";
     }
 
-    $("an-channel-pills").innerHTML = accs.map((a) => {
-      const id = String(a.id || a.channel_id || "");
-      const pal = getAccountPalette(state.analyticsPlat, id, accs);
-      return `<button type="button" class="account-chip ${id === state.analyticsAccountId ? "active" : ""}" style="${palStyle(pal)}" data-an-acc="${esc(id)}"><span class="channel-dot" style="background:${pal.fg}"></span>${esc(formatAccountLabel(state.analyticsPlat, a))}</button>`;
-    }).join("");
+    $("an-channel-pills").innerHTML = isTikTok
+      ? `<span class="tag-pill" style="font-size:11px">♪ TikTok Read-Only Analytics (Direct posting is not supported)</span>`
+      : accs.map((a) => {
+          const id = String(a.id || a.channel_id || "");
+          const pal = getAccountPalette(state.analyticsPlat, id, accs);
+          return `<button type="button" class="account-chip ${id === state.analyticsAccountId ? "active" : ""}" style="${palStyle(pal)}" data-an-acc="${esc(id)}"><span class="channel-dot" style="background:${pal.fg}"></span>${esc(formatAccountLabel(state.analyticsPlat, a))}</button>`;
+        }).join("");
 
-    const qs = state.analyticsAccountId ? `?account_id=${encodeURIComponent(state.analyticsAccountId)}` : "";
+    const qs = !isTikTok && state.analyticsAccountId ? `?account_id=${encodeURIComponent(state.analyticsAccountId)}` : "";
     try {
-      if (refresh) {
+      if (refresh && !isTikTok) {
         await apiFetch(`/api/analytics/${state.analyticsPlat}/refresh${qs}`, {
           method: "POST",
           body: state.analyticsAccountId ? { account_id: state.analyticsAccountId } : {},
@@ -1527,6 +1532,16 @@
     } catch (err) {
       toast(err.message || "Could not load analytics", true);
     }
+  }
+
+  function updateAnalyticsEarnings() {
+    const el = $("an-kpi-earnings");
+    const rpmInput = $("an-rpm-input");
+    if (!el || !rpmInput) return;
+    const views = Number(state.analyticsData?.totals?.views?.value || 0);
+    const rpm = Math.max(0, parseFloat(rpmInput.value) || 0);
+    const est = (views / 1000) * rpm;
+    el.textContent = `$${est.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
 
   function renderAnalyticsUI() {
@@ -1542,11 +1557,16 @@
     });
 
     $("an-kpi-videos").textContent = String(videos.length);
-    $("an-kpi-account").textContent = d.account?.username ? `@${d.account.username}` : (d.account?.name || "Not connected");
+    $("an-kpi-account").textContent = d.account?.username ? `@${d.account.username}` : (d.account?.display_name || d.account?.name || "Not connected");
     $("an-kpi-views").textContent = fmtNum(d.totals?.views?.value);
     $("an-kpi-likes").textContent = fmtNum(d.totals?.likes?.value);
     $("an-kpi-comments").textContent = fmtNum(d.totals?.comments?.value);
-    $("an-note").textContent = [d.scope, d.limitations].filter(Boolean).join(" · ");
+    updateAnalyticsEarnings();
+    const noteParts = [d.scope, d.limitations, d.note].filter(Boolean);
+    if (state.analyticsPlat === "tiktok" && !noteParts.length) {
+      noteParts.push("Read-only TikTok analytics. Direct posting to TikTok is not supported — download MP4 from Deliver to post manually.");
+    }
+    $("an-note").textContent = noteParts.join(" · ");
 
     $("an-empty").hidden = videos.length > 0;
     $("an-tbody").innerHTML = videos.map((v) => `
@@ -1561,7 +1581,7 @@
         <td class="num-cell">${fmtNum(v.metrics?.comments)}</td>
         <td class="muted" style="font-size:12px">${esc(relTime(v.fetched_at || v.updated_at))}</td>
         <td>
-          <button type="button" class="btn btn-danger btn-xs" data-an-del="${esc(v.clip_id || "")}" data-an-vid="${esc(v.video_id || "")}">Remove</button>
+          ${state.analyticsPlat === "tiktok" ? `<span class="muted" style="font-size:11px">Read-only</span>` : `<button type="button" class="btn btn-danger btn-xs" data-an-del="${esc(v.clip_id || "")}" data-an-vid="${esc(v.video_id || "")}">Remove</button>`}
         </td>
       </tr>`).join("");
   }
@@ -1572,7 +1592,17 @@
     if (!as) return;
     const settings = as.settings || {};
 
-    // Connected accounts
+    // Connected accounts with per-handle niches & quick Profile button
+    const igList = getConnectedAccounts("instagram");
+    const ytList = getConnectedAccounts("youtube");
+    const profSummary = $("set-profile-summary");
+    if (profSummary) {
+      const totalAccs = igList.length + ytList.length;
+      profSummary.textContent = totalAccs
+        ? `${totalAccs} connected handle${totalAccs === 1 ? "" : "s"} (${ytList.length} YouTube · ${igList.length} Instagram) · Auto-learning from posting history`
+        : "Connect YouTube or Instagram below to enable per-handle content auto-routing";
+    }
+
     const renderAccList = (plat, elId) => {
       const list = getConnectedAccounts(plat);
       const el = $(elId);
@@ -1583,14 +1613,25 @@
       el.innerHTML = list.map((a) => {
         const id = String(a.id || a.channel_id || "");
         const pal = getAccountPalette(plat, id, list);
+        const manualNiches = Array.isArray(a.content_niches) ? a.content_niches : [];
+        const learnedNiches = Array.isArray(a.learned_niches) ? a.learned_niches : [];
+        const nicheNote = manualNiches.length
+          ? `Pinned: ${manualNiches.map(fmtClipCategory).join(" · ")}`
+          : learnedNiches.length
+            ? `Auto-learned: ${learnedNiches.map(fmtClipCategory).join(" · ")}`
+            : "Auto-Select (learns from history)";
         return `
           <div class="account-row ${a.active ? "active-acc" : ""}" style="${palStyle(pal)}">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0">
-              <span class="channel-dot" style="background:${pal.fg}"></span>
-              <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(formatAccountLabel(plat, a))}</strong>
-              ${a.active ? `<span class="tag-pill ready">Active Default</span>` : ""}
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                <span class="channel-dot" style="background:${pal.fg}"></span>
+                <strong style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(formatAccountLabel(plat, a))}</strong>
+                ${a.active ? `<span class="tag-pill ready">Active Default</span>` : ""}
+              </div>
+              <div class="muted" style="font-size:11px;margin-top:3px;padding-left:16px">${esc(nicheNote)}</div>
             </div>
-            <div style="display:flex;gap:6px">
+            <div style="display:flex;gap:6px;flex-shrink:0">
+              <button type="button" class="btn btn-ghost btn-xs" data-open-profile-acc="${esc(plat)}:${esc(id)}" title="Edit account content profile">Content</button>
               ${!a.active ? `<button type="button" class="btn btn-secondary btn-xs" data-select-acc="${esc(plat)}" data-acc-id="${esc(id)}">Use</button>` : ""}
               <button type="button" class="btn btn-danger btn-xs" data-disc-acc="${esc(plat)}" data-acc-id="${esc(id)}">Disconnect</button>
             </div>
@@ -1599,6 +1640,20 @@
     };
     renderAccList("instagram", "set-ig-list");
     renderAccList("youtube", "set-yt-list");
+
+    // TikTok Read-Only status
+    if ($("set-tiktok-status")) {
+      apiFetch("/api/connections/tiktok/status").then((tt) => {
+        const connected = Boolean(tt && tt.connected);
+        const handle = tt?.account?.username ? `@${tt.account.username}` : (tt?.account?.display_name || "");
+        $("set-tiktok-status").textContent = connected
+          ? `Connected: ${handle || "TikTok Account"} (Read-only analytics enabled)`
+          : (tt?.configured === false ? "Not configured on server yet (TikTok Login Kit credentials required)." : "Not connected yet.");
+        if ($("set-disconnect-tiktok")) $("set-disconnect-tiktok").hidden = !connected;
+      }).catch(() => {
+        $("set-tiktok-status").textContent = "TikTok status unavailable.";
+      });
+    }
 
     // Schedule presets
     const pSel = $("set-preset");
@@ -2959,6 +3014,27 @@
     }
   }
 
+  const CONTENT_NICHES_FALLBACK = [
+    { key: "anime", label: "Anime", emoji: "⚡", color: "#a78bfa" },
+    { key: "gaming", label: "Gaming", emoji: "🎮", color: "#38bdf8" },
+    { key: "podcasts", label: "Podcasts", emoji: "🎙", color: "#f59e0b" },
+    { key: "sports", label: "Sports", emoji: "🏀", color: "#fb923c" },
+    { key: "movies", label: "Movies & TV", emoji: "🎬", color: "#f472b6" },
+    { key: "music", label: "Music", emoji: "🎵", color: "#34d399" },
+    { key: "comedy", label: "Comedy", emoji: "😂", color: "#facc15" },
+    { key: "irl", label: "IRL & Stream", emoji: "📹", color: "#60a5fa" },
+    { key: "crypto", label: "Finance & Crypto", emoji: "📈", color: "#4ade80" },
+    { key: "fitness", label: "Fitness", emoji: "💪", color: "#f87171" },
+    { key: "tech", label: "Tech & AI", emoji: "🤖", color: "#22d3ee" },
+    { key: "general", label: "General", emoji: "✨", color: "#94a3b8" },
+  ];
+
+  function fmtClipCategory(key) {
+    const k = String(key || "general").toLowerCase();
+    const hit = CONTENT_NICHES_FALLBACK.find((n) => n.key === k);
+    return hit ? `${hit.emoji} ${hit.label}` : `✨ ${k.charAt(0).toUpperCase() + k.slice(1)}`;
+  }
+
   function initIosParityFeatures() {
     // 1. Preview modal end-time auto-pause + Replay Moment button
     const prevVid = $("preview-video");
@@ -2995,8 +3071,526 @@
       $("set-auto-dl-campaign").checked = localStorage.getItem("cutvelo_auto_dl_campaign") === "1";
     }
 
-    // 3. Montage Builder + AI Director + Scout Influence + Snap to End of Dialogue
-    const montageState = { sources: [], influences: [], aiPlan: null, pollTimer: null, _lastScout: [] };
+    // 3. Campaigns: CutVelo Exclusive dropdown + 3rd-Party Disclaimer dismiss
+    $("camp-cutvelo-btn")?.addEventListener("click", () => {
+      const dd = $("camp-cutvelo-dropdown");
+      if (dd) dd.hidden = !dd.hidden;
+    });
+    $("camp-cutvelo-close")?.addEventListener("click", () => {
+      const dd = $("camp-cutvelo-dropdown");
+      if (dd) dd.hidden = true;
+    });
+    if ($("camp-disclaimer-banner")) {
+      try {
+        if (localStorage.getItem("cutvelo_camp_disclaimer_dismissed") === "1") {
+          $("camp-disclaimer-banner").hidden = true;
+        }
+      } catch {}
+    }
+    $("camp-disclaimer-dismiss")?.addEventListener("click", () => {
+      if ($("camp-disclaimer-banner")) $("camp-disclaimer-banner").hidden = true;
+      try { localStorage.setItem("cutvelo_camp_disclaimer_dismissed", "1"); } catch {}
+    });
+
+    // 4. Analytics: RPM Earnings Estimator
+    const rpmInput = $("an-rpm-input");
+    if (rpmInput) {
+      try {
+        const savedRpm = localStorage.getItem("cutvelo_an_rpm");
+        if (savedRpm !== null && savedRpm !== "") rpmInput.value = savedRpm;
+      } catch {}
+      const onRpmChange = () => {
+        try { localStorage.setItem("cutvelo_an_rpm", rpmInput.value); } catch {}
+        updateAnalyticsEarnings();
+      };
+      rpmInput.addEventListener("input", onRpmChange);
+      rpmInput.addEventListener("change", onRpmChange);
+    }
+
+    // 5. Settings: TikTok Read-Only Connect / Disconnect
+    $("set-connect-tiktok")?.addEventListener("click", async () => {
+      const btn = $("set-connect-tiktok");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch("/api/connections/tiktok/start", {
+          method: "POST",
+          body: { return_url: `${window.location.origin}/app?connected=tiktok` },
+        });
+        if (res.auth_url) {
+          window.open(res.auth_url, "_blank", "noopener");
+          toast("Opened TikTok authorization in a new tab");
+        } else {
+          toast(res.error || "TikTok Login Kit is not configured on this server yet", true);
+        }
+      } catch (err) {
+        toast(err.message || "Could not start TikTok connection", true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $("set-disconnect-tiktok")?.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/connections/tiktok/disconnect", { method: "POST" });
+        toast("Disconnected TikTok Read-Only Analytics");
+        renderSettings();
+      } catch (err) {
+        toast(err.message || "Could not disconnect TikTok", true);
+      }
+    });
+
+    // 6. Clip Content Type Quick Modal (#modal-content-category)
+    let activeCatClipId = null;
+    document.addEventListener("click", async (e) => {
+      const catBtn = e.target.closest("[data-cat-clip]");
+      if (catBtn) {
+        const cid = catBtn.dataset.catClip;
+        const clip = (state.appState?.clips || []).find((c) => c.id === cid);
+        if (!clip) return;
+        activeCatClipId = cid;
+        const curCat = String(clip.content_category || "general").toLowerCase();
+        $("cat-modal-clip-title").textContent = clip.metadata?.youtube_title || clip.metadata?.title || clip.filename || "Clip";
+        $("cat-modal-grid").innerHTML = CONTENT_NICHES_FALLBACK.map((n) => `
+          <button type="button" class="cat-niche-btn ${n.key === curCat ? "active" : ""}" data-pick-cat="${esc(n.key)}">
+            <span>${n.emoji}</span><span>${esc(n.label)}</span>
+          </button>`).join("");
+        $("modal-content-category").showModal();
+        return;
+      }
+
+      const pickBtn = e.target.closest("[data-pick-cat]");
+      if (pickBtn && activeCatClipId) {
+        const newCat = pickBtn.dataset.pickCat;
+        pickBtn.disabled = true;
+        try {
+          await apiFetch(`/api/clips/${encodeURIComponent(activeCatClipId)}/content-category`, {
+            method: "POST",
+            body: { content_category: newCat, reroute: true },
+          });
+          $("modal-content-category").close();
+          toast(`Updated clip niche to ${fmtClipCategory(newCat)} & auto-routed`);
+          await refreshState(true);
+        } catch (err) {
+          toast(err.message || "Could not update content category", true);
+        } finally {
+          pickBtn.disabled = false;
+        }
+        return;
+      }
+
+      const openProfAcc = e.target.closest("[data-open-profile-acc]");
+      if (openProfAcc) {
+        openProfileModal(openProfAcc.dataset.openProfileAcc || "");
+      }
+    });
+
+    // 7. Creator Profile & Per-Handle Content Breakdown Modal (#modal-profile)
+    const profileState = { data: null, platFilter: "all", editingKey: "" };
+
+    function renderProfileModal() {
+      const body = $("profile-modal-body");
+      const d = profileState.data;
+      if (!d) {
+        body.innerHTML = `<div class="muted">No profile data available.</div>`;
+        return;
+      }
+      const catalog = Array.isArray(d.niches_catalog) && d.niches_catalog.length ? d.niches_catalog : CONTENT_NICHES_FALLBACK;
+      const nicheMeta = (k) => catalog.find((n) => n.key === k) || { key: k, label: k, emoji: "✨", color: "#94a3b8" };
+      const totals = d.totals || {};
+      const accounts = (d.accounts || []).filter((a) => profileState.platFilter === "all" || a.platform === profileState.platFilter);
+      const overall = Array.isArray(d.overall_breakdown) ? d.overall_breakdown : [];
+
+      const kpiHtml = `
+        <div class="profile-kpi-row">
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Connected Handles</div><div class="profile-kpi-val">${fmtNum(totals.accounts ?? (d.accounts || []).length)}</div></div>
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Total Clips</div><div class="profile-kpi-val">${fmtNum(totals.total_clips ?? 0)}</div></div>
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Posted Clips</div><div class="profile-kpi-val">${fmtNum(totals.posted_clips ?? 0)}</div></div>
+          <div class="profile-kpi-box"><div class="profile-kpi-label">Tracked Views</div><div class="profile-kpi-val">${fmtNum(totals.total_views ?? 0)}</div></div>
+        </div>`;
+
+      const mixHtml = overall.length ? `
+        <div class="panel-card" style="margin:0;background:var(--surface-alt)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <strong style="font-size:13px">Overall Content Mix</strong>
+            <span class="muted" style="font-size:11.5px">Across all connected handles &amp; library clips</span>
+          </div>
+          <div class="mix-bar">
+            ${overall.map((b) => {
+              const m = nicheMeta(b.key);
+              const pct = Math.max(2, Number(b.pct || 0));
+              return `<div class="mix-bar-seg" style="width:${pct}%;background:${esc(m.color || "#a3e635")}" title="${esc(m.label)}: ${pct}%"></div>`;
+            }).join("")}
+          </div>
+          <div class="mix-legend">
+            ${overall.map((b) => {
+              const m = nicheMeta(b.key);
+              return `<span class="mix-pill"><span style="width:8px;height:8px;border-radius:50%;background:${esc(m.color || "#a3e635")}"></span>${m.emoji || ""} ${esc(m.label)} · ${b.pct || 0}% (${b.count || 0})</span>`;
+            }).join("")}
+          </div>
+        </div>` : "";
+
+      const filterHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div class="seg-group">
+            <button type="button" class="seg-btn ${profileState.platFilter === "all" ? "active" : ""}" data-prof-plat="all">All Handles (${(d.accounts || []).length})</button>
+            <button type="button" class="seg-btn ${profileState.platFilter === "youtube" ? "active" : ""}" data-prof-plat="youtube">▶ YouTube</button>
+            <button type="button" class="seg-btn ${profileState.platFilter === "instagram" ? "active" : ""}" data-prof-plat="instagram">◎ Instagram</button>
+          </div>
+          <span class="muted" style="font-size:11.5px">Leave niches unpinned for automatic recency-weighted learning from each handle's posting history</span>
+        </div>`;
+
+      const accHtml = accounts.length ? accounts.map((a) => {
+        const key = `${a.platform}:${a.id}`;
+        const isEditing = profileState.editingKey === key;
+        const manual = Array.isArray(a.content_niches) ? a.content_niches : [];
+        const learned = Array.isArray(a.learned_niches) ? a.learned_niches : [];
+        const learnedScores = a.learned_scores || {};
+        const learnedTopics = Array.isArray(a.learned_topics) ? a.learned_topics : [];
+        const effective = manual.length ? manual : learned;
+        const modeLabel = manual.length
+          ? (a.auto_route !== false ? "Pinned · Auto-Route ON" : "Pinned · Manual")
+          : "Auto-Select (History)";
+        const platIcon = a.platform === "instagram" ? "◎" : "▶";
+        const handleLabel = a.username ? `@${a.username}` : (a.name || a.id);
+
+        return `
+          <div class="profile-account-card ${isEditing ? "editing" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong style="font-size:14.5px">${platIcon} ${esc(handleLabel)}</strong>
+                  <span class="tag-pill ${a.auto_route !== false ? "ready" : ""}" style="font-size:10.5px">${esc(modeLabel)}</span>
+                  ${a.active ? `<span class="tag-pill live" style="font-size:10.5px">Default</span>` : ""}
+                </div>
+                <div class="muted" style="font-size:11.5px;margin-top:3px">
+                  ${fmtNum(a.clip_count || 0)} clips · ${fmtNum(a.posted_count || 0)} posted · ${fmtNum(a.views || 0)} views
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" data-prof-edit="${esc(key)}">${isEditing ? "Close Editor" : "Edit Content Profile"}</button>
+            </div>
+
+            <div class="mix-legend" style="margin-top:0">
+              ${effective.length ? effective.map((nk) => {
+                const m = nicheMeta(nk);
+                const share = typeof learnedScores[nk] === "number" ? ` · ${Math.round(learnedScores[nk] * 100)}%` : "";
+                return `<span class="mix-pill" style="border-color:${esc(m.color || "var(--border)")}">${m.emoji || ""} ${esc(m.label)}${share}</span>`;
+              }).join("") : `<span class="muted" style="font-size:12px">No history learned yet — post or assign clips to teach this handle.</span>`}
+            </div>
+
+            ${(a.learned_sample_count > 0 || learnedTopics.length) ? `
+              <div class="profile-learned-bar">
+                🧠 Auto-learned from <strong>${fmtNum(a.learned_sample_count || 0)}</strong> recent post(s)${learnedTopics.length ? ` · Topics: ${learnedTopics.slice(0, 6).map((t) => `#${esc(t)}`).join(" ")}` : ""}
+              </div>` : ""}
+
+            ${isEditing ? `
+              <div style="border-top:1px solid var(--border);padding-top:12px;display:flex;flex-direction:column;gap:10px" data-prof-form="${esc(key)}">
+                <div>
+                  <label class="field-label" style="margin-top:0">Pin Specific Niches (leave all unchecked for Auto-Select from History)</label>
+                  <div class="cat-niche-grid">
+                    ${catalog.map((n) => `
+                      <label class="cat-niche-btn ${manual.includes(n.key) ? "active" : ""}" style="user-select:none">
+                        <input type="checkbox" data-prof-niche="${esc(n.key)}" ${manual.includes(n.key) ? "checked" : ""}>
+                        <span>${n.emoji || ""} ${esc(n.label)}</span>
+                      </label>`).join("")}
+                  </div>
+                </div>
+                <div class="two-col">
+                  <div>
+                    <label class="field-label">Custom Keywords (comma-separated)</label>
+                    <input class="field-input" data-prof-keywords value="${esc((a.content_keywords || []).join(", "))}" placeholder="e.g. gojo, jjk, sukuna, amv">
+                  </div>
+                  <div>
+                    <label class="field-label">Account Note</label>
+                    <input class="field-input" data-prof-note value="${esc(a.content_note || "")}" placeholder="e.g. Main anime edits channel">
+                  </div>
+                </div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600">
+                  <input type="checkbox" data-prof-autoroute ${a.auto_route !== false ? "checked" : ""}> Enable automatic clip routing to this handle
+                </label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-primary btn-sm" data-prof-save="${esc(key)}">Save Content Profile</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-prof-reset="${esc(key)}">Reset to Auto-Select (History)</button>
+                </div>
+              </div>` : ""}
+          </div>`;
+      }).join("") : `<div class="empty-box"><h3>No connected accounts</h3><p>Connect YouTube or Instagram in Settings to view per-handle content breakdowns.</p></div>`;
+
+      body.innerHTML = kpiHtml + mixHtml + filterHtml + accHtml;
+    }
+
+    async function openProfileModal(focusKey = "") {
+      profileState.editingKey = focusKey || "";
+      $("profile-modal-body").innerHTML = `<div class="muted">Loading Creator Profile…</div>`;
+      if (!$("modal-profile").open) $("modal-profile").showModal();
+      try {
+        profileState.data = await apiFetch("/api/profile/overview");
+        renderProfileModal();
+      } catch (err) {
+        $("profile-modal-body").innerHTML = `<p class="error-text">${esc(err.message || "Could not load Creator Profile")}</p>`;
+      }
+    }
+
+    $("topbar-profile-btn")?.addEventListener("click", () => openProfileModal(""));
+    $("set-open-profile-btn")?.addEventListener("click", () => openProfileModal(""));
+    $("profile-refresh-btn")?.addEventListener("click", () => openProfileModal(profileState.editingKey));
+
+    $("profile-modal-body")?.addEventListener("click", async (e) => {
+      const platBtn = e.target.closest("[data-prof-plat]");
+      if (platBtn) {
+        profileState.platFilter = platBtn.dataset.profPlat;
+        renderProfileModal();
+        return;
+      }
+      const editBtn = e.target.closest("[data-prof-edit]");
+      if (editBtn) {
+        const key = editBtn.dataset.profEdit;
+        profileState.editingKey = profileState.editingKey === key ? "" : key;
+        renderProfileModal();
+        return;
+      }
+      const saveBtn = e.target.closest("[data-prof-save]");
+      if (saveBtn) {
+        const key = saveBtn.dataset.profSave;
+        const [plat, ...rest] = key.split(":");
+        const accId = rest.join(":");
+        const form = saveBtn.closest("[data-prof-form]");
+        const niches = Array.from(form.querySelectorAll("[data-prof-niche]:checked")).map((cb) => cb.dataset.profNiche);
+        const kwStr = form.querySelector("[data-prof-keywords]")?.value || "";
+        const keywords = kwStr.split(",").map((s) => s.trim()).filter(Boolean);
+        const note = form.querySelector("[data-prof-note]")?.value?.trim() || "";
+        const autoRoute = Boolean(form.querySelector("[data-prof-autoroute]")?.checked);
+        saveBtn.disabled = true;
+        try {
+          await apiFetch(`/api/accounts/${encodeURIComponent(plat)}/${encodeURIComponent(accId)}/content-profile`, {
+            method: "POST",
+            body: { content_niches: niches, content_keywords: keywords, content_note: note, auto_route: autoRoute },
+          });
+          toast("Saved account content profile & re-routed unposted clips!");
+          profileState.editingKey = "";
+          await Promise.all([openProfileModal(""), refreshState(true)]);
+        } catch (err) {
+          toast(err.message || "Could not save content profile", true);
+        } finally {
+          saveBtn.disabled = false;
+        }
+        return;
+      }
+      const resetBtn = e.target.closest("[data-prof-reset]");
+      if (resetBtn) {
+        const key = resetBtn.dataset.profReset;
+        const [plat, ...rest] = key.split(":");
+        const accId = rest.join(":");
+        resetBtn.disabled = true;
+        try {
+          await apiFetch(`/api/accounts/${encodeURIComponent(plat)}/${encodeURIComponent(accId)}/content-profile`, {
+            method: "POST",
+            body: { content_niches: [], content_keywords: [], content_note: "", auto_route: true },
+          });
+          toast("Reset handle to Auto-Select (learns from posting history)");
+          profileState.editingKey = "";
+          await Promise.all([openProfileModal(""), refreshState(true)]);
+        } catch (err) {
+          toast(err.message || "Could not reset content profile", true);
+        } finally {
+          resetBtn.disabled = false;
+        }
+      }
+    });
+
+    // 8. CutVelo Top 1,000 Leaderboard Modal (#modal-leaderboard)
+    async function openLeaderboardModal() {
+      const body = $("leaderboard-modal-body");
+      body.innerHTML = `<div class="muted">Loading Top 1,000 Leaderboard…</div>`;
+      if (!$("modal-leaderboard").open) $("modal-leaderboard").showModal();
+      try {
+        const d = await apiFetch("/api/leaderboard");
+        const me = d.me || {};
+        const entries = Array.isArray(d.entries) ? d.entries : [];
+        const myRank = me.rank ? `#${me.rank}` : (me.show_views ? "Unranked" : "Hidden (Opt-in OFF)");
+
+        body.innerHTML = `
+          <div class="lb-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+              <div>
+                <strong style="font-size:14px">Your Leaderboard Profile</strong>
+                <div class="muted" style="font-size:11.5px;margin-top:2px">Rank: <strong style="color:var(--accent)">${esc(myRank)}</strong> · Total Views: <strong>${fmtNum(me.total_views || 0)}</strong> (YT ${fmtNum(me.youtube_views || 0)} · IG ${fmtNum(me.instagram_views || 0)} · TT ${fmtNum(me.tiktok_views || 0)})</div>
+              </div>
+              <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:650;cursor:pointer">
+                <input type="checkbox" id="lb-show-views" ${me.show_views ? "checked" : ""}> Show my views on Top 1,000
+              </label>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input id="lb-handle-input" class="field-input" style="flex:1;min-width:200px" value="${esc(me.handle || "")}" placeholder="Custom leaderboard handle (cannot match your email)…">
+              <button type="button" id="lb-save-handle" class="btn btn-primary btn-sm">Save Handle</button>
+              <button type="button" id="lb-random-handle" class="btn btn-secondary btn-sm">🎲 Randomize</button>
+            </div>
+            <p id="lb-error" class="error-text" hidden></p>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:70px">Rank</th>
+                  <th>Creator Handle</th>
+                  <th>Total Views</th>
+                  <th>YouTube</th>
+                  <th>Instagram</th>
+                  <th>TikTok</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${entries.length ? entries.map((e, i) => {
+                  const rank = e.rank || (i + 1);
+                  return `
+                    <tr class="${e.is_me ? "lb-me-row" : ""}">
+                      <td><span class="lb-rank-badge ${rank <= 3 ? "top3" : ""}">#${rank}</span></td>
+                      <td><strong>${esc(e.handle || "Creator")}</strong>${e.is_me ? ` <span class="tag-pill ready" style="font-size:10px">You</span>` : ""}</td>
+                      <td class="num-cell" style="color:var(--accent)">${fmtNum(e.total_views || 0)}</td>
+                      <td class="num-cell">${fmtNum(e.youtube_views || 0)}</td>
+                      <td class="num-cell">${fmtNum(e.instagram_views || 0)}</td>
+                      <td class="num-cell">${fmtNum(e.tiktok_views || 0)}</td>
+                    </tr>`;
+                }).join("") : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">No creators opted in yet — toggle "Show my views on Top 1,000" above to claim #1!</td></tr>`}
+              </tbody>
+            </table>
+          </div>`;
+      } catch (err) {
+        body.innerHTML = `<p class="error-text">${esc(err.message || "Could not load Leaderboard")}</p>`;
+      }
+    }
+
+    $("an-leaderboard-btn")?.addEventListener("click", openLeaderboardModal);
+    $("leaderboard-refresh-btn")?.addEventListener("click", openLeaderboardModal);
+    $("leaderboard-modal-body")?.addEventListener("click", async (e) => {
+      if (e.target.id === "lb-save-handle") {
+        const handle = ($("lb-handle-input")?.value || "").trim();
+        const errEl = $("lb-error");
+        if (errEl) errEl.hidden = true;
+        try {
+          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { handle } });
+          toast("Leaderboard handle updated!");
+          openLeaderboardModal();
+        } catch (err) {
+          if (errEl) { errEl.textContent = err.message || "Invalid handle"; errEl.hidden = false; }
+        }
+      } else if (e.target.id === "lb-random-handle") {
+        try {
+          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { randomize: true } });
+          toast("Assigned new randomized handle!");
+          openLeaderboardModal();
+        } catch (err) {
+          toast(err.message || "Could not randomize handle", true);
+        }
+      }
+    });
+    $("leaderboard-modal-body")?.addEventListener("change", async (e) => {
+      if (e.target.id === "lb-show-views") {
+        try {
+          await apiFetch("/api/leaderboard/profile", { method: "POST", body: { show_views: Boolean(e.target.checked) } });
+          toast(e.target.checked ? "Your views are now visible on Top 1,000!" : "Your views are now hidden from Leaderboard");
+          openLeaderboardModal();
+        } catch (err) {
+          toast(err.message || "Could not update visibility", true);
+        }
+      }
+    });
+
+    // 9. Montage Builder + AI Director + Scout-First HD Scene Pack Helper + AI Frame Analyst
+    const montageState = {
+      sources: [],
+      influences: [],
+      aiPlan: null,
+      shots: [],
+      alternates: [],
+      hookPick: null,
+      selectedShotIdx: -1,
+      pollTimer: null,
+      _lastScout: [],
+    };
+
+    function getSelectedMontageSource() {
+      const key = $("montage-source-select")?.value || "";
+      return montageState.sources.find((s) => s.key === key) || null;
+    }
+
+    function updateDialogueHint() {
+      const src = getSelectedMontageSource();
+      const hint = $("montage-dialogue-hint");
+      const qNote = $("montage-source-quality-note");
+      if (qNote) {
+        if (src && src.quality_warning) {
+          qNote.textContent = `⚠️ ${src.quality_warning}`;
+          qNote.style.color = "var(--warn)";
+          qNote.hidden = false;
+        } else if (src && src.quality_label) {
+          qNote.textContent = `✓ Source quality: ${src.quality_label}`;
+          qNote.style.color = "var(--accent)";
+          qNote.hidden = false;
+        } else {
+          qNote.hidden = true;
+        }
+      }
+      if (!hint) return;
+      if (src && typeof src.speech_end === "number" && src.speech_end > 0) {
+        hint.textContent = `Detected dialogue: ${fmtDur(src.speech_start || 0)} → ${fmtDur(src.speech_end)} (click "Snap to End of Dialogue" to drop the edit right when they finish speaking).`;
+      } else {
+        hint.textContent = "Transcribe the source in Studio to enable automatic speech-end detection.";
+      }
+    }
+
+    function renderStoryboard() {
+      const wrap = $("montage-storyboard-wrap");
+      const tray = $("montage-swap-tray");
+      if (!wrap || !tray) return;
+      if (!montageState.shots.length) {
+        wrap.hidden = true;
+        tray.hidden = true;
+        return;
+      }
+      wrap.hidden = false;
+      const hookHtml = montageState.hookPick ? `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(163,230,53,0.08);border:1px solid rgba(163,230,53,0.28);margin-bottom:8px;font-size:11.5px">
+          <span>🎯 <strong>Recommended Intro Hook:</strong> ${fmtDur(montageState.hookPick.start || 0)} (${Number(montageState.hookPick.duration || 3.5).toFixed(1)}s) — ${esc(montageState.hookPick.reason || "High-impact opening")}</span>
+          <button type="button" class="btn btn-primary btn-xs" id="montage-apply-hook-pick">Use Hook</button>
+        </div>` : "";
+
+      wrap.innerHTML = hookHtml + `
+        <div class="muted" style="font-size:11px;margin-bottom:4px">Click any shot card below to swap it with a runner-up frame:</div>
+        <div class="storyboard-grid">
+          ${montageState.shots.map((sh, i) => `
+            <div class="storyboard-card ${i === montageState.selectedShotIdx ? "active" : ""}" data-sb-shot="${i}">
+              ${sh.frame_url ? `<img src="${esc(mediaUrl(sh.frame_url))}" alt="Shot ${i + 1}" loading="lazy">` : ""}
+              <div style="padding:7px">
+                <div style="display:flex;justify-content:space-between;font-size:10.5px;font-weight:700;color:var(--accent)">
+                  <span>Shot #${i + 1}</span>
+                  <span>${fmtDur(sh.start || 0)} · ${Number(sh.duration || 1.2).toFixed(1)}s</span>
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sh.label || sh.reason || sh.role || "Beat cut")}</div>
+              </div>
+            </div>`).join("")}
+        </div>`;
+
+      if (montageState.selectedShotIdx >= 0 && montageState.alternates.length) {
+        tray.hidden = false;
+        tray.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <strong style="font-size:12px">Swap Shot #${montageState.selectedShotIdx + 1} with a Runner-Up Frame</strong>
+            <button type="button" class="btn btn-ghost btn-xs" id="montage-close-swap">Done</button>
+          </div>
+          <div class="sp-results-row" style="padding-top:4px">
+            ${montageState.alternates.slice(0, 10).map((alt, ai) => `
+              <div class="storyboard-card" style="min-width:140px;max-width:140px;flex-shrink:0" data-sb-alt="${ai}">
+                ${alt.frame_url ? `<img src="${esc(mediaUrl(alt.frame_url))}" alt="Alt ${ai + 1}" loading="lazy">` : ""}
+                <div style="padding:6px">
+                  <div style="font-size:10.5px;font-weight:700">${fmtDur(alt.start || 0)}</div>
+                  <div class="muted" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(alt.label || alt.reason || "Runner-up")}</div>
+                </div>
+              </div>`).join("")}
+          </div>`;
+      } else {
+        tray.hidden = true;
+      }
+    }
 
     async function openMontageModal() {
       $("montage-error").hidden = true;
@@ -3004,19 +3598,35 @@
       $("montage-plan-summary").hidden = true;
       $("montage-progress-wrap").hidden = true;
       montageState.aiPlan = null;
-      $("modal-montage").showModal();
+      montageState.shots = [];
+      montageState.alternates = [];
+      montageState.hookPick = null;
+      montageState.selectedShotIdx = -1;
+      renderStoryboard();
+      if (!$("modal-montage").open) $("modal-montage").showModal();
       try {
         const [srcRes, musRes] = await Promise.all([
           apiFetch("/api/montage/sources"),
           apiFetch("/api/music-library?builtin=1").catch(() => ({ tracks: [] })),
         ]);
-        montageState.sources = srcRes.sources || [];
+        const studioList = (srcRes.studio || []).map((s) => ({ ...s, type: "studio", key: `studio:${s.id}` }));
+        const clipList = (srcRes.clips || []).map((s) => ({ ...s, type: "clip", key: `clip:${s.id}` }));
+        const fallbackList = (!studioList.length && !clipList.length && Array.isArray(srcRes.sources))
+          ? srcRes.sources.map((s) => ({ ...s, type: s.type || "studio", key: `${s.type || "studio"}:${s.id}` }))
+          : [];
+        montageState.sources = [...studioList, ...clipList, ...fallbackList];
+
         const srcSel = $("montage-source-select");
         srcSel.innerHTML = montageState.sources.length
-          ? montageState.sources.map((s) => `<option value="${esc(s.id)}">${esc(s.filename || s.id)} (${fmtDur(s.duration || 0)})</option>`).join("")
-          : `<option value="">No Studio sources yet — import or Scout + Pull below</option>`;
-        if (state.selectedSourceId && montageState.sources.some((s) => s.id === state.selectedSourceId)) {
-          srcSel.value = state.selectedSourceId;
+          ? montageState.sources.map((s) => {
+              const qTag = s.quality_label ? ` [${s.quality_label}]` : "";
+              const kind = s.type === "clip" ? "Library · " : "";
+              return `<option value="${esc(s.key)}">${esc(kind + (s.title || s.filename || s.id))} (${fmtDur(s.duration || 0)})${esc(qTag)}</option>`;
+            }).join("")
+          : `<option value="">No Studio sources yet — pull HD Scene Packs above</option>`;
+        if (state.selectedSourceId) {
+          const hit = montageState.sources.find((s) => s.id === state.selectedSourceId);
+          if (hit) srcSel.value = hit.key;
         }
         updateDialogueHint();
         const tracks = musRes.tracks || [];
@@ -3028,24 +3638,11 @@
       }
     }
 
-    function updateDialogueHint() {
-      const sid = $("montage-source-select")?.value;
-      const src = montageState.sources.find((s) => s.id === sid);
-      const hint = $("montage-dialogue-hint");
-      if (!hint) return;
-      if (src && typeof src.speech_end === "number" && src.speech_end > 0) {
-        hint.textContent = `Detected dialogue: ${fmtDur(src.speech_start || 0)} → ${fmtDur(src.speech_end)} (click "Snap to End of Dialogue" to drop the edit right when they finish speaking).`;
-      } else {
-        hint.textContent = "Transcribe the source in Studio to enable automatic speech-end detection.";
-      }
-    }
-
     $("studio-open-montage-btn")?.addEventListener("click", openMontageModal);
     $("montage-source-select")?.addEventListener("change", updateDialogueHint);
 
     $("montage-snap-dialogue-btn")?.addEventListener("click", () => {
-      const sid = $("montage-source-select")?.value;
-      const src = montageState.sources.find((s) => s.id === sid);
+      const src = getSelectedMontageSource();
       if (!src || typeof src.speech_end !== "number" || src.speech_end <= 0) {
         toast("No detected dialogue end yet — transcribe this clip in Studio first", true);
         return;
@@ -3054,6 +3651,154 @@
       $("montage-hook-start").value = Number(src.speech_start || 0).toFixed(1);
       $("montage-hook-end").value = Number(src.speech_end).toFixed(1);
       toast(`Snapped intro end to ${Number(src.speech_end).toFixed(1)}s (end of dialogue)`);
+    });
+
+    // Scout-First HD Scene Pack Helper
+    $("montage-scenepack-btn")?.addEventListener("click", async () => {
+      const q = ($("montage-scenepack-query")?.value || "").trim();
+      if (!q) { toast("Enter a character, anime, or topic first", true); return; }
+      const btn = $("montage-scenepack-btn");
+      btn.disabled = true;
+      btn.textContent = "Scouting viral + HD packs…";
+      try {
+        const res = await apiFetch(`/api/montage/scene-packs?q=${encodeURIComponent(q)}&limit=10`);
+        const scoutBox = $("montage-scenepack-scout");
+        const resBox = $("montage-scenepack-results");
+        const angles = res.scout_angles || [];
+        const refs = res.scout_refs || [];
+        if (angles.length || refs.length) {
+          scoutBox.hidden = false;
+          scoutBox.innerHTML = `
+            <div>🔥 <strong>Scout Viral First:</strong> Found ${refs.length} viral reference(s) · Quality floor: <strong>${esc(res.min_quality || "720p+")}</strong></div>
+            ${angles.length ? `<div class="sp-angle-row">${angles.map((a) => `<span class="sp-angle-pill">#${esc(a)}</span>`).join("")}</div>` : ""}`;
+        } else {
+          scoutBox.hidden = true;
+        }
+
+        const items = res.items || [];
+        resBox.hidden = false;
+        resBox.innerHTML = items.length ? items.map((it) => `
+          <div class="sp-card">
+            <div class="sp-thumb-wrap">
+              ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" alt="${esc(it.title || "")}" loading="lazy">` : ""}
+              <span class="sp-quality-badge">${esc(it.quality_badge || (it.is_max_hd ? "1080p+ HD" : "720p+ HD"))}</span>
+            </div>
+            <div style="padding:8px;display:flex;flex-direction:column;gap:5px;flex:1">
+              <div style="font-size:11.5px;font-weight:650;line-height:1.25;max-height:2.5em;overflow:hidden">${esc(it.title || "Scene Pack")}</div>
+              ${it.scout_angle ? `<div class="muted" style="font-size:10.5px">Angle: #${esc(it.scout_angle)}</div>` : ""}
+              <button type="button" class="btn btn-primary btn-xs" style="margin-top:auto" data-sp-pull="${esc(it.url)}">+ Pull HD to Studio</button>
+            </div>
+          </div>`).join("") : `<div class="muted" style="font-size:12px">No 720p+ HD scene packs found for "${esc(q)}". Try a broader character or series name.</div>`;
+      } catch (err) {
+        toast(err.message || "Scene Pack Helper failed", true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔍 Scout + Find HD Packs";
+      }
+    });
+
+    $("montage-scenepack-results")?.addEventListener("click", async (e) => {
+      const pullBtn = e.target.closest("[data-sp-pull]");
+      if (!pullBtn) return;
+      const url = pullBtn.dataset.spPull;
+      pullBtn.disabled = true;
+      pullBtn.textContent = "Pulling HD…";
+      try {
+        await apiFetch("/api/studio/sources/import-url", { method: "POST", body: { url, auto_find: false } });
+        toast("Pulled HD Scene Pack into Studio! Refreshing sources…");
+        setTimeout(() => { openMontageModal(); loadAndRenderStudio(true); }, 2200);
+      } catch (err) {
+        toast(err.message || "Could not pull scene pack (strict 720p+ HD gate)", true);
+      } finally {
+        pullBtn.disabled = false;
+        pullBtn.textContent = "+ Pull HD to Studio";
+      }
+    });
+
+    // AI Frame Analyst
+    $("montage-analyze-btn")?.addEventListener("click", async () => {
+      const src = getSelectedMontageSource();
+      if (!src) { toast("Select a Studio footage source first", true); return; }
+      const btn = $("montage-analyze-btn");
+      const badge = $("montage-analyst-badge");
+      btn.disabled = true;
+      btn.textContent = "Analyzing frames…";
+      if (badge) badge.textContent = "Scanning footage for sharpest, highest-impact moments…";
+      $("montage-error").hidden = true;
+      try {
+        const scope = $("montage-analyst-scope")?.value || "focused";
+        const montageSources = scope === "varied"
+          ? montageState.sources.slice(0, 4).map((s) => ({ type: s.type, id: s.id }))
+          : [{ type: src.type, id: src.id }];
+        const res = await apiFetch("/api/montage/analyze-frames", {
+          method: "POST",
+          body: {
+            hook_source_type: src.type,
+            hook_source_id: src.id,
+            montage_sources: montageSources,
+            track_id: $("montage-track-select")?.value || "",
+            style: $("montage-style-select")?.value || "viral_glow_loop",
+            target_shots: 10,
+            focus_prompt: ($("montage-analyst-focus")?.value || "").trim(),
+            scope_mode: scope,
+            pacing_mode: $("montage-pacing-mode")?.value || "auto",
+          },
+        });
+        montageState.shots = Array.isArray(res.shots) ? res.shots : [];
+        montageState.alternates = Array.isArray(res.alternates) ? res.alternates : [];
+        montageState.hookPick = res.hook_pick || null;
+        montageState.selectedShotIdx = -1;
+        if (badge) {
+          badge.textContent = `✓ ${montageState.shots.length} curated shots · ${res.analyst_model || res.analyst_mode || "Frame Analyst"}`;
+        }
+        renderStoryboard();
+        toast(`AI Frame Analyst curated ${montageState.shots.length} shots!`);
+      } catch (err) {
+        if (badge) badge.textContent = "Frame analysis failed";
+        $("montage-error").textContent = err.message || "AI Frame Analyst failed";
+        $("montage-error").hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "👁 Analyze Frames";
+      }
+    });
+
+    $("montage-storyboard-wrap")?.addEventListener("click", (e) => {
+      if (e.target.id === "montage-apply-hook-pick" && montageState.hookPick) {
+        $("montage-dialogue-on").checked = true;
+        const st = Number(montageState.hookPick.start || 0);
+        const dur = Number(montageState.hookPick.duration || 3.5);
+        $("montage-hook-start").value = st.toFixed(1);
+        $("montage-hook-end").value = (st + dur).toFixed(1);
+        toast("Applied AI Frame Analyst hook intro!");
+        return;
+      }
+      const card = e.target.closest("[data-sb-shot]");
+      if (card) {
+        const idx = parseInt(card.dataset.sbShot, 10);
+        montageState.selectedShotIdx = montageState.selectedShotIdx === idx ? -1 : idx;
+        renderStoryboard();
+      }
+    });
+
+    $("montage-swap-tray")?.addEventListener("click", (e) => {
+      if (e.target.id === "montage-close-swap") {
+        montageState.selectedShotIdx = -1;
+        renderStoryboard();
+        return;
+      }
+      const altCard = e.target.closest("[data-sb-alt]");
+      if (altCard && montageState.selectedShotIdx >= 0) {
+        const ai = parseInt(altCard.dataset.sbAlt, 10);
+        const alt = montageState.alternates[ai];
+        if (!alt) return;
+        const prev = montageState.shots[montageState.selectedShotIdx];
+        montageState.shots[montageState.selectedShotIdx] = { ...prev, ...alt, duration: prev.duration || alt.duration || 1.2 };
+        montageState.alternates[ai] = prev;
+        montageState.selectedShotIdx = -1;
+        renderStoryboard();
+        toast("Swapped shot with runner-up frame!");
+      }
     });
 
     function renderScoutInfluenceStrip(items) {
@@ -3124,7 +3869,7 @@
     $("montage-ai-direct-btn")?.addEventListener("click", async () => {
       const prompt = $("montage-ai-prompt").value.trim();
       if (!prompt) { toast("Describe the edit you want first", true); return; }
-      const sid = $("montage-source-select").value;
+      const src = getSelectedMontageSource();
       const trackId = $("montage-track-select").value;
       const btn = $("montage-ai-direct-btn");
       const stEl = $("montage-ai-status");
@@ -3137,7 +3882,7 @@
           method: "POST",
           body: {
             prompt,
-            source_ids: sid ? [sid] : [],
+            source_ids: src ? [src.id] : [],
             track_id: trackId || null,
             influences: montageState.influences,
             channel_tag: $("montage-tag-text").value.trim(),
@@ -3145,19 +3890,29 @@
         });
         const plan = res.plan || res;
         montageState.aiPlan = plan;
+        if (Array.isArray(plan.shots) && plan.shots.length) {
+          montageState.shots = plan.shots;
+          renderStoryboard();
+        }
         if (plan.style && $("montage-style-select").querySelector(`option[value="${plan.style}"]`)) {
           $("montage-style-select").value = plan.style;
         }
         if (plan.caption_style && $("montage-caption-select").querySelector(`option[value="${plan.caption_style}"]`)) {
           $("montage-caption-select").value = plan.caption_style;
         }
+        if (plan.aspect_mode && $("montage-aspect-mode")?.querySelector(`option[value="${plan.aspect_mode}"]`)) {
+          $("montage-aspect-mode").value = plan.aspect_mode;
+        }
+        if (plan.hook_caption && $("montage-hook-caption")) {
+          $("montage-hook-caption").value = plan.hook_caption;
+        }
         if (plan.dialogue_intro?.enabled) {
           $("montage-dialogue-on").checked = true;
           $("montage-hook-start").value = Number(plan.dialogue_intro.start || 0).toFixed(1);
-          $("montage-hook-end").value = Number(plan.dialogue_intro.end || 5).toFixed(1);
+          $("montage-hook-end").value = Number(plan.dialogue_intro.end || 4).toFixed(1);
         }
         if (plan.channel_tag) $("montage-tag-text").value = plan.channel_tag;
-        stEl.textContent = `✓ AI Director planned ${(plan.shots || []).length} shot(s) · Style: ${plan.style || "anime_edit"}${res.vision_used ? " · 👁 Gemini Vision analyzed frames" : ""}`;
+        stEl.textContent = `✓ AI Director planned ${(plan.shots || []).length} shot(s) · Style: ${plan.style || "viral_glow_loop"}${res.vision_used ? " · 👁 Gemini Vision analyzed frames" : ""}`;
         const sum = $("montage-plan-summary");
         sum.innerHTML = `<strong style="font-size:12.5px">AI Director Plan</strong><div class="muted" style="font-size:12px;margin-top:4px">${esc(plan.reasoning || plan.title || "Ready to render beat-synced montage.")}</div>`;
         sum.hidden = false;
@@ -3171,8 +3926,8 @@
     });
 
     $("montage-render-btn")?.addEventListener("click", async () => {
-      const sid = $("montage-source-select").value;
-      if (!sid && !montageState.aiPlan?.shots?.length) {
+      const src = getSelectedMontageSource();
+      if (!src && !montageState.shots.length) {
         toast("Import or select a Studio footage source first", true);
         return;
       }
@@ -3182,26 +3937,49 @@
       $("montage-progress-wrap").hidden = false;
       $("montage-progress-fill").style.width = "10%";
       $("montage-progress-pct").textContent = "10%";
-      $("montage-progress-stage").textContent = "Starting montage render…";
+      $("montage-progress-stage").textContent = "Planning beat-synced shots…";
       try {
+        const style = $("montage-style-select").value;
+        const trackId = $("montage-track-select").value || "";
         const useDlg = $("montage-dialogue-on").checked;
+        const hookStart = Math.max(0, parseFloat($("montage-hook-start").value) || 0);
+        const hookEnd = Math.max(hookStart + 0.5, parseFloat($("montage-hook-end").value) || (hookStart + 4));
+        const hookDuration = useDlg ? Math.max(1.0, hookEnd - hookStart) : 0;
+
+        let shots = montageState.shots;
+        if (!shots.length && src) {
+          const planRes = await apiFetch("/api/montage/plan", {
+            method: "POST",
+            body: {
+              hook_source_type: src.type,
+              hook_source_id: src.id,
+              montage_sources: [{ type: src.type, id: src.id }],
+              track_id: trackId,
+              style,
+              target_shots: 10,
+              pacing_mode: $("montage-pacing-mode")?.value || "auto",
+            },
+          });
+          shots = Array.isArray(planRes.shots) ? planRes.shots : [];
+        }
+
+        $("montage-progress-stage").textContent = "Starting Full-HD montage render…";
         const body = {
-          ...(montageState.aiPlan || {}),
-          source_id: sid || undefined,
-          source_ids: sid ? [sid] : (montageState.aiPlan?.source_ids || []),
-          style: $("montage-style-select").value,
-          caption_style: $("montage-caption-select").value,
-          track_id: $("montage-track-select").value || null,
+          style,
+          hook_source_type: src ? src.type : "studio",
+          hook_source_id: src ? src.id : "",
+          hook_start: hookStart,
+          hook_duration: hookDuration,
+          shots,
+          track_id: trackId,
+          aspect_mode: $("montage-aspect-mode")?.value || "full_916",
+          keep_hook_speech: useDlg,
+          burn_hook_transcript: useDlg,
+          snap_hook_to_dialogue: useDlg,
+          hook_caption: ($("montage-hook-caption")?.value || "").trim(),
+          hook_caption_style: $("montage-caption-select").value,
           channel_tag: $("montage-tag-text").value.trim(),
           channel_tag_mode: $("montage-tag-mode").value,
-          dialogue_intro: useDlg ? {
-            enabled: true,
-            source_id: sid,
-            start: parseFloat($("montage-hook-start").value) || 0,
-            end: parseFloat($("montage-hook-end").value) || 5,
-            snap_hook_to_dialogue: true,
-          } : { enabled: false },
-          auto_send_to_library: true,
         };
         const res = await apiFetch("/api/montage/render", { method: "POST", body });
         const jobId = res.job_id || res.id;
