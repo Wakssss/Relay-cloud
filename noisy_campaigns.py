@@ -452,20 +452,35 @@ class NoisyDirectory:
         return None
 
 
+def _noisy_enabled() -> bool:
+    import os
+    for name in ("ENABLE_THIRD_PARTY_CAMPAIGNS", "ENABLE_NOISY"):
+        raw = str(os.environ.get(name, "")).strip().lower()
+        if raw in ("0", "false", "no", "off", "disabled"):
+            return False
+    return True
+
+
 def install_noisy(app, store, data_dir):
     directory = NoisyDirectory(store)
     app.config["NOISY"] = directory
 
     @app.get("/api/noisy")
     def noisy_listing():
+        if not _noisy_enabled():
+            return jsonify(data=[], count=0, checked_at=None, stale=False, error=None, disabled=True)
         return jsonify(directory.listing(force=False))
 
     @app.post("/api/noisy/refresh")
     def noisy_refresh():
+        if not _noisy_enabled():
+            return jsonify(data=[], count=0, checked_at=None, stale=False, error=None, disabled=True)
         return jsonify(directory.listing(force=True))
 
     @app.post("/api/noisy/<campaign_id>/import-song")
     def noisy_import_song(campaign_id):
+        if not _noisy_enabled():
+            abort(404, description="Third-party song campaigns are currently disabled.")
         from background_music import save_track_bytes, MAX_TRACK_BYTES
 
         item = directory.find(campaign_id)

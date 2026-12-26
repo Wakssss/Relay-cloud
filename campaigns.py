@@ -4,6 +4,7 @@ from datetime import datetime,timezone
 from html import unescape as html_unescape
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -28,6 +29,24 @@ VYRO_PLATFORM_MAP={
     'x':'X',
     'twitter':'X',
 }
+
+
+def _env_flag(name, default=True):
+    raw = str(os.environ.get(name, '')).strip().lower()
+    if not raw:
+        return default
+    return raw not in ('0', 'false', 'no', 'off', 'disabled')
+
+
+def third_party_campaign_flags():
+    """Instant Render kill-switches for 3rd-party campaign feeds."""
+    master = _env_flag('ENABLE_THIRD_PARTY_CAMPAIGNS', True)
+    return {
+        'master': master,
+        'content_rewards': master and _env_flag('ENABLE_CONTENT_REWARDS', True),
+        'vyro': master and _env_flag('ENABLE_VYRO', True),
+        'noisy': master and _env_flag('ENABLE_NOISY', True),
+    }
 
 
 def is_vyro_id(campaign_id):
@@ -593,8 +612,17 @@ class CampaignDirectory:
                 return {'data':[],'checked_at':None,'source_url':VYRO_DISCOVER,'stale':True,'error':message}
 
     def listing(self,force=False,source='all'):
+        flags=third_party_campaign_flags()
+        enabled_sources=[s for s in ('content_rewards','vyro') if flags.get(s)]
         src=str(source or 'all').strip().lower()
         if src=='content_rewards':
+            if not flags['content_rewards']:
+                return {
+                    'data':[],'checked_at':None,'source_url':DISCOVER,'stale':False,'error':None,
+                    'counts':{'all':0,'content_rewards':0,'vyro':0},
+                    'sources':[],'enabled_sources':enabled_sources,
+                    'third_party_campaigns_enabled':bool(enabled_sources),'source_errors':{},
+                }
             cr=self.listing_cr(force=force)
             data=sort_campaigns_newest(cr.get('data') or [])
             return {
@@ -602,9 +630,18 @@ class CampaignDirectory:
                 'data':data,
                 'counts':{'all':len(data),'content_rewards':len(data),'vyro':0},
                 'sources':['content_rewards'],
+                'enabled_sources':enabled_sources,
+                'third_party_campaigns_enabled':bool(enabled_sources),
                 'source_errors':{'content_rewards':cr['error']} if cr.get('error') else {},
             }
         if src=='vyro':
+            if not flags['vyro']:
+                return {
+                    'data':[],'checked_at':None,'source_url':VYRO_DISCOVER,'stale':False,'error':None,
+                    'counts':{'all':0,'content_rewards':0,'vyro':0},
+                    'sources':[],'enabled_sources':enabled_sources,
+                    'third_party_campaigns_enabled':bool(enabled_sources),'source_errors':{},
+                }
             vy=self.listing_vyro(force=force)
             data=sort_campaigns_newest(vy.get('data') or [])
             return {
@@ -612,13 +649,24 @@ class CampaignDirectory:
                 'data':data,
                 'counts':{'all':len(data),'content_rewards':0,'vyro':len(data)},
                 'sources':['vyro'],
+                'enabled_sources':enabled_sources,
+                'third_party_campaigns_enabled':bool(enabled_sources),
                 'source_errors':{'vyro':vy['error']} if vy.get('error') else {},
             }
+        if not enabled_sources:
+            return {
+                'data':[],'checked_at':None,'source_url':DISCOVER,'stale':False,'error':None,
+                'source_errors':{},'sources':[],'enabled_sources':[],
+                'third_party_campaigns_enabled':False,
+                'counts':{'all':0,'content_rewards':0,'vyro':0},
+            }
+        cr={'data':[],'checked_at':None,'stale':False,'error':None}
+        vy={'data':[],'checked_at':None,'stale':False,'error':None}
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f_cr=pool.submit(self.listing_cr,force)
-            f_vy=pool.submit(self.listing_vyro,force)
-            cr=f_cr.result()
-            vy=f_vy.result()
+            f_cr=pool.submit(self.listing_cr,force) if flags['content_rewards'] else None
+            f_vy=pool.submit(self.listing_vyro,force) if flags['vyro'] else None
+            if f_cr is not None:cr=f_cr.result()
+            if f_vy is not None:vy=f_vy.result()
         cr_items=cr.get('data') or []
         vy_items=vy.get('data') or []
         combined=sort_campaigns_newest(cr_items+vy_items)
@@ -626,8 +674,8 @@ class CampaignDirectory:
         if cr.get('error'):source_errors['content_rewards']=cr['error']
         if vy.get('error'):source_errors['vyro']=vy['error']
         checked_candidates=[t for t in (cr.get('checked_at'),vy.get('checked_at')) if t]
-        # Only raise top-level error if ALL sources failed or the combined list is empty; partial errors stay in source_errors.
-        top_error=' '.join(source_errors.values()) if (source_errors and (not combined or len(source_errors)==2)) else None
+        # Only raise top-level error if ALL enabled sources failed or the combined list is empty; partial errors stay in source_errors.
+        top_error=' '.join(source_errors.values()) if (source_errors and (not combined or len(source_errors)==len(enabled_sources))) else None
         return {
             'data':combined,
             'checked_at':max(checked_candidates) if checked_candidates else None,
@@ -635,13 +683,17 @@ class CampaignDirectory:
             'stale':bool(cr.get('stale') or vy.get('stale')),
             'error':top_error,
             'source_errors':source_errors,
-            'sources':['content_rewards','vyro'],
+            'sources':enabled_sources,
+            'enabled_sources':enabled_sources,
+            'third_party_campaigns_enabled':bool(enabled_sources),
             'counts':{'all':len(combined),'content_rewards':len(cr_items),'vyro':len(vy_items)},
         }
 
     def detail(self,id):
         if not ID.fullmatch(id):abort(404)
+        flags=third_party_campaign_flags()
         if is_vyro_id(id):
+            if not flags['vyro']:abort(404)
             slug=vyro_slug(id)
             cached=self.cached('detail:'+id)
             if not cached:
@@ -655,6 +707,7 @@ class CampaignDirectory:
                 if not result.get('data'):abort(404)
             result['saved_instructions']=self.saved_instructions(id)
             return result
+        if not flags['content_rewards']:abort(404)
         listing=self.cached('listing') or self.listing_cr()
         in_listing = bool(listing and id in {c['id'] for c in (listing.get('data') or [])})
         has_saved = bool(self.cached('detail:'+id) or self.saved_instructions(id).get('saved_at'))
