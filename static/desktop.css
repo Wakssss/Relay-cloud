@@ -2442,3 +2442,13 @@ dialog.modal::backdrop {
 .cv-spark.s5{left:61%;animation-delay:-4s}.cv-spark.s6{left:74%;animation-delay:-7s;animation-duration:10s}.cv-spark.s7{left:86%;animation-delay:-2s;animation-duration:12s}.cv-spark.s8{left:94%;animation-delay:-5s}
 @keyframes cvRise{0%{transform:translateY(0) scale(.6);opacity:0}15%{opacity:.9}100%{transform:translateY(-105vh) scale(1.3);opacity:0}}
 @media(prefers-reduced-motion:reduce){.cv-orb,.cv-grid,.cv-reel,.cv-spark{animation:none}}
+
+/* clip wall */
+.cv-wall{position:absolute;inset:0;display:flex;gap:14px;justify-content:center;padding:0 14px;opacity:.5;transform:rotate(-6deg) scale(1.25)}
+.cv-wall:after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 50%,rgba(9,15,11,.7) 0,rgba(9,15,11,.2) 70%)}
+.cv-col{flex:1;max-width:240px;display:flex;flex-direction:column;gap:14px;animation:cvColUp linear infinite;will-change:transform}
+.cv-col.down{animation-name:cvColDown}
+.cv-col video{width:100%;aspect-ratio:9/16;object-fit:cover;border-radius:16px;border:1px solid rgba(182,232,107,.3);box-shadow:0 0 24px rgba(182,232,107,.12);background:#0c140e;flex:none}
+@keyframes cvColUp{from{transform:translateY(0)}to{transform:translateY(-50%)}}
+@keyframes cvColDown{from{transform:translateY(-50%)}to{transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.cv-col{animation:none}}

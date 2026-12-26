@@ -61,7 +61,31 @@
     show("cv-onboard", !!name);
     ["cv-splash", "cv-auth", "cv-terms"].forEach((s) => show(s, s === "cv-" + name));
     document.body.style.overflow = name ? "hidden" : "";
+    if (name === "splash" || name === "auth") buildWall();
     show("cv-skip", name === "auth" && !(session && session.token));
+  }
+  function buildWall() {
+    const wall = $("cv-wall");
+    if (!wall || wall.childElementCount) return;
+    const COLS = window.innerWidth < 700 ? 2 : 5;
+    for (let c = 0; c < COLS; c++) {
+      const col = document.createElement("div");
+      col.className = "cv-col " + (c % 2 ? "down" : "up");
+      col.style.animationDuration = 34 + c * 7 + "s";
+      const track = [];
+      for (let k = 0; k < 3; k++) track.push(((c * 2 + k) % 6) + 1);
+      [...track, ...track].forEach((n, k) => {
+        const v = document.createElement("video");
+        v.src = `/static/bgclips/clip${n}.mp4`;
+        v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.preload = "auto";
+        v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
+        v.currentTime = 0;
+        col.appendChild(v);
+        const play = () => { v.play().catch(() => {}); };
+        v.addEventListener("canplay", () => { try { v.currentTime = (k * 1.3) % 5; } catch {} play(); }, { once: true });
+      });
+      wall.appendChild(col);
+    }
   }
   function setErr(id, msg) { const el = $(id); if (!el) return; el.textContent = msg || ""; el.hidden = !msg; }
 
