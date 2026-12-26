@@ -280,19 +280,62 @@ def enrich_clip_content_meta(clip_dict: dict) -> dict:
     return clip_dict
 
 
+def _parse_ts_epoch(val) -> float:
+    """Convert ISO-8601 strings or Unix epoch numbers into a comparable float timestamp (0.0 if missing/invalid)."""
+    if val is None or val == "":
+        return 0.0
+    if isinstance(val, (int, float)):
+        try:
+            f = float(val)
+            return f if f > 0 else 0.0
+        except Exception:
+            return 0.0
+    s = str(val).strip()
+    if not s:
+        return 0.0
+    try:
+        f = float(s)
+        if f > 0:
+            return f
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return float(dt.timestamp())
+    except Exception:
+        return 0.0
+
+
 def _clip_status_for_platform(clip: dict, platform: str) -> tuple[str, str, str, str]:
     """Return (status, account_id, account_name, url) for a clip on *platform*."""
     res = (clip.get("results") or {}).get(platform) or {}
     delivery = clip.get("delivery") or {}
     del_plat = delivery.get(platform) or {}
     res_state = str(res.get("state") or "").lower()
+    posted_to = clip.get("posted_to") or []
+    posted_to_match = None
+    if isinstance(posted_to, list):
+        for entry in posted_to:
+            if isinstance(entry, dict) and str(entry.get("platform") or "").lower() == platform:
+                posted_to_match = entry
+                break
     is_posted = (
         res_state in ("published", "complete", "uploaded_unlisted", "uploaded_private")
         or str(del_plat.get("status") or "").lower() == "posted"
+        or posted_to_match is not None
     )
     del_key = "ig_account_id" if platform == "instagram" else "yt_account_id"
     explicit_id = str(delivery.get(del_key) or (clip.get("target_accounts") or {}).get(platform) or "").strip()
-    posted_id = str(res.get("account_id") or del_plat.get("account_id") or "").strip()
+    posted_id = str(
+        res.get("account_id")
+        or del_plat.get("account_id")
+        or (posted_to_match.get("account_id") if posted_to_match else "")
+        or ""
+    ).strip()
     posted_name = str(res.get("account_name") or del_plat.get("account_name") or "").strip()
     url = str(res.get("url") or del_plat.get("url") or "").strip()
 
@@ -301,7 +344,7 @@ def _clip_status_for_platform(clip: dict, platform: str) -> tuple[str, str, str,
     is_queued = (
         str(del_plat.get("status") or "").lower() in ("queued", "due", "scheduled")
         or str(clip.get("state") or "").lower() == "scheduled"
-        or bool(delivery.get("scheduled_at"))
+        or bool(delivery.get("scheduled_at") or delivery.get("slot_at"))
     )
     if is_queued:
         return "queued", (explicit_id or posted_id), posted_name, url
@@ -321,10 +364,11 @@ def _load_channel_video_history(store, platform: str, account_id: str, limit: in
             ).fetchall()
         out = []
         for r in rows or []:
+            vid_id = str(r["video_id"] if hasattr(r, "keys") else r[0] or "").strip()
             title = str(r["title"] if hasattr(r, "keys") else r[1] or "").strip()
             pub_at = str(r["published_at"] if hasattr(r, "keys") else r[2] or "").strip()
             if title:
-                out.append({"title": title, "timestamp": pub_at})
+                out.append({"video_id": vid_id, "title": title, "timestamp": pub_at})
         return out
     except Exception:
         return []
@@ -339,13 +383,14 @@ def compute_learned_profile_for_account(
 ) -> dict:
     """Learn an account's evolving content niches & recurring topics from its real posting + generation history.
 
-    Combines:
+    Combines (with deduplication between posted clips and synced channel_videos):
       1. CutVelo clips posted to this handle (weight 3.0)
-      2. CutVelo clips explicitly assigned / queued to this handle (weight 1.6)
-      3. Synced live channel videos from YouTube / Instagram Analytics (`channel_videos`, weight 2.0)
+      2. Synced live channel videos from YouTube / Instagram Analytics (`channel_videos`, weight 2.5)
+      3. CutVelo clips manually assigned or queued/scheduled to this handle (weight 1.8)
+      4. CutVelo unposted ready clips that were only auto-guessed for this handle (weight 0.6, preventing echo chambers)
 
-    Applies exponential recency decay (0.86^rank) so newer generated & posted clips continuously adapt
-    the handle's profile whenever a creator shifts or expands their content!
+    Applies exponential recency decay (0.86^rank) sorted by true numeric Unix epoch timestamps so newer
+    generated & posted clips continuously adapt the handle's profile whenever a creator shifts content!
     """
     aid = str(account_id or "").strip()
     if not aid:
@@ -367,43 +412,95 @@ def compute_learned_profile_for_account(
     events: list[dict] = []
     cv_posted = 0
     cv_generated = 0
+    seen_video_ids: set[str] = set()
+    seen_posted_titles: set[str] = set()
 
     for clip in clips:
         if not isinstance(clip, dict):
             continue
-        status, target_aid, _pname, _url = _clip_status_for_platform(clip, platform)
+        status, target_aid, _pname, url = _clip_status_for_platform(clip, platform)
         # Only attribute clips that explicitly belong to this handle (or when it's the sole handle on platform)
         belongs = (target_aid == aid) or (not target_aid and only_account_on_platform and platform in (clip.get("platforms") or ["youtube", "instagram"]))
         if not belongs:
             continue
         info = classify_clip_content(clip)
         text = _clip_searchable_text(clip)
+        res = (clip.get("results") or {}).get(platform) or {}
         delivery = clip.get("delivery") or {}
         del_plat = delivery.get(platform) or {}
-        ts = str(del_plat.get("posted_at") or delivery.get("scheduled_at") or clip.get("created_at") or "")
+        posted_to_at = None
+        if isinstance(clip.get("posted_to"), list):
+            for entry in clip["posted_to"]:
+                if isinstance(entry, dict) and str(entry.get("platform") or "").lower() == platform:
+                    posted_to_at = entry.get("at") or entry.get("posted_at")
+                    break
+        raw_ts = (
+            res.get("published_at")
+            or res.get("at")
+            or del_plat.get("posted_at")
+            or posted_to_at
+            or clip.get("posted_at")
+            or delivery.get("scheduled_at")
+            or delivery.get("slot_at")
+            or clip.get("created_at")
+            or ""
+        )
+        ts_epoch = _parse_ts_epoch(raw_ts)
+
+        routed_info = (clip.get("content_routed") or {}).get(platform) or {}
+        manual_targets = clip.get("manual_target_accounts") or {}
+        is_pure_auto_guess = (
+            status == "ready"
+            and not manual_targets.get(platform)
+            and bool(routed_info)
+            and str(routed_info.get("account_id") or "") == aid
+        )
+
         if status == "posted":
             base_w = 3.0
             cv_posted += 1
-        else:
-            base_w = 1.6
+            for vid_cand in (res.get("video_id"), res.get("id"), res.get("media_id"), del_plat.get("video_id")):
+                vc = str(vid_cand or "").strip()
+                if vc:
+                    seen_video_ids.add(vc)
+            if url:
+                m_yt = re.search(r"(?:v=|shorts/|youtu\.be/)([A-Za-z0-9_-]{8,15})", url)
+                if m_yt:
+                    seen_video_ids.add(m_yt.group(1))
+            meta = clip.get("metadata") or {}
+            norm_title = " ".join(str(meta.get("youtube_title") or meta.get("title") or clip.get("title") or "").lower().split())
+            if len(norm_title) >= 6:
+                seen_posted_titles.add(norm_title)
+        elif is_pure_auto_guess:
+            base_w = 0.6
             cv_generated += 1
+        else:
+            base_w = 1.8
+            cv_generated += 1
+
         events.append({
             "category": info["category"],
             "text": text,
             "weight": base_w,
-            "ts": ts,
+            "ts_epoch": ts_epoch,
         })
 
     synced_videos = _load_channel_video_history(store, platform, aid, limit=30)
+    synced_added = 0
     for vid in synced_videos:
+        vid_id = str(vid.get("video_id") or "").strip()
+        norm_title = " ".join(str(vid.get("title") or "").lower().split())
+        if (vid_id and vid_id in seen_video_ids) or (len(norm_title) >= 6 and norm_title in seen_posted_titles):
+            continue
         fake_clip = {"metadata": {"title": vid["title"]}}
         info = classify_clip_content(fake_clip)
         events.append({
             "category": info["category"],
             "text": vid["title"].lower(),
-            "weight": 2.0,
-            "ts": vid.get("timestamp") or "",
+            "weight": 2.5,
+            "ts_epoch": _parse_ts_epoch(vid.get("timestamp") or ""),
         })
+        synced_added += 1
 
     if not events:
         return {
@@ -414,8 +511,8 @@ def compute_learned_profile_for_account(
             "history_sources": {"cutvelo_posted": 0, "cutvelo_generated": 0, "channel_synced": 0},
         }
 
-    # Sort newest -> oldest so recent posts naturally adapt the handle's focus over time
-    events.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
+    # Sort newest -> oldest by true numeric epoch timestamp so recent posts smoothly adapt the handle's focus
+    events.sort(key=lambda e: float(e.get("ts_epoch") or 0.0), reverse=True)
 
     niche_scores: dict[str, float] = {}
     token_scores: dict[str, float] = {}
@@ -463,7 +560,7 @@ def compute_learned_profile_for_account(
         "history_sources": {
             "cutvelo_posted": cv_posted,
             "cutvelo_generated": cv_generated,
-            "channel_synced": len(synced_videos),
+            "channel_synced": synced_added,
         },
     }
 
@@ -520,10 +617,16 @@ def sync_learned_account_profiles(store, vault, drive_sync=None) -> int:
     return changed
 
 
-def match_accounts_for_clip(vault, clip: dict, store=None) -> dict[str, dict]:
+def match_accounts_for_clip(
+    vault,
+    clip: dict,
+    store=None,
+    allowed_account_ids: dict[str, set[str]] | None = None,
+) -> dict[str, dict]:
     """Score connected YouTube & Instagram handles against a clip using BOTH:
     1. Explicit user-pinned niches & custom keywords (highest priority), AND
     2. Self-learning recency-weighted posting/generation history (`learned_niches`, `learned_niche_weights`, `learned_keywords`)!
+    Strictly respects *allowed_account_ids* in multi-user mode so a clip never auto-routes to another user's handle.
     Returns {platform: matched_account_info} for platforms with a clear positive match.
     """
     if vault is None or not isinstance(clip, dict):
@@ -533,18 +636,27 @@ def match_accounts_for_clip(vault, clip: dict, store=None) -> dict[str, dict]:
     text = _clip_searchable_text(clip)
     clip_tokens = set(_extract_topic_tokens(text))
     is_manual_cat = bool(clip.get("content_category_manual"))
+    clip_owner = str(clip.get("owner_user_id") or "").strip()
 
-    # Pre-fetch clips once if live store is available so learning is always 100% up-to-date
+    # Pre-fetch clips once (scoped to the clip owner when multi-user) so learning is always 100% up-to-date
     live_clips = None
     if store is not None and hasattr(store, "clips"):
         try:
-            live_clips = list(store.clips())
+            raw = list(store.clips())
+            if clip_owner:
+                raw = [c for c in raw if str(c.get("owner_user_id") or "") == clip_owner]
+            # Exclude the clip currently being classified so it doesn't bias its own routing
+            cur_cid = str(clip.get("id") or "")
+            live_clips = [c for c in raw if not cur_cid or str(c.get("id") or "") != cur_cid]
         except Exception:
             live_clips = None
 
     matches: dict[str, dict] = {}
     for platform in PLATFORMS:
         accounts = [a for a in list_platform_accounts(vault, platform) if a.get("access_token") and not a.get("auth_error")]
+        if allowed_account_ids is not None and platform in allowed_account_ids:
+            allowed = allowed_account_ids[platform]
+            accounts = [a for a in accounts if str(a.get("id") or "") in allowed]
         if not accounts:
             continue
         sole = len(accounts) == 1
@@ -645,7 +757,14 @@ def match_accounts_for_clip(vault, clip: dict, store=None) -> dict[str, dict]:
     return matches
 
 
-def apply_content_routing(vault, clip: dict, force_reroute: bool = False, store=None) -> dict:
+def apply_content_routing(
+    vault,
+    clip: dict,
+    force_reroute: bool = False,
+    store=None,
+    allowed_account_ids: dict[str, set[str]] | None = None,
+    allow_update_auto_routed: bool = False,
+) -> dict:
     """Classify clip content and auto-select matching YouTube/Instagram handles based on evolving history & niches."""
     if not isinstance(clip, dict):
         return clip
@@ -656,19 +775,26 @@ def apply_content_routing(vault, clip: dict, force_reroute: bool = False, store=
     clip["content_color"] = info["color"]
     clip["content_matched_keywords"] = info.get("matched_keywords") or []
 
-    matches = match_accounts_for_clip(vault, clip, store=store)
+    matches = match_accounts_for_clip(vault, clip, store=store, allowed_account_ids=allowed_account_ids)
     if not matches:
         return clip
 
     targets = dict(clip.get("target_accounts") or {})
     delivery = dict(clip.get("delivery") or {})
     routed: dict[str, dict] = dict(clip.get("content_routed") or {})
+    manual_targets = clip.get("manual_target_accounts") or {}
 
     for platform, m in matches.items():
-        del_key = "ig_account_id" if platform == "instagram" else "yt_account_id"
-        has_explicit = bool(targets.get(platform) or delivery.get(del_key))
-        if has_explicit and not force_reroute:
+        status, _aid, _pname, _url = _clip_status_for_platform(clip, platform)
+        if status == "posted" and not force_reroute:
             continue
+        del_key = "ig_account_id" if platform == "instagram" else "yt_account_id"
+        existing_aid = str(targets.get(platform) or delivery.get(del_key) or "").strip()
+        was_auto_routed = bool(routed.get(platform)) and str(routed[platform].get("account_id") or "") == existing_aid
+        is_manual_locked = bool(manual_targets.get(platform))
+        if existing_aid and not force_reroute:
+            if not (allow_update_auto_routed and was_auto_routed and not is_manual_locked):
+                continue
         targets[platform] = m["account_id"]
         delivery[del_key] = m["account_id"]
         routed[platform] = {
@@ -804,38 +930,44 @@ def build_profile_overview(store, vault, clips_list: list[dict] | None = None, o
                 "recent_clips": [],
             }
 
-    # Include TikTok read-only handle if connected
+    # Include TikTok read-only handle if connected (scoped to user ownership in multi-user mode)
     try:
         tk = vault.get("tiktok") or {}
         if isinstance(tk, dict) and tk.get("access_token") and not tk.get("auth_error"):
             tid = str(tk.get("id") or tk.get("open_id") or "tiktok").strip()
-            tuser = str(tk.get("username") or tk.get("name") or "TikTok").strip()
-            tk_learned = compute_learned_profile_for_account(store, "tiktok", tid, clips=[], only_account_on_platform=True)
-            acct_buckets[("tiktok", tid)] = {
-                "platform": "tiktok",
-                "id": tid,
-                "name": str(tk.get("name") or tuser),
-                "username": tuser,
-                "label": f"@{tuser.lstrip('@')}" if tuser else "TikTok",
-                "connected": True,
-                "active": True,
-                "read_only": True,
-                "content_niches": list(tk.get("content_niches") or []),
-                "content_keywords": list(tk.get("content_keywords") or []),
-                "content_note": "Read-only analytics (TikTok direct posting unavailable)",
-                "auto_route": False,
-                "learned_niches": tk_learned["learned_niches"],
-                "learned_niche_weights": tk_learned["learned_niche_weights"],
-                "learned_keywords": tk_learned["learned_keywords"],
-                "learned_sample_count": tk_learned["learned_sample_count"],
-                "history_sources": tk_learned["history_sources"],
-                "posted_count": 0,
-                "queued_count": 0,
-                "ready_count": 0,
-                "total_clips": 0,
-                "_cat_stats": {},
-                "recent_clips": [],
-            }
+            tk_allowed = True
+            if owned_fn is not None:
+                tk_owned = owned_fn("tiktok")
+                if tk_owned is not None and tid not in tk_owned:
+                    tk_allowed = False
+            if tk_allowed:
+                tuser = str(tk.get("username") or tk.get("name") or "TikTok").strip()
+                tk_learned = compute_learned_profile_for_account(store, "tiktok", tid, clips=[], only_account_on_platform=True)
+                acct_buckets[("tiktok", tid)] = {
+                    "platform": "tiktok",
+                    "id": tid,
+                    "name": str(tk.get("name") or tuser),
+                    "username": tuser,
+                    "label": f"@{tuser.lstrip('@')}" if tuser else "TikTok",
+                    "connected": True,
+                    "active": True,
+                    "read_only": True,
+                    "content_niches": list(tk.get("content_niches") or []),
+                    "content_keywords": list(tk.get("content_keywords") or []),
+                    "content_note": "Read-only analytics (TikTok direct posting unavailable)",
+                    "auto_route": False,
+                    "learned_niches": tk_learned["learned_niches"],
+                    "learned_niche_weights": tk_learned["learned_niche_weights"],
+                    "learned_keywords": tk_learned["learned_keywords"],
+                    "learned_sample_count": tk_learned["learned_sample_count"],
+                    "history_sources": tk_learned["history_sources"],
+                    "posted_count": 0,
+                    "queued_count": 0,
+                    "ready_count": 0,
+                    "total_clips": 0,
+                    "_cat_stats": {},
+                    "recent_clips": [],
+                }
     except Exception:
         pass
 
@@ -844,7 +976,7 @@ def build_profile_overview(store, vault, clips_list: list[dict] | None = None, o
         info = classify_clip_content(clip)
         cat = info["category"]
         meta = clip.get("metadata") or {}
-        title = str(meta.get("title") or clip.get("filename") or "Untitled Clip")[:72]
+        title = str(meta.get("title") or clip.get("title") or clip.get("filename") or "Untitled Clip")[:72]
         created_at = str(clip.get("created_at") or "")
         clip_platforms = list(clip.get("platforms") or ["youtube", "instagram"])
 
@@ -863,7 +995,9 @@ def build_profile_overview(store, vault, clips_list: list[dict] | None = None, o
             elif status == "queued":
                 any_queued = True
 
-            target_id = aid or active_ids.get(plat) or first_ids.get(plat) or ""
+            act_id = active_ids.get(plat) or ""
+            safe_active = act_id if (act_id and (plat, act_id) in acct_buckets) else ""
+            target_id = aid or safe_active or first_ids.get(plat) or ""
             if not target_id:
                 continue
             key = (plat, target_id)
@@ -882,7 +1016,7 @@ def build_profile_overview(store, vault, clips_list: list[dict] | None = None, o
                     "content_niches": [],
                     "content_keywords": [],
                     "content_note": "",
-                    "auto_route": True,
+                    "auto_route": False,
                     "learned_niches": [],
                     "learned_niche_weights": {},
                     "learned_keywords": [],
@@ -969,6 +1103,23 @@ def build_profile_overview(store, vault, clips_list: list[dict] | None = None, o
 def install_account_profiles(app, store, vault, drive_sync=None):
     """Install Creator Profile & Self-Learning Per-Handle Content Differentiation routes onto the Flask app."""
 
+    def _current_user():
+        ua = app.extensions.get("user_auth") or {}
+        try:
+            return ua.get("resolve_current_user", lambda: None)()
+        except Exception:
+            return None
+
+    def _owned_ids_map(cur_user) -> dict[str, set[str]] | None:
+        if not (cur_user and cur_user.get("id")):
+            return None
+        ua = app.extensions.get("user_auth") or {}
+        owned_fn = ua.get("owned_account_ids")
+        if not callable(owned_fn):
+            return None
+        uid = str(cur_user["id"])
+        return {plat: set(owned_fn(plat, uid) or set()) for plat in (*PLATFORMS, "tiktok")}
+
     @app.get("/api/profile/overview")
     def profile_overview_route():
         # Keep cached learned profiles fresh whenever the user opens Profile
@@ -976,37 +1127,38 @@ def install_account_profiles(app, store, vault, drive_sync=None):
             sync_learned_account_profiles(store, vault, drive_sync=drive_sync)
         except Exception:
             pass
-        ua = app.extensions.get("user_auth") or {}
-        cur_user = None
-        try:
-            cur_user = ua.get("resolve_current_user", lambda: None)()
-        except Exception:
-            cur_user = None
+        cur_user = _current_user()
         clips = store.clips()
         if cur_user and cur_user.get("id"):
             uid = str(cur_user["id"])
-            clips = [c for c in clips if not c.get("owner_user_id") or str(c.get("owner_user_id")) == uid]
+            clips = [c for c in clips if str(c.get("owner_user_id") or "") == uid]
+
+        owned_map = _owned_ids_map(cur_user)
 
         def _owned_for_plat(plat: str):
-            if not (cur_user and cur_user.get("id")):
+            if owned_map is None:
                 return None
-            owned_fn = ua.get("owned_account_ids")
-            if callable(owned_fn):
-                ids = owned_fn(plat, cur_user)
-                return set(ids) if ids else None
-            return None
+            return owned_map.get(plat, set())
 
         overview = build_profile_overview(store, vault, clips_list=clips, owned_fn=_owned_for_plat)
         return jsonify(ok=True, **overview)
 
     @app.post("/api/accounts/<platform>/<account_id>/content-profile")
     def update_account_content_profile_route(platform, account_id):
+        cur_user = _current_user()
+        owned_map = _owned_ids_map(cur_user)
+        plat = str(platform or "").strip().lower()
+        aid = str(account_id or "").strip()
+        if owned_map is not None and aid not in owned_map.get(plat, set()):
+            return jsonify(ok=False, error="Connected account not found."), 404
         body = request.get_json(silent=True) or {}
         updated = update_account_content_profile(vault, platform, account_id, body, drive_sync=drive_sync)
         return jsonify(ok=True, account=updated)
 
     @app.post("/api/clips/<clip_id>/content-category")
     def update_clip_content_category_route(clip_id):
+        cur_user = _current_user()
+        owned_map = _owned_ids_map(cur_user)
         body = request.get_json(silent=True) or {}
         cat = str(body.get("content_category") or "").strip().lower()
         if cat not in NICHE_BY_ID:
@@ -1015,6 +1167,8 @@ def install_account_profiles(app, store, vault, drive_sync=None):
         clip = store.get(clip_id)
         if not clip:
             return jsonify(ok=False, error="Clip not found."), 404
+        if cur_user and cur_user.get("id") and str(clip.get("owner_user_id") or "") != str(cur_user["id"]):
+            return jsonify(ok=False, error="Clip not found."), 404
         n = NICHE_BY_ID[cat]
         clip["content_category"] = n["id"]
         clip["content_label"] = n["label"]
@@ -1022,7 +1176,13 @@ def install_account_profiles(app, store, vault, drive_sync=None):
         clip["content_color"] = n["color"]
         clip["content_category_manual"] = True
         if reroute:
-            apply_content_routing(vault, clip, force_reroute=True, store=store)
+            apply_content_routing(
+                vault,
+                clip,
+                force_reroute=True,
+                store=store,
+                allowed_account_ids=owned_map,
+            )
         store.save(clip)
         try:
             sync_learned_account_profiles(store, vault, drive_sync=drive_sync)

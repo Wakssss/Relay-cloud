@@ -2627,16 +2627,22 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if req_accounts:
                 targets = dict(clip.get("target_accounts") or {})
                 delivery = dict(clip.get("delivery") or {})
+                routed = dict(clip.get("content_routed") or {})
+                manual_targets = dict(clip.get("manual_target_accounts") or {})
                 for plat, aid in req_accounts.items():
                     if plat in PLATFORMS and str(aid or "").strip():
                         clean_id = str(aid).strip()
                         targets[plat] = clean_id
+                        manual_targets[plat] = True
+                        routed.pop(plat, None)
                         if plat == "instagram":
                             delivery["ig_account_id"] = clean_id
                         elif plat == "youtube":
                             delivery["yt_account_id"] = clean_id
                 clip["target_accounts"] = targets
                 clip["delivery"] = delivery
+                clip["content_routed"] = routed
+                clip["manual_target_accounts"] = manual_targets
             if (isinstance(req_platforms, list) and req_platforms) or req_accounts:
                 persist(clip)
         pool.submit(submit, id)
@@ -2665,23 +2671,39 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         if "ig_account_id" in body:
             raw_aid = str(body.get("ig_account_id") or "").strip()
             targets = dict(clip.get("target_accounts") or {})
+            routed = dict(clip.get("content_routed") or {})
+            manual_targets = dict(clip.get("manual_target_accounts") or {})
             if raw_aid:
                 delivery["ig_account_id"] = raw_aid
                 targets["instagram"] = raw_aid
+                manual_targets["instagram"] = True
+                routed.pop("instagram", None)
             else:
                 delivery.pop("ig_account_id", None)
                 targets.pop("instagram", None)
+                manual_targets.pop("instagram", None)
+                routed.pop("instagram", None)
             clip["target_accounts"] = targets
+            clip["content_routed"] = routed
+            clip["manual_target_accounts"] = manual_targets
         if "yt_account_id" in body:
             raw_yid = str(body.get("yt_account_id") or "").strip()
             targets = dict(clip.get("target_accounts") or {})
+            routed = dict(clip.get("content_routed") or {})
+            manual_targets = dict(clip.get("manual_target_accounts") or {})
             if raw_yid:
                 delivery["yt_account_id"] = raw_yid
                 targets["youtube"] = raw_yid
+                manual_targets["youtube"] = True
+                routed.pop("youtube", None)
             else:
                 delivery.pop("yt_account_id", None)
                 targets.pop("youtube", None)
+                manual_targets.pop("youtube", None)
+                routed.pop("youtube", None)
             clip["target_accounts"] = targets
+            clip["content_routed"] = routed
+            clip["manual_target_accounts"] = manual_targets
         plat = str(body.get("platform") or "").strip().lower()
         if plat in ("youtube", "tiktok", "instagram"):
             status = str(body.get("status") or "posted").strip().lower()
@@ -2929,6 +2951,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         finally:
             _learning_lock.release()
 
+    def _allowed_accounts_for_clip(clip):
+        uid = str((clip or {}).get("owner_user_id") or "").strip()
+        if not uid:
+            return None
+        try:
+            ua = app.extensions.get("user_auth") or {}
+            owned_fn = ua.get("owned_account_ids")
+            if callable(owned_fn):
+                return {plat: set(owned_fn(plat, uid) or set()) for plat in PLATFORMS}
+        except Exception:
+            return None
+        return None
+
     _orig_store_add = store.add
     def _scoped_store_add(clip):
         if isinstance(clip, dict):
@@ -2942,7 +2977,12 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                     pass
             try:
                 from account_content_profiles import apply_content_routing
-                apply_content_routing(vault, clip, store=store)
+                apply_content_routing(
+                    vault,
+                    clip,
+                    store=store,
+                    allowed_account_ids=_allowed_accounts_for_clip(clip),
+                )
             except Exception:
                 pass
         res = _orig_store_add(clip)
@@ -2952,8 +2992,24 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     _orig_store_save = store.save
     def _scoped_store_save(clip):
-        res = _orig_store_save(clip)
+        st = ""
         if isinstance(clip, dict):
+            st = str(clip.get("state") or "").lower()
+            # If clip metadata/title evolved while still unposted, keep classification & auto-routing fresh
+            if st not in ("publishing", "published", "complete", "posted", "failed", "transcribing", "processing"):
+                try:
+                    from account_content_profiles import apply_content_routing
+                    apply_content_routing(
+                        vault,
+                        clip,
+                        store=store,
+                        allowed_account_ids=_allowed_accounts_for_clip(clip),
+                        allow_update_auto_routed=True,
+                    )
+                except Exception:
+                    pass
+        res = _orig_store_save(clip)
+        if isinstance(clip, dict) and st not in ("publishing", "transcribing", "processing"):
             _refresh_learned_profiles()
         return res
     store.save = _scoped_store_save
