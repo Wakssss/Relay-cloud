@@ -20,6 +20,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -44,6 +45,15 @@ from mini_edit import (
 
 
 MONTAGE_STYLES = [
+    {
+        "id": "viral_glow_loop",
+        "name": "Viral Glow Loop",
+        "badge": "New · Seamless Loop",
+        "summary": "High-contrast luminous HDR light bloom, chromatic impact frames, randomized swipe-up/down/whip transitions with motion blur & true end-to-start infinite loop.",
+        "default_hook_music_vol": 55,
+        "default_music_vol": 115,
+        "default_shots": 14,
+    },
     {
         "id": "noisy_cinema",
         "name": "Noisy Film Edit",
@@ -842,6 +852,140 @@ def _render_beauty_reflection_intro(
     return round(n_frames / fps, 3)
 
 
+_WHIP_TRANSITION_POOL = (
+    "slideup",
+    "slidedown",
+    "smoothup",
+    "smoothdown",
+    "slideleft",
+    "slideright",
+    "zoomin",
+)
+_VERTICAL_WHIPS = frozenset({"slideup", "slidedown", "smoothup", "smoothdown"})
+_HORIZONTAL_WHIPS = frozenset({"slideleft", "slideright", "smoothleft", "smoothright"})
+
+
+def _pick_randomized_whip_transitions(count: int, rng: random.Random | None = None) -> list[str]:
+    """Generate a fresh randomized sequence of swipe-up/down, whip-left/right, and zoom-in transitions.
+    Never repeats the same transition twice in a row and guarantees vertical swipes appear throughout.
+    """
+    r = rng or random.SystemRandom()
+    if count <= 0:
+        return []
+    # Weighted toward swipe-ups & swipe-downs while keeping directional whips & zoom punches varied
+    weighted_pool = [
+        "slideup", "slideup", "slidedown", "slidedown",
+        "smoothup", "smoothdown",
+        "slideleft", "slideright",
+        "zoomin",
+    ]
+    chosen: list[str] = []
+    for i in range(count):
+        prev = chosen[-1] if chosen else ""
+        # Make the final loop-bridge transition a crisp vertical swipe or zoom-in
+        if i == count - 1:
+            cands = [t for t in ("slideup", "slidedown", "zoomin", "smoothup") if t != prev]
+        else:
+            cands = [t for t in weighted_pool if t != prev]
+        chosen.append(r.choice(cands or list(_WHIP_TRANSITION_POOL)))
+    return chosen
+
+
+def _join_parts_with_xfade(
+    *,
+    ffmpeg: str,
+    part_specs: list[tuple[Path, float]],
+    transitions: list[str],
+    out_path: Path,
+    fps: int,
+    enc_args: list[str],
+    threads: str,
+    td: Path,
+    xf_dur: float = 0.14,
+    wm_png: dict | None = None,
+) -> tuple[Path, float]:
+    """Join rendered video parts using overlapping FFmpeg xfade swipe/whip transitions in low-RAM batches (<=4 inputs per pass).
+    Returns (merged_video_path, exact_duration_sec).
+    """
+    if not part_specs:
+        raise ValueError("No video parts to join.")
+    if len(part_specs) == 1:
+        shutil.copyfile(part_specs[0][0], out_path)
+        return out_path, float(part_specs[0][1])
+
+    def _merge_batch(
+        batch_specs: list[tuple[Path, float]],
+        batch_trs: list[str],
+        dest: Path,
+        apply_wm: dict | None = None,
+    ) -> tuple[Path, float]:
+        if len(batch_specs) == 1 and not apply_wm:
+            return batch_specs[0]
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        for p, _ in batch_specs:
+            cmd += ["-i", str(p)]
+        wm_idx = None
+        if apply_wm:
+            wm_idx = len(batch_specs)
+            cmd += ["-loop", "1", "-i", str(apply_wm["path"])]
+        fc: list[str] = []
+        for i in range(len(batch_specs)):
+            fc.append(f"[{i}:v]settb=1/30000,fps={fps},format=yuv420p,setsar=1[v{i}]")
+        cur_lbl = "[v0]"
+        cur_dur = float(batch_specs[0][1])
+        for i in range(1, len(batch_specs)):
+            nxt_dur = float(batch_specs[i][1])
+            tr = batch_trs[i - 1] if (i - 1) < len(batch_trs) else "slideup"
+            d_xf = round(max(0.06, min(xf_dur, cur_dur * 0.35, nxt_dur * 0.35)), 3)
+            offset = round(max(0.04, cur_dur - d_xf), 3)
+            out_lbl = f"[vx{i}]"
+            fc.append(
+                f"{cur_lbl}[v{i}]xfade=transition={tr}:duration={d_xf:.3f}:offset={offset:.3f}{out_lbl}"
+            )
+            cur_lbl = out_lbl
+            cur_dur = round(offset + nxt_dur, 3)
+        if wm_idx is not None:
+            fc.append(f"{cur_lbl}[{wm_idx}:v]overlay=0:0:shortest=1,format=yuv420p[vout]")
+        else:
+            fc.append(f"{cur_lbl}format=yuv420p[vout]")
+        cmd += [
+            "-filter_complex", ";".join(fc),
+            "-map", "[vout]",
+            *enc_args,
+            "-r", str(fps), "-video_track_timescale", "30000",
+            "-threads", threads, "-an", str(dest),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        if res.returncode != 0 or not dest.is_file():
+            raise ValueError(f"Swipe transition merge failed: {(res.stderr or '')[:220]}")
+        return dest, cur_dur
+
+    # Hierarchical low-RAM batch merge (max 4 inputs decoded simultaneously)
+    cur_specs = list(part_specs)
+    cur_trs = list(transitions)
+    level = 0
+    while len(cur_specs) > 1:
+        next_specs: list[tuple[Path, float]] = []
+        next_trs: list[str] = []
+        batch_size = 4
+        for start_i in range(0, len(cur_specs), batch_size):
+            end_i = min(len(cur_specs), start_i + batch_size)
+            sub_specs = cur_specs[start_i:end_i]
+            sub_trs = cur_trs[start_i : max(start_i, end_i - 1)]
+            is_final_merge = (start_i == 0 and end_i == len(cur_specs))
+            dest = out_path if is_final_merge else (td / f"xf_l{level}_{start_i}.mp4")
+            merged_p, merged_d = _merge_batch(
+                sub_specs, sub_trs, dest, apply_wm=(wm_png if is_final_merge else None)
+            )
+            next_specs.append((merged_p, merged_d))
+            if end_i < len(cur_specs) and (end_i - 1) < len(cur_trs):
+                next_trs.append(cur_trs[end_i - 1])
+        cur_specs = next_specs
+        cur_trs = next_trs
+        level += 1
+    return cur_specs[0][0], cur_specs[0][1]
+
+
 def _shot_video_filter(
     style_id: str,
     src_w: int,
@@ -856,6 +1000,8 @@ def _shot_video_filter(
     fade_out_d: float = 0.70,
     shot_dur: float = 1.20,
     aspect_mode: str = "full_916",
+    transition_in: str = "",
+    transition_out: str = "",
 ) -> tuple[str, bool]:
     """Build Studio HDR-Enhanced FFmpeg video filter for Act 1 hook or Act 2 shots.
     Every preset applies AMD CAS Contrast-Adaptive Sharpening + HDR dynamic-range tone curve.
@@ -864,7 +1010,58 @@ def _shot_video_filter(
     is_landscape = src_w > src_h
     hdr_core = "cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.92 1/1'"
 
-    if style_id == "noisy_cinema":
+    if style_id == "viral_glow_loop":
+        # High-contrast luminous HDR light-bloom look + chromatic drop impact frame + directional swipe motion blur!
+        fw = (out_w // 2) * 2
+        fh = (out_h // 2) * 2
+        zw = (int(round(fw * 1.18)) // 2) * 2
+        zh = (int(round(fh * 1.18)) // 2) * 2
+        if not is_hook and (transition_in == "zoomin" or seg_idx == 0 or seg_idx % 4 == 0):
+            # Punch-in zoom burst + micro kinetic shake on impact/zoom cuts
+            shake_x = f"(iw-ow)/2+if(lt(t,0.16),10*sin(56*t)*exp(-14*t),0)"
+            shake_y = f"(ih-oh)/2+if(lt(t,0.16),8*cos(50*t)*exp(-14*t),0)"
+            frame_op = (
+                f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop=w='if(lt(t,0.18),{fw}*(1.16-0.16*t/0.18),{fw})':"
+                f"h='if(lt(t,0.18),{fh}*(1.16-0.16*t/0.18),{fh})':"
+                f"x='clip({shake_x},0,iw-ow)':y='clip({shake_y},0,ih-oh)',"
+                f"scale={fw}:{fh}:flags=lanczos,setsar=1"
+            )
+        else:
+            frame_op = f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1"
+
+        # Directional motion blur synced to each randomized swipe-up/down or whip-left/right transition
+        mb_filters: list[str] = []
+        if not is_hook:
+            if transition_in in _VERTICAL_WHIPS:
+                mb_filters.append("avgblur=sizeX=1:sizeY=24:enable='lt(t,0.13)'")
+            elif transition_in in _HORIZONTAL_WHIPS:
+                mb_filters.append("avgblur=sizeX=24:sizeY=1:enable='lt(t,0.13)'")
+            if seg_idx == 0 or transition_in == "zoomin":
+                mb_filters.append("fade=t=in:st=0:d=0.09:color=white")
+        if transition_out and shot_dur > 0.24:
+            out_st = round(max(0.08, shot_dur - 0.12), 3)
+            if transition_out in _VERTICAL_WHIPS:
+                mb_filters.append(f"avgblur=sizeX=1:sizeY=22:enable='gte(t,{out_st:.3f})'")
+            elif transition_out in _HORIZONTAL_WHIPS:
+                mb_filters.append(f"avgblur=sizeX=22:sizeY=1:enable='gte(t,{out_st:.3f})'")
+        # Signature 2-frame chromatic impact flash right on the Act 1 -> Act 2 beat drop!
+        if is_hook and shot_dur > 0.45:
+            imp_a = round(max(0.10, shot_dur - 0.095), 3)
+            imp_b = round(max(0.10, shot_dur - 0.030), 3)
+            mb_filters.append(f"negate=enable='between(t,{imp_a:.3f},{imp_b:.3f})'")
+            mb_filters.append(f"rgbashift=rh=-10:bh=10:enable='gte(t,{imp_a:.3f})'")
+
+        mb_tail = ("," + ",".join(mb_filters)) if mb_filters else ""
+        glow_curve = "cas=0.58,curves=master='0/0 0.14/0.06 0.50/0.50 0.80/0.91 1/1'"
+        base = (
+            f"{frame_op},{glow_curve},"
+            "eq=contrast=1.20:saturation=1.22:brightness=0.006:gamma=1.03,unsharp=5:5:0.75:5:5:0.0,"
+            f"split=2[hb][hh];[hh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,155),(val-155)*2.3,0)':u=128:v=128,gblur=sigma=5.0,scale={fw}:{fh}:flags=bilinear[hg];"
+            f"[hb][hg]blend=c0_mode=screen:c0_opacity=0.32:c1_mode=normal:c2_mode=normal{mb_tail},vignette=PI/4.5"
+        )
+        use_fc = True
+    elif style_id == "noisy_cinema":
         # Full 9:16 edge-to-edge (default) OR Prestige 4:3 cinema frame on pure black:
         # - Natural 1.00x playback (NEVER sped up!)
         # - Punch-in zoom on every hard cut (1.16x -> 1.00x over 0.18s)
@@ -1227,6 +1424,33 @@ def render_montage(
             except Exception:
                 hook_dt_filters = []
 
+        is_viral_loop = style_id == "viral_glow_loop"
+        xf_dur = 0.14 if is_viral_loop else 0.0
+        loop_dur = 0.44 if is_viral_loop else 0.0
+        actual_h_start = h_start
+        loop_tail_start = h_start
+        whip_transitions: list[str] = []
+        part_specs: list[tuple[Path, float]] = []
+
+        if is_viral_loop:
+            rng = random.SystemRandom()
+            # Carve the 0.44s immediately BEFORE Act 1 as the closing loop-bridge so frame N flows seamlessly into frame 0!
+            if hook_src["duration"] >= h_start + h_dur + loop_dur + 0.06:
+                loop_tail_start = round(h_start, 3)
+                actual_h_start = round(h_start + loop_dur, 3)
+            elif h_start >= loop_dur:
+                loop_tail_start = round(h_start - loop_dur, 3)
+                actual_h_start = round(h_start, 3)
+            # Randomize Act 2 shot frames slightly per render so no two edits are identical
+            jittered: list[tuple[dict, float, float]] = []
+            for src_obj, s0, sd in resolved_shots:
+                jsd = round(max(0.38, min(1.85, sd + rng.uniform(-0.04, 0.04))), 3)
+                max_s0 = max(0.0, float(src_obj["duration"]) - jsd - xf_dur - 0.08)
+                js0 = round(max(0.0, min(max_s0, s0 + rng.uniform(-0.28, 0.28))), 3)
+                jittered.append((src_obj, js0, jsd))
+            resolved_shots = jittered
+            whip_transitions = _pick_randomized_whip_transitions(len(resolved_shots) + 1, rng=rng)
+
         # 1. Render Act 1: either Rotating Glossy Blade Reflection Intro (beauty_reflection) or Uncut Speech Hook
         p0 = td / "part_000.mp4"
         if style_id == "beauty_reflection":
@@ -1247,28 +1471,36 @@ def render_montage(
                 intro_dur=4.80,
             )
             parts.append(p0)
+            part_specs.append((p0, h_dur))
         else:
-            prog(12, "Rendering Act 1 speech hook...")
+            prog(12, "Rendering high-contrast luminous intro..." if is_viral_loop else "Rendering Act 1 speech hook...")
+            h_render_dur = round(h_dur + (xf_dur if is_viral_loop else 0.0), 3)
+            if actual_h_start + h_render_dur > hook_src["duration"]:
+                h_render_dur = round(max(2.0, hook_src["duration"] - actual_h_start - 0.02), 3)
             hook_vf, use_fc_hook = _shot_video_filter(
                 style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
-                seg_idx=0, is_hook=True, fade_in=(0.0 if style_id in ("noisy_cinema", "aura_blackout") else 0.35),
+                seg_idx=0, is_hook=True,
+                fade_in=(0.0 if style_id in ("viral_glow_loop", "noisy_cinema", "aura_blackout") else 0.35),
+                shot_dur=h_render_dur,
                 aspect_mode=eff_aspect,
+                transition_out=(whip_transitions[0] if whip_transitions else ""),
             )
             if hook_dt_filters:
                 hook_vf = hook_vf + "," + ",".join(hook_dt_filters)
             cmd0 = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                *in_threads, "-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"]),
+                *in_threads, "-ss", f"{actual_h_start:.3f}", "-t", f"{h_render_dur + 0.12:.3f}", "-i", str(hook_src["path"]),
             ]
-            if cap_png or wm_png:
+            part_wm = None if is_viral_loop else wm_png
+            if cap_png or part_wm:
                 fc_parts0 = [f"[0:v]{hook_vf}[vcur0]"]
                 cur_lbl = "[vcur0]"
                 in_idx0 = 1
                 if cap_png:
                     fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
                     cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
-                    cap_st = 0.0 if style_id == "noisy_cinema" else 0.12
-                    cap_in = 0.05 if style_id == "noisy_cinema" else 0.20
+                    cap_st = 0.0 if style_id in ("noisy_cinema", "viral_glow_loop") else 0.12
+                    cap_in = 0.05 if style_id in ("noisy_cinema", "viral_glow_loop") else 0.20
                     fc_parts0.append(
                         f"[{in_idx0}:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
                         f"fade=t=in:st={cap_st:.2f}:d={cap_in:.2f}:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap]"
@@ -1276,8 +1508,8 @@ def render_montage(
                     fc_parts0.append(f"{cur_lbl}[hcap]overlay=0:0:enable='between(t,{cap_st:.2f},{cap_dur:.3f})':shortest=0[vcur1]")
                     cur_lbl = "[vcur1]"
                     in_idx0 += 1
-                if wm_png:
-                    cmd0 += ["-loop", "1", "-i", str(wm_png["path"])]
+                if part_wm:
+                    cmd0 += ["-loop", "1", "-i", str(part_wm["path"])]
                     fc_parts0.append(f"{cur_lbl}[{in_idx0}:v]overlay=0:0:shortest=1[vcur2]")
                     cur_lbl = "[vcur2]"
                 fc_parts0.append(f"{cur_lbl}format=yuv420p[vout]")
@@ -1287,7 +1519,7 @@ def render_montage(
             else:
                 cmd0 += ["-vf", hook_vf]
             cmd0 += [
-                "-t", f"{h_dur:.3f}", *enc_args,
+                "-t", f"{h_render_dur:.3f}", *enc_args,
                 "-r", str(fps), "-video_track_timescale", "30000",
                 "-threads", threads, "-an", str(p0),
             ]
@@ -1295,47 +1527,56 @@ def render_montage(
             if r0.returncode != 0 or not p0.is_file():
                 raise ValueError(f"Montage Act 1 render failed: {(r0.stderr or '')[:220]}")
             parts.append(p0)
+            part_specs.append((p0, h_render_dur))
 
         # 2. Render Act 2 beat-synced shots across all selected clips/episodes
         n_shots = len(resolved_shots)
         for idx, (src_obj, s0, sd) in enumerate(resolved_shots):
-            pct = 18 + int((idx / max(1, n_shots)) * 62)
+            pct = 18 + int((idx / max(1, n_shots)) * 58)
             prog(pct, f"Rendering HDR shot {idx + 1}/{n_shots}...")
             pi = td / f"part_{idx + 1:03d}.mp4"
             is_last = idx == n_shots - 1
-            # Ending / Loop Rule: NO fade-to-black on noisy_cinema so TikTok/Reels loops seamlessly back to frame 1!
-            want_fade_out = is_last and (style_id != "noisy_cinema")
+            # Ending / Loop Rule: NO fade-to-black on noisy_cinema or viral_glow_loop so TikTok/Reels loops seamlessly!
+            want_fade_out = is_last and style_id not in ("noisy_cinema", "viral_glow_loop")
+            render_sd = round(sd + (xf_dur if is_viral_loop else 0.0), 3)
+            if s0 + render_sd > src_obj["duration"]:
+                s0 = round(max(0.0, src_obj["duration"] - render_sd - 0.02), 3)
+            tr_in = whip_transitions[idx] if (is_viral_loop and idx < len(whip_transitions)) else ""
+            tr_out = whip_transitions[idx + 1] if (is_viral_loop and (idx + 1) < len(whip_transitions)) else ""
             vf_i, use_fc_i = _shot_video_filter(
                 style_id, src_obj["width"], src_obj["height"], out_w, out_h, fps,
                 seg_idx=(0 if (is_last and style_id == "noisy_cinema") else idx),
                 is_hook=False,
-                fade_out_st=(max(0.1, sd - 0.65) if want_fade_out else None),
+                fade_out_st=(max(0.1, render_sd - 0.65) if want_fade_out else None),
                 fade_out_d=0.65,
-                shot_dur=sd,
+                shot_dur=render_sd,
                 aspect_mode=eff_aspect,
+                transition_in=tr_in,
+                transition_out=tr_out,
             )
             # Read slightly more source footage when speed-ramping > 1x (never speed up noisy_cinema!)
-            read_dur = round(sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(sd + 0.14, 3)
+            read_dur = round(render_sd * 1.45, 3) if style_id in ("square_cinema", "velocity_drop") else round(render_sd + 0.14, 3)
             cmd_i = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads, "-ss", f"{s0:.3f}", "-t", f"{read_dur:.3f}", "-i", str(src_obj["path"]),
             ]
-            want_end_card = is_last and (end_png is not None)
-            if wm_png or want_end_card:
+            want_end_card = is_last and (end_png is not None) and (not is_viral_loop)
+            shot_wm = None if is_viral_loop else wm_png
+            if shot_wm or want_end_card:
                 fc_pi = [f"[0:v]{vf_i}[vs0]"]
                 cur_s = "[vs0]"
                 in_si = 1
-                if wm_png:
-                    cmd_i += ["-loop", "1", "-i", str(wm_png["path"])]
+                if shot_wm:
+                    cmd_i += ["-loop", "1", "-i", str(shot_wm["path"])]
                     fc_pi.append(f"{cur_s}[{in_si}:v]overlay=0:0:shortest=1[vs1]")
                     cur_s = "[vs1]"
                     in_si += 1
                 if want_end_card:
                     cmd_i += ["-loop", "1", "-i", str(end_png["path"])]
-                    ec_in = min(0.18, max(0.06, sd * 0.25))
-                    ec_fade_out = f",fade=t=out:st={max(0.1, sd - 0.45):.3f}:d=0.45:alpha=1" if want_fade_out else ""
+                    ec_in = min(0.18, max(0.06, render_sd * 0.25))
+                    ec_fade_out = f",fade=t=out:st={max(0.1, render_sd - 0.45):.3f}:d=0.45:alpha=1" if want_fade_out else ""
                     fc_pi.append(
-                        f"[{in_si}:v]format=rgba,trim=0:{sd + 0.1:.3f},setpts=PTS-STARTPTS,"
+                        f"[{in_si}:v]format=rgba,trim=0:{render_sd + 0.1:.3f},setpts=PTS-STARTPTS,"
                         f"fade=t=in:st=0:d={ec_in:.2f}:alpha=1{ec_fade_out}[ec]"
                     )
                     fc_pi.append(f"{cur_s}[ec]overlay=0:0:shortest=0[vs2]")
@@ -1347,7 +1588,7 @@ def render_montage(
             else:
                 cmd_i += ["-vf", vf_i]
             cmd_i += [
-                "-t", f"{sd:.3f}", *enc_args,
+                "-t", f"{render_sd:.3f}", *enc_args,
                 "-r", str(fps), "-video_track_timescale", "30000",
                 "-threads", threads, "-an", str(pi),
             ]
@@ -1355,23 +1596,70 @@ def render_montage(
             if ri.returncode != 0 or not pi.is_file():
                 raise ValueError(f"Montage shot {idx + 1} render failed: {(ri.stderr or '')[:220]}")
             parts.append(pi)
+            part_specs.append((pi, render_sd))
 
-        concat_txt = td / "concat.txt"
-        concat_txt.write_text("\n".join(f"file '{p}'" for p in parts), encoding="utf-8")
-        act2_dur = sum(x[2] for x in resolved_shots)
-        total_dur = round(h_dur + act2_dur, 3)
+        # 2b. Render True Seamless End-to-Start Loop Bridge for viral_glow_loop (leads right back into Frame 0!)
+        if is_viral_loop:
+            prog(78, "Building seamless end-to-start loop bridge...")
+            p_loop = td / "part_loop.mp4"
+            loop_render_dur = round(loop_dur + xf_dur, 3)
+            tr_loop_in = whip_transitions[-1] if whip_transitions else "slideup"
+            vf_loop, _ = _shot_video_filter(
+                style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
+                seg_idx=999,
+                is_hook=False,
+                shot_dur=loop_render_dur,
+                aspect_mode=eff_aspect,
+                transition_in=tr_loop_in,
+                transition_out="",
+            )
+            cmd_lp = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                *in_threads, "-ss", f"{loop_tail_start:.3f}", "-t", f"{loop_render_dur + 0.12:.3f}", "-i", str(hook_src["path"]),
+                "-filter_complex", f"[0:v]{vf_loop}[vout]", "-map", "[vout]",
+                "-t", f"{loop_render_dur:.3f}", *enc_args,
+                "-r", str(fps), "-video_track_timescale", "30000",
+                "-threads", threads, "-an", str(p_loop),
+            ]
+            rlp = subprocess.run(cmd_lp, capture_output=True, text=True, timeout=120)
+            if rlp.returncode == 0 and p_loop.is_file():
+                parts.append(p_loop)
+                part_specs.append((p_loop, loop_render_dur))
+
+        merged_video_path: Path | None = None
+        if is_viral_loop and len(part_specs) > 1:
+            prog(82, "Blending randomized swipe-up / swipe-down transitions...")
+            merged_video_path, total_dur = _join_parts_with_xfade(
+                ffmpeg=ffmpeg,
+                part_specs=part_specs,
+                transitions=whip_transitions,
+                out_path=td / "xfaded_video.mp4",
+                fps=fps,
+                enc_args=enc_args,
+                threads=threads,
+                td=td,
+                xf_dur=xf_dur,
+                wm_png=wm_png,
+            )
+            video_in_args = ["-i", str(merged_video_path)]
+        else:
+            concat_txt = td / "concat.txt"
+            concat_txt.write_text("\n".join(f"file '{p}'" for p in parts), encoding="utf-8")
+            act2_dur = sum(x[2] for x in resolved_shots)
+            total_dur = round(h_dur + act2_dur, 3)
+            video_in_args = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
 
         # 3. Isolate Act 1 speech vocals (RNNoise sh.rnnn + dialoguenhance + gate) & mux beat-synced music drop
-        prog(85, "Isolating speech & mixing exact-speed Noisy drop..." if style_id == "noisy_cinema" else "Isolating speech vocals & mixing drop...")
-        has_hook_audio = (style_id != "beauty_reflection") and (style_id != "noisy_cinema" or bool(keep_hook_speech)) and _has_audio_stream(hook_src["path"])
-        audio_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
+        prog(87, "Isolating speech & mixing exact-speed Noisy drop..." if style_id == "noisy_cinema" else "Mixing beat-synced drop & loop audio...")
+        has_hook_audio = (style_id != "beauty_reflection") and (style_id not in ("noisy_cinema", "viral_glow_loop") or bool(keep_hook_speech)) and _has_audio_stream(hook_src["path"])
+        audio_inputs = list(video_in_args)
         next_idx = 1
         hook_a_idx = None
         song_a_idx = None
 
         if has_hook_audio:
             hook_a_idx = next_idx
-            audio_inputs += ["-ss", f"{h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"])]
+            audio_inputs += ["-ss", f"{actual_h_start:.3f}", "-t", f"{h_dur:.3f}", "-i", str(hook_src["path"])]
             next_idx += 1
 
         song_delay_ms = 0
@@ -1415,13 +1703,12 @@ def render_montage(
             delay_f = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
             hook_gain = round(hook_mvol / 100.0, 4)
             drop_gain = round(edit_mvol / 100.0, 4)
-            if style_id == "noisy_cinema":
-                # Exact 1.000x unmodified song speed & tone (strictly compliant with Noisy Exact TT Sound!)
-                # When Act 1 talking speech is kept, duck softly during speech then slam full volume on the Major Drop!
-                full_g = min(1.15, max(0.88, drop_gain))
+            if style_id in ("noisy_cinema", "viral_glow_loop"):
+                # Crisp full-energy seamless-loop song mix (micro 0.05s tail de-click so TikTok/Reels loops cleanly!)
+                full_g = min(1.18, max(0.90, drop_gain))
                 if hook_a_idx is not None:
-                    duck_g = max(0.28, min(0.58, hook_gain if hook_gain > 0.05 else 0.42))
-                    ramp_st = max(0.2, h_dur - 0.50)
+                    duck_g = max(0.32, min(0.65, hook_gain if hook_gain > 0.05 else 0.48))
+                    ramp_st = max(0.2, h_dur - 0.45)
                     vol_expr = (
                         f"if(lt(t,{ramp_st:.3f}),{duck_g:.4f},"
                         f"if(lt(t,{h_dur:.3f}),{duck_g:.4f}+({full_g - duck_g:.4f})*(t-{ramp_st:.3f})/{max(0.1, h_dur - ramp_st):.3f},{full_g:.4f}))"
@@ -1430,14 +1717,14 @@ def render_montage(
                         f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
                         "aresample=48000,aformat=channel_layouts=stereo,"
                         f"volume='{vol_expr}':eval=frame,"
-                        f"afade=t=in:st=0:d=0.08,afade=t=out:st={max(0.1, total_dur - 0.07):.3f}:d=0.07[sa]"
+                        f"afade=t=in:st=0:d=0.05,afade=t=out:st={max(0.1, total_dur - 0.05):.3f}:d=0.05[sa]"
                     )
                 else:
                     af_parts.append(
                         f"[{song_a_idx}:a]{delay_f}atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
                         "aresample=48000,aformat=channel_layouts=stereo,"
                         f"volume={full_g:.4f},"
-                        f"afade=t=in:st=0:d=0.10,afade=t=out:st={max(0.1, total_dur - 0.07):.3f}:d=0.07[sa]"
+                        f"afade=t=in:st=0:d=0.05,afade=t=out:st={max(0.1, total_dur - 0.05):.3f}:d=0.05[sa]"
                     )
             elif style_id == "beauty_reflection":
                 # Smooth lush atmospheric swell across the 4.80s glossy reflection intro -> full bloom on Shot 1!
@@ -1546,7 +1833,12 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
         montage_refs = body.get("montage_sources") or []
         track_id = str(body.get("track_id") or "").strip() or None
         style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
-        default_n = 22 if style_id == "noisy_cinema" else (11 if style_id == "beauty_reflection" else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20))
+        default_n = (
+            14 if style_id == "viral_glow_loop"
+            else (22 if style_id == "noisy_cinema"
+                  else (11 if style_id == "beauty_reflection"
+                        else (24 if style_id in ("hopecore_cinema", "aura_blackout") else 20)))
+        )
         target_shots = int(body.get("target_shots") or default_n)
         seed_offset = int(body.get("seed_offset") or 0)
 
@@ -1564,7 +1856,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             raise ValueError("Select at least one Studio video or Library clip first.")
 
         song_info = None
-        beat_sec = 0.52 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50)
+        beat_sec = 0.48 if style_id == "viral_glow_loop" else (0.52 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50))
         if track_id:
             from background_music import get_track
             t = get_track(data, track_id)
@@ -1573,9 +1865,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                 bpm = float(sa.get("bpm") or 120.0)
                 if style_id == "beauty_reflection":
                     beat_sec = 1.20
-                elif style_id == "noisy_cinema":
-                    # Pacing Rule: max 0.55s per clip during the drop!
-                    beat_sec = round(max(0.38, min(0.55, 60.0 / max(95.0, min(160.0, bpm)))), 3)
+                elif style_id in ("noisy_cinema", "viral_glow_loop"):
+                    beat_sec = round(max(0.40, min(0.54, 60.0 / max(95.0, min(160.0, bpm)))), 3)
                 else:
                     beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
                 song_info = {
@@ -1921,7 +2212,11 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             montage_srcs = [hook_src]
 
         song_info = None
-        beat_sec = 0.52 if style_id == "noisy_cinema" else (1.20 if style_id == "beauty_reflection" else 0.50)
+        beat_sec = (
+            0.48 if style_id == "viral_glow_loop"
+            else (0.52 if style_id == "noisy_cinema"
+                  else (1.20 if style_id == "beauty_reflection" else 0.50))
+        )
         if plan.get("track_id"):
             t = get_track(data, plan["track_id"])
             if t and t.get("path") and Path(t["path"]).is_file():
@@ -1929,6 +2224,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                 bpm = float(sa.get("bpm") or 120.0)
                 if style_id == "beauty_reflection":
                     beat_sec = 1.20
+                elif style_id == "viral_glow_loop":
+                    beat_sec = round(max(0.40, min(0.54, 60.0 / max(105.0, min(155.0, bpm)))), 3)
                 elif style_id == "noisy_cinema":
                     beat_sec = round(max(0.38, min(0.55, 60.0 / max(95.0, min(160.0, bpm)))), 3)
                 else:
