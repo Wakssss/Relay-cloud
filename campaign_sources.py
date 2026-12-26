@@ -829,11 +829,18 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
                 yt_cmd += ["--js-runtimes", "node"]
 
             if kind in ("tiktok_video", "instagram_video"):
-                fmt = "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+                fmt = "best[ext=mp4][height>=720]/bestvideo[ext=mp4][height>=720]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
             elif kind in ("twitch_video", "kick_video"):
-                fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                fmt = "bestvideo[height>=720][height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height>=720][height<=1080][ext=mp4]/best[height>=720]/best"
             else:
-                fmt = "bestvideo[ext=mp4][height<=1080][fps>=50]+bestaudio[ext=m4a]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best[ext=mp4]/best"
+                # Strictly prefer 1080p-4K high-fps masters (minimum 720p HD) so vertical crops stay sharp!
+                fmt = (
+                    "bestvideo[ext=mp4][height>=1080][height<=2160][fps>=50]+bestaudio[ext=m4a]/"
+                    "bestvideo[ext=mp4][height>=1080][height<=2160]+bestaudio[ext=m4a]/"
+                    "bestvideo[height>=1080][height<=2160]+bestaudio/"
+                    "bestvideo[ext=mp4][height>=720]+bestaudio[ext=m4a]/"
+                    "best[ext=mp4][height>=720]/best[height>=720]"
+                )
 
             yt_cmd += ["-f", fmt, "--merge-output-format", "mp4"]
 
@@ -868,7 +875,7 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
                             mapped = min(43, 10 + int(raw_p * 0.33))
                             if mapped != last_pct:
                                 last_pct = mapped
-                                progress_cb(mapped, f"Downloading video ({int(raw_p)}%)...")
+                                progress_cb(mapped, f"Downloading HD video ({int(raw_p)}%)...")
                         elif "[Merger]" in line and progress_cb:
                             progress_cb(44, "Merging HD video & audio...")
                 proc.wait(timeout=600)
@@ -880,6 +887,10 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
             if proc.returncode != 0 or not dest.is_file():
                 err_lines = [ln for ln in tail_lines if "ERROR:" in ln or "WARNING:" not in ln]
                 err = (" | ".join(err_lines[-3:]) or " | ".join(tail_lines[-3:]) or "unknown error")[:260]
+                if "requested format is not available" in err.lower():
+                    raise ValueError(
+                        "This link only offers low-res (<720p) video. CutVelo requires 720p+ HD (1080p+ recommended) so edits never look blurry."
+                    )
                 if kind == "youtube_video" and ("429" in err or "not a bot" in err.lower() or "403" in err or "sign in" in err.lower()):
                     raise ValueError(
                         "YouTube rate-limited the cloud IP. Open 'Grab / URL' → tap 'Phone Grab' (CnvMP3 or a-Shell mini) to grab 1080p MP4 from your device IP, then pick the MP4."
@@ -897,6 +908,27 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
                         "This Twitch VOD is subscriber-only or restricted. Try a public Twitch Clip or public VOD link."
                     )
                 raise ValueError("Video grab failed: " + err)
+
+            # Strictly verify downloaded source resolution is >= 720p HD (block 360p/420p/480p slop)
+            ffprobe = shutil.which("ffprobe")
+            if ffprobe:
+                try:
+                    pr = subprocess.run(
+                        [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(dest)],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    dims = [int(x) for x in re.findall(r"\d+", pr.stdout or "")]
+                    if len(dims) >= 2:
+                        w_dl, h_dl = dims[0], dims[1]
+                        if min(w_dl, h_dl) < 720:
+                            raise ValueError(
+                                f"Downloaded video is only {w_dl}×{h_dl} (<720p). CutVelo requires 720p+ HD (1080p+ recommended) so edits stay razor-sharp."
+                            )
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
+
             size = dest.stat().st_size
             if size > max_bytes:
                 raise ValueError(f"Downloaded video exceeds the {max_bytes // (1024**3)} GB limit.")

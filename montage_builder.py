@@ -232,6 +232,24 @@ def _dialogue_bounds(cues: list, total_dur: float) -> tuple[float | None, float 
     return round(min(starts), 2), round(max(ends), 2)
 
 
+def _source_quality_meta(w: int, h: int) -> tuple[str, str]:
+    """Return (quality_label, quality_warning) for a video source used in 9:16 vertical edits."""
+    w, h = int(w or 0), int(h or 0)
+    min_side = min(w, h) if (w and h) else 0
+    is_landscape = w > h > 0
+    if min_side >= 2160 or max(w, h) >= 3840:
+        return "4K UHD", ""
+    if min_side >= 1080:
+        return "1080p HD", ""
+    if min_side >= 720:
+        if is_landscape:
+            return "720p (Soft Crop)", "720p landscape crops to 405×720 in 9:16 — use 1080p+ for razor-sharp edits"
+        return "720p HD", ""
+    if min_side > 0:
+        return f"Low-Res ({min_side}p)", f"Only {w}×{h} (<720p) — replace with 1080p+ HD source"
+    return "HD", ""
+
+
 def list_montage_inputs(store) -> dict:
     """List all locally available Studio Sources and Library Clips usable in the Montage Builder."""
     studio_items = []
@@ -245,13 +263,18 @@ def list_montage_inputs(store) -> dict:
             continue
         cues = src.get("cues") if isinstance(src.get("cues"), list) else []
         sp_start, sp_end = _dialogue_bounds(cues, dur)
+        w = int(info.get("width") or 1280)
+        h = int(info.get("height") or 720)
+        q_lbl, q_warn = _source_quality_meta(w, h)
         studio_items.append({
             "source_type": "studio",
             "source_id": str(src["id"]),
             "name": str(src.get("name") or src.get("title") or vpath.name),
             "duration": round(dur, 2),
-            "width": int(info.get("width") or 1280),
-            "height": int(info.get("height") or 720),
+            "width": w,
+            "height": h,
+            "quality_label": q_lbl,
+            "quality_warning": q_warn,
             "has_transcript": len(cues) > 0,
             "cue_count": len(cues),
             "speech_start": sp_start,
@@ -272,14 +295,19 @@ def list_montage_inputs(store) -> dict:
         cues = clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else []
         sp_start, sp_end = _dialogue_bounds(cues, dur)
         meta = clip.get("metadata") or {}
+        w = int(info.get("width") or 1080)
+        h = int(info.get("height") or 1920)
+        q_lbl, q_warn = _source_quality_meta(w, h)
         clip_items.append({
             "source_type": "clip",
             "source_id": str(clip["id"]),
             "name": str(meta.get("youtube_title") or meta.get("title") or clip.get("filename") or vpath.name),
             "filename": str(clip.get("filename") or ""),
             "duration": round(dur, 2),
-            "width": int(info.get("width") or 1080),
-            "height": int(info.get("height") or 1920),
+            "width": w,
+            "height": h,
+            "quality_label": q_lbl,
+            "quality_warning": q_warn,
             "has_transcript": len(cues) > 0,
             "cue_count": len(cues),
             "speech_start": sp_start,
@@ -2747,8 +2775,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
 
     @app.get("/api/montage/scene-packs")
     def montage_scene_packs_route():
-        """Search YouTube for clean raw anime/movie scene packs & Twixtor fight clips to grab into Studio."""
-        from frame_analyst import search_scene_packs
+        """Scout viral clips first, then search YouTube for varied strictly HD (720p+/1080p+/4K) raw scene packs."""
+        from frame_analyst import search_scene_packs_with_scout
 
         q = str(request.args.get("q") or "").strip()
         if len(q) < 2:
@@ -2757,7 +2785,14 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             limit = max(3, min(14, int(request.args.get("limit") or 10)))
         except (TypeError, ValueError):
             limit = 10
-        items = search_scene_packs(q, limit=limit)
-        return jsonify(ok=True, query=q, items=items)
+        res = search_scene_packs_with_scout(q, limit=limit, include_scout=True)
+        return jsonify(
+            ok=True,
+            query=q,
+            items=res.get("items") or [],
+            scout_refs=res.get("scout_refs") or [],
+            scout_angles=res.get("scout_angles") or [],
+            min_quality=res.get("min_quality") or "720p+ HD (1080p+ preferred)",
+        )
 
 

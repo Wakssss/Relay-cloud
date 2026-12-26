@@ -33,8 +33,14 @@ from montage_builder import (
 
 _RAW_BOOST_RE = re.compile(
     r"\b(scene\s*pack|scenepack|twixtor|raw\s*clip|raw\s*scene|clips?\s*for\s*edit|no\s*music|"
-    r"fight\s*scene|full\s*fight|4k\s*60|1080p|60fps|hd\s*clips?|awakening|domain\s*expansion|"
-    r"vs\.?|ungraded|clean\s*clips?)\b",
+    r"fight\s*scene|full\s*fight|4k\s*60|4k|2160p|1440p|1080p|60fps|hd\s*clips?|awakening|domain\s*expansion|"
+    r"vs\.?|ungraded|clean\s*clips?|blu[\s-]*ray|uhd)\b",
+    re.I,
+)
+_HD_4K_RE = re.compile(r"\b(4k|2160p|uhd)\b", re.I)
+_HD_1080_RE = re.compile(r"\b(1080p|1440p|fhd|full\s*hd|60fps|blu[\s-]*ray|\bbd\b|twixtor|remux)\b", re.I)
+_LOW_RES_REJECT_RE = re.compile(
+    r"\b(240p|360p|380p|420p|480p|low\s*quality|camrip|cam\s*rip|hdcam|tsrip|3gp|potato\s*quality)\b",
     re.I,
 )
 _EDIT_PENALTY_RE = re.compile(
@@ -43,6 +49,12 @@ _EDIT_PENALTY_RE = re.compile(
     r"\bfunny\s*moments\b|\bcompilation\b)",
     re.I,
 )
+_SCOUT_ANGLE_STOP = frozenset({
+    "the", "and", "for", "with", "from", "this", "that", "your", "best", "viral", "edit", "edits",
+    "anime", "amv", "clip", "clips", "shorts", "tiktok", "reels", "youtube", "scene", "pack",
+    "scenepack", "twixtor", "raw", "full", "video", "videos", "fyp", "trending", "hd", "4k",
+    "1080p", "60fps", "part", "episode", "movie", "official", "music", "song", "audio",
+})
 
 
 def _parse_duration_sec(text: str) -> int:
@@ -60,33 +72,88 @@ def _parse_duration_sec(text: str) -> int:
     return vals[0]
 
 
-def search_scene_packs(query: str, limit: int = 10) -> list[dict]:
-    """Search YouTube for clean raw scene packs / Twixtor fight clips ideal as edit source material."""
+def _extract_scout_angles(base_query: str, scout_items: list[dict], max_angles: int = 4) -> list[str]:
+    """Extract trending character/arc/moment angles from CutVelo Scout viral clips."""
+    base_tokens = set(re.findall(r"[a-z0-9]{2,}", str(base_query or "").lower()))
+    freq: dict[str, float] = {}
+    for idx, it in enumerate(scout_items or []):
+        title = str(it.get("title") or "").lower()
+        weight = max(1.0, 2.5 - idx * 0.25)
+        if int(it.get("view_count") or 0) >= 100_000:
+            weight += 1.5
+        toks = re.findall(r"[a-z][a-z0-9]{2,18}", title)
+        seen_t: set[str] = set()
+        for t in toks:
+            if t in _SCOUT_ANGLE_STOP or t in base_tokens or t in seen_t:
+                continue
+            seen_t.add(t)
+            freq[t] = freq.get(t, 0.0) + weight
+    ranked = sorted(freq.items(), key=lambda kv: kv[1], reverse=True)
+    return [tok for tok, _ in ranked[:max_angles]]
+
+
+def search_scene_packs_with_scout(query: str, limit: int = 10, include_scout: bool = True) -> dict:
+    """CutVelo 2-step Scene Pack Helper:
+    1. Run Inspiration Scout first to see what viral clips/angles are winning right now.
+    2. Search varied raw scene packs / Twixtor clips matching those viral angles, strictly
+       rejecting low-res (<720p) slop and prioritizing 1080p+ / 4K high-bitrate masters.
+    """
     q = " ".join(str(query or "").split()).strip()[:72]
     if len(q) < 2:
-        return []
+        return {"items": [], "scout_refs": [], "scout_angles": [], "min_quality": "720p+ HD (1080p+ preferred)"}
     limit = max(3, min(14, int(limit or 10)))
 
     try:
-        from campaign_scout import _search_youtube
+        from campaign_scout import _search_youtube, scout_viral_references
     except Exception:
-        return []
+        return {"items": [], "scout_refs": [], "scout_angles": [], "min_quality": "720p+ HD (1080p+ preferred)"}
 
+    # Step 1: Scout viral references FIRST so we know which scenes/arcs are trending
+    scout_refs: list[dict] = []
+    scout_angles: list[str] = []
+    if include_scout:
+        try:
+            scout_q = q if "edit" in q.lower() else f"{q} edit"
+            s_res = scout_viral_references(query=scout_q, limit=6)
+            for it in (s_res.get("items") or [])[:5]:
+                t = str(it.get("title") or "").strip()
+                u = str(it.get("url") or "").strip()
+                if not t:
+                    continue
+                scout_refs.append({
+                    "title": t[:96],
+                    "url": u,
+                    "platform": str(it.get("platform") or "tiktok"),
+                    "views": str(it.get("views") or ""),
+                    "view_count": int(it.get("view_count") or 0),
+                    "channel": str(it.get("channel") or "")[:36],
+                })
+            scout_angles = _extract_scout_angles(q, scout_refs, max_angles=4)
+        except Exception:
+            scout_refs = []
+            scout_angles = []
+
+    # Step 2: Pull varied, strictly HD (1080p+/4K preferred) raw scene packs guided by Scout angles
     low_q = q.lower()
-    queries: list[str] = []
+    queries: list[tuple[str, str]] = []
     if "scene pack" in low_q or "twixtor" in low_q or "raw" in low_q:
-        queries.append(q)
-        queries.append(f"{q} hd clips")
+        queries.append((f"{q} 1080p", ""))
+        queries.append((f"{q} 4k hd clips", ""))
     else:
-        queries.append(f"{q} scene pack")
-        queries.append(f"{q} twixtor raw clips")
-        queries.append(f"{q} fight scene hd")
+        queries.append((f"{q} scene pack 1080p", ""))
+        queries.append((f"{q} twixtor 4k raw clips", ""))
+        if scout_angles:
+            queries.append((f"{q} {scout_angles[0]} scene pack 1080p", scout_angles[0]))
+        if len(scout_angles) >= 2:
+            queries.append((f"{q} {scout_angles[1]} raw clips hd", scout_angles[1]))
+        else:
+            queries.append((f"{q} fight scene 1080p hd", ""))
 
     seen_urls: set[str] = set()
     scored: list[tuple[float, dict]] = []
     q_tokens = [t for t in re.findall(r"[a-z0-9]{2,}", low_q) if t not in ("the", "and", "for", "edit", "clips")]
 
-    for q_idx, sub_q in enumerate(queries):
+    for q_idx, (sub_q, angle_tag) in enumerate(queries):
         try:
             raw_items = _search_youtube(sub_q, shorts=False, sort="relevant", exclude_streamers=True, max_items=12)
         except Exception:
@@ -99,6 +166,10 @@ def search_scene_packs(query: str, limit: int = 10) -> list[dict]:
             title = str(it.get("title") or "").strip()
             if not title:
                 continue
+            # Hard-reject explicitly low-res (<720p) slop
+            if _LOW_RES_REJECT_RE.search(title):
+                continue
+
             dur_text = str(it.get("duration") or it.get("duration_text") or "").strip()
             dur_sec = int(it.get("duration_sec") or 0) or _parse_duration_sec(dur_text)
 
@@ -107,17 +178,40 @@ def search_scene_packs(query: str, limit: int = 10) -> list[dict]:
                 continue
 
             low_t = title.lower()
-            score = 10.0 - q_idx * 1.2
-            # Token match boost
+            score = 10.0 - q_idx * 0.9
             hits = sum(1 for tok in q_tokens if tok in low_t)
             score += hits * 3.5
-            # Raw scene pack / twixtor signals
+
+            # Strong quality boosts for 4K / 1080p / 60fps / Twixtor raw masters
+            is_4k = bool(_HD_4K_RE.search(title))
+            is_1080 = bool(_HD_1080_RE.search(title))
+            if is_4k:
+                score += 7.0
+                quality_badge = "4K UHD"
+            elif is_1080:
+                score += 5.0
+                quality_badge = "1080p+ HD"
+            else:
+                quality_badge = "720p+ HD"
+
             boosts = len(_RAW_BOOST_RE.findall(title))
-            score += boosts * 4.0
+            score += boosts * 3.5
+
+            # Boost when pack matches a trending Scout viral angle
+            matched_angle = angle_tag
+            if not matched_angle:
+                for ang in scout_angles:
+                    if ang in low_t:
+                        matched_angle = ang
+                        break
+            if matched_angle:
+                score += 3.5
+
             # Penalize already-edited AMVs / reactions / essays
             penalties = len(_EDIT_PENALTY_RE.findall(title))
             if "scene pack" not in low_t and "twixtor" not in low_t and "clips for" not in low_t:
                 score -= penalties * 4.5
+
             # Ideal source duration sweet spot: 35s .. 10m
             if 35 <= dur_sec <= 600:
                 score += 4.0
@@ -146,17 +240,30 @@ def search_scene_packs(query: str, limit: int = 10) -> list[dict]:
                     "duration_sec": dur_sec,
                     "views": str(it.get("views") or ""),
                     "badge": badge,
+                    "quality_badge": quality_badge,
+                    "is_max_hd": bool(is_4k or is_1080),
+                    "scout_angle": matched_angle,
                 },
             ))
-        if len(scored) >= limit * 2:
+        if len(scored) >= limit * 3:
             break
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [item for _, item in scored[:limit]]
+    return {
+        "items": [item for _, item in scored[:limit]],
+        "scout_refs": scout_refs,
+        "scout_angles": scout_angles,
+        "min_quality": "720p+ HD (1080p+ preferred)",
+    }
+
+
+def search_scene_packs(query: str, limit: int = 10) -> list[dict]:
+    """Backwards-compatible wrapper returning Scout-guided, strictly HD scene packs."""
+    return search_scene_packs_with_scout(query, limit=limit, include_scout=True).get("items") or []
 
 
 def _rank_sources_for_cohesive_arc(sources: list[dict], focus_prompt: str, max_sources: int = 2) -> list[dict]:
-    """In cohesive_arc mode, lock onto the strongest 1-2 sources matching the user's focus prompt
+    """In cohesive_arc mode, lock onto the strongest 1-2 HD sources matching the user's focus prompt
     instead of clumping random frames across many unrelated episodes/clips.
     """
     if len(sources) <= max_sources:
@@ -166,9 +273,19 @@ def _rank_sources_for_cohesive_arc(sources: list[dict], focus_prompt: str, max_s
     for idx, src in enumerate(sources):
         name_l = str(src.get("name") or "").lower()
         dur = float(src.get("duration") or 0.0)
+        w = int(src.get("width") or 0)
+        h = int(src.get("height") or 0)
+        min_side = min(w, h) if (w and h) else 0
         sc = 0.0
         if tokens:
             sc += sum(5.0 for tok in tokens if tok in name_l)
+        # Prefer crisp 1080p+ HD sources over low-res footage
+        if min_side >= 1080:
+            sc += 3.5
+        elif min_side >= 720:
+            sc += 1.5
+        elif 0 < min_side < 720:
+            sc -= 4.0
         # Prefer substantial single scenes / episodes (30s..30m) over tiny 5s clips when building a cohesive arc
         if 25.0 <= dur <= 1800.0:
             sc += 3.0
