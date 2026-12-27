@@ -224,8 +224,14 @@ def discover_campaign_sources(plan):
         # 3b. Frame.io share link (f.io/... or next.frame.io/share/...)
         if host in ("f.io", "frame.io", "next.frame.io", "app.frame.io") and path and path != "/":
             expanded = []
+            target_aid = None
             try:
+                _, target_aid = _frameio_parse_ids(u)
                 expanded = _list_frameio_share_assets(u)
+                if target_aid and expanded:
+                    exact = [e for e in expanded if str(e.get("asset_id") or "").lower() == target_aid.lower()]
+                    if exact:
+                        expanded = exact
             except Exception:
                 expanded = []
             if expanded:
@@ -253,6 +259,7 @@ def discover_campaign_sources(plan):
             else:
                 add({
                     "id": f"frameio:{u}",
+                    "asset_id": target_aid,
                     "title": "Frame.io campaign master",
                     "filename": "frameio-source.mp4",
                     "kind": "frameio_share",
@@ -502,6 +509,7 @@ def preview_source_url(url):
         else "kick" if kind == "kick_video"
         else "gdrive" if kind == "gdrive_file"
         else "dropbox" if kind == "dropbox_file"
+        else "frameio" if kind == "frameio_share"
         else "direct"
     )
 

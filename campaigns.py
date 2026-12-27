@@ -933,7 +933,7 @@ def install_campaigns(app,store,vault=None,drive_sync=None):
             sort=sort,
             from_campaign_title=from_campaign_title,
         )
-        if extra_items:
+        if extra_items and platform in ('all', 'campaign_example'):
             seen_u = {it.get('url') for it in items}
             extras = [it for it in extra_items if it.get('url') and it['url'] not in seen_u]
             items = extras + items
