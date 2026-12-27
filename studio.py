@@ -2041,10 +2041,25 @@ def install_studio(app, store, data, import_export, vault=None):
         energy=ensure_energy(source)
         bank=sound_catalog()
         kept=[m for m in prev_moments if m.get("feedback")=="keep"] if preserve_kept else []
-        fresh=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),excluded=kept+source.get('removed_rejected_moments',[]),source_context=source.get('filename',''),audio_energy=energy)
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=source.get('campaign'), filename=source.get('filename', ''))
+        except Exception:
+            scout_refs = {'query': '', 'items': [], 'playbook': {}, 'prompt_block': ''}
+        fresh=suggest(cues,source["info"]["duration"],source.get('campaign'),source.get('editing_approach','tight'),excluded=kept+source.get('removed_rejected_moments',[]),source_context=source.get('filename',''),audio_energy=energy,scout_refs=scout_refs)
         for m in fresh:
             m['sfx']=suggest_events(cues,m,bank,source.get('campaign'))
         merged_moments = kept + fresh if kept else fresh
+        playbook = scout_refs.get('playbook') or {}
+        if scout_refs.get('items'):
+            source['scout_references'] = {
+                'version': int(scout_refs.get('version') or 3),
+                'query': scout_refs.get('query', ''),
+                'count': len(scout_refs.get('items') or []),
+                'summary': playbook.get('summary') or '',
+                'playbook': playbook,
+                'items': (scout_refs.get('items') or [])[:8],
+            }
         source.update(cues=cues, transcript_count=len(cues), transcript_origin=origin, moments=merged_moments, state="ready", error="", progress_pct=100, progress_stage="Ready")
         save(source)
 
