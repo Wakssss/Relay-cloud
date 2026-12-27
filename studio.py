@@ -382,12 +382,12 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
     from story_moments import (
         detect_content_profile,
         _DEPTH_MARKERS,
+        _META_TRANSITION_RE as _SM_META_RE,
         score_opening_line,
         refine_clip_opening,
         normalize_hook_options,
     )
 
-    candidates=[]
     if approach not in ('tight','balanced','loop','campaign'):raise ValueError('Choose a valid clipping approach.')
     if approach=='campaign' and (not campaign or not campaign.get('rules_complete')):raise ValueError('Campaign-guided clipping needs an attached campaign with its complete rules saved in Campaigns.')
     profile = detect_content_profile(cues, duration, campaign=campaign, filename=source_context, scout_refs=scout_refs)
@@ -408,190 +408,196 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         sweet_lo, sweet_hi = float(profile['sweet_lo']), float(profile['sweet_hi'])
         target=max(minimum,min(maximum,18.0 if approach in ('tight','campaign') else 32.0))
     punctuation=lambda text:bool(re.search(r'[.!?][\\"\'”’)]*$',text.strip())) and not text.rstrip().endswith(('...','…'))
-    for i,cue in enumerate(cues):
-        previous=cues[i-1] if i else None
-        # Do not begin inside an overlapping cue or an ongoing sentence.
-        if previous and (previous['end']>cue['start'] or
-                (cue['start']-previous['end']<.45 and not punctuation(previous['text']))):continue
-        # Scene Picker Rule: never open on meta-transitions, throat-clearing, or mid-sentence lead-ins
-        next_cue = cues[i + 1] if i + 1 < len(cues) else None
-        prev_gap = (cue['start'] - previous['end']) if previous else 2.0
-        open_eval = score_opening_line(
-            cue['text'],
-            prev_text=previous['text'] if previous else '',
-            next_text=next_cue['text'] if next_cue else '',
-            prev_gap=prev_gap,
-        )
-        # Skip hard meta-transitions / unresolved context openers unless video is tiny
-        if open_eval['bad_open'] and len(cues) > 6 and any(
-            tag in open_eval['issues'] for tag in ('meta_transition', 'unresolved_context', 'mid_sentence_continuation')
-        ):
-            continue
-        # Prefer word timings when available: begin just before the first word,
-        # but never clip an overlapping prior cue or an unfinished sentence.
-        first_word=(cue.get('words') or [{}])[0]
-        start=max(0,first_word.get('start',cue['start'])-.08,previous['end'] if previous else 0)
-        limit=min(duration,start+maximum)
-        endings=[]
-        for j in range(i,len(cues)):
-            last=cues[j]
-            if last['end']>limit:break
-            if last['end']-start<minimum:continue
-            following=cues[j+1] if j+1<len(cues) else None
-            if following and following['start']<last['end']:continue
-            gap=(following['start']-last['end']) if following else duration-last['end']
-            sentence=punctuation(last['text'])
-            pause=gap>=.45
-            # No arbitrary duration boundary through a cue or unfinished sentence.
-            if not sentence and not pause and following:continue
-            if re.search(r'\b(and|but|because|so|if|when|that|to|the|a|an|of|with|then)\W*$',last['text'],re.I):continue
-            last_word=(last.get('words') or [{}])[-1]
-            speech_end=last_word.get('end',last['end'])
-            end=min(limit,speech_end+(.04 if approach=='loop' else .22),following['start'] if following else duration)
-            if not minimum<=end-start<=maximum:continue
-            last_txt=last['text'].strip()
-            cliff_end=bool(_CLIFFHANGER_END_RE.search(last_txt)) or (last_txt.endswith('?') and bool(following) and (following['start']-last['end'])<=6.0)
-            from story_moments import _META_TRANSITION_RE as _SM_META_RE
-            meta_tail=bool(_SM_META_RE.search(last_txt))
-            payoff_end=bool(_PAYOFF_END_RE.search(last_txt))
-            confidence=2*int(sentence)+int(pause)
-            end_score=confidence*8 - abs((end-start)-target)*0.45 - (24.0 if cliff_end else 0.0) - (22.0 if meta_tail else 0.0) + (8.0 if payoff_end and not cliff_end and not meta_tail else 0.0)
-            endings.append((end_score,j,end,sentence,pause,cliff_end))
-        if not endings:continue
-        _,j,end,sentence,pause,cliff_end=max(endings,key=lambda x:x[0])
 
-        # Surgically trim dead air, pauses, false starts, throat-clearing & meta-transitions at start
-        start, end, open_meta = refine_clip_opening(
-            cues, start, end, duration, minimum=minimum, audio_energy=audio_energy
-        )
-        if end - start < max(4.0, minimum - 1.5):
-            continue
-        open_eval = open_meta.get('open_score') or open_eval
+    def _collect_candidates(strict_skip_meta: bool):
+        found = []
+        for i, cue in enumerate(cues):
+            previous = cues[i - 1] if i else None
+            # Do not begin inside an overlapping cue or an ongoing sentence.
+            if previous and (previous['end'] > cue['start'] or
+                    (cue['start'] - previous['end'] < .45 and not punctuation(previous['text']))): continue
+            # Scene Picker Rule: never open on meta-transitions, throat-clearing, or mid-sentence lead-ins
+            next_cue = cues[i + 1] if i + 1 < len(cues) else None
+            prev_gap = (cue['start'] - previous['end']) if previous else 2.0
+            open_eval = score_opening_line(
+                cue['text'],
+                prev_text=previous['text'] if previous else '',
+                next_text=next_cue['text'] if next_cue else '',
+                prev_gap=prev_gap,
+            )
+            if strict_skip_meta and open_eval['bad_open'] and len(cues) > 6 and any(
+                tag in open_eval['issues'] for tag in ('meta_transition', 'unresolved_context', 'mid_sentence_continuation')
+            ):
+                continue
+            # Prefer word timings when available: begin just before the first word,
+            # but never clip an overlapping prior cue or an unfinished sentence.
+            first_word = (cue.get('words') or [{}])[0]
+            start = max(0, first_word.get('start', cue['start']) - .08, previous['end'] if previous else 0)
+            limit = min(duration, start + maximum)
+            endings = []
+            for j in range(i, len(cues)):
+                last = cues[j]
+                if last['end'] > limit: break
+                if last['end'] - start < minimum: continue
+                following = cues[j + 1] if j + 1 < len(cues) else None
+                if following and following['start'] < last['end']: continue
+                gap = (following['start'] - last['end']) if following else duration - last['end']
+                sentence = punctuation(last['text'])
+                pause = gap >= .45
+                # No arbitrary duration boundary through a cue or unfinished sentence.
+                if not sentence and not pause and following: continue
+                if re.search(r'\b(and|but|because|so|if|when|that|to|the|a|an|of|with|then)\W*$', last['text'], re.I): continue
+                last_word = (last.get('words') or [{}])[-1]
+                speech_end = last_word.get('end', last['end'])
+                end = min(limit, speech_end + (.04 if approach == 'loop' else .22), following['start'] if following else duration)
+                if not minimum <= end - start <= maximum: continue
+                last_txt = last['text'].strip()
+                cliff_end = bool(_CLIFFHANGER_END_RE.search(last_txt)) or (last_txt.endswith('?') and bool(following) and (following['start'] - last['end']) <= 6.0)
+                meta_tail = bool(_SM_META_RE.search(last_txt))
+                payoff_end = bool(_PAYOFF_END_RE.search(last_txt))
+                confidence = 2 * int(sentence) + int(pause)
+                end_score = confidence * 8 - abs((end - start) - target) * 0.45 - (24.0 if cliff_end else 0.0) - (22.0 if meta_tail else 0.0) + (8.0 if payoff_end and not cliff_end and not meta_tail else 0.0)
+                endings.append((end_score, j, end, sentence, pause, cliff_end))
+            if not endings: continue
+            _, j, end, sentence, pause, cliff_end = max(endings, key=lambda x: x[0])
 
-        sub_cues = [c for c in cues[i:j+1] if float(c.get('end', 0.0)) > start + 0.05 and float(c.get('start', 0.0)) < end - 0.05]
-        if not sub_cues:
-            sub_cues = cues[i:j+1]
-        text=' '.join(c['text'] for c in sub_cues)
-        opening=(open_meta.get('opening_line') or sub_cues[0]['text']).strip();reasons=[];hook=0
-        if sub_cues[0].get('words'):
-            hook_text=' '.join(w['text'] for w in sub_cues[0]['words'] if w['start']>=start-0.05 and w['start']<start+3.0)
-            if not hook_text:hook_text=' '.join(w['text'] for w in sub_cues[0]['words'][:6])
-        else:
-            count=max(1,math.ceil(len(opening.split())*min(1,3.0/max(.1,sub_cues[0]['end']-sub_cues[0]['start']))))
-            hook_text=' '.join(opening.split()[:count])
-        if '?' in hook_text and len(hook_text.split())>=3:
-            hook+=3;reasons.append('Opening question')
-        if re.search(r'\b(wait|what|why|how|imagine|look|watch|never|actually|stop doing|don.t ever|remember when)\b',hook_text,re.I):
-            hook+=2;reasons.append('Potential curiosity hook')
-        if re.search(r'\b(no way|unexpected|unbelievable|secret|wrong|cannot|can.t|surprise|won|failed|plot twist|instant regret|best part|worst part)\b',hook_text,re.I):
-            hook+=2;reasons.append('Opening surprise or stakes')
-        if re.search(r'\b(truth|mistake|nobody|not what|everyone thinks|people think|the problem|the moment)\b',hook_text,re.I):
-            hook+=2;reasons.append('Contrarian or curiosity-gap wording in opening')
-        if re.search(r'\d|\b(percent|million|billion)\b',hook_text,re.I):
-            hook+=1;reasons.append('Specific figure in opening; check context')
-        # Contrast / underdog & self-contained cold-open scoring
-        contrast_sc = float(open_eval.get('contrast_score') or 0.0)
-        tension_sc = float(open_eval.get('tension_score') or 0.0)
-        if contrast_sc >= 3.0:
-            hook += 4; reasons.append('Strong contrast/underdog cold open')
-        if tension_sc >= 2.5:
-            hook += 3; reasons.append('Strong tension/payoff opening anchor')
-        if open_eval.get('self_contained'):
-            hook += 2; reasons.append('Self-contained 2-4s cold open')
-        if open_meta.get('reasons'):
-            reasons.extend(open_meta['reasons'][:2])
-        intro=bool(re.match(r'^(?:hello|hi everyone|hey guys|welcome|my name is|thanks for watching)\b',opening,re.I))
-        slow_setup=bool(_SLOW_OPENING_RE.search(opening)) or bool(open_eval.get('bad_open'))
-        if intro:hook=max(0,hook-5);reasons.append('Greeting or introduction; weaker feed opening')
-        if slow_setup:hook=max(0,hook-5);reasons.append('Weak/meta-transition opening penalized')
-        if len(opening.split())<3 or re.match(r'^(?:um|uh|huh|yeah|okay|ok|well)\b',opening,re.I):
-            hook=max(0,hook-3);reasons.append('Weak or context-dependent opening; review hook')
-        if hook==0:reasons.append('No strong opening signal; review hook')
-        matches=topic_match(text,campaign)
-        if campaign:reasons.append('Campaign topic words: '+', '.join(matches) if matches else 'No campaign topic words found; check relevance')
-        if sentence:reasons.append('Sentence-ending cut')
-        if pause:reasons.append('Speech pause after ending')
-        if cliff_end:reasons.append('Possible unfinished cliffhanger ending; review payoff')
-        reasons.append('Whole speech cues preserved; word-timed boundaries used where available. Review the final thought and visual action')
-        if approach=='loop':reasons.append('Loop-friendly tail: short hold after complete speech; check the replay transition')
-        gaps=[{'start':a['end'],'end':b['start']} for a,b in zip(sub_cues,sub_cues[1:]) if b['start']-a['end']>=.45]
-        gap_seconds=sum(g['end']-g['start'] for g in gaps)
-        if gaps:reasons.append(f'{len(gaps)} transcript speech gap(s), {gap_seconds:.1f}s total; review pacing')
-        words=re.findall(r"[\w']+",text.casefold())
-        unique_ratio=len(set(words))/max(1,len(words))
-        clip_len=max(1.0,end-start)
-        wps=len(words)/clip_len
-        pacing_bonus=2 if 2.0<=wps<=4.5 else 0
-        tail_cues=sub_cues[max(0,len(sub_cues)-max(1,len(sub_cues)//4)):]
-        tail_text=' '.join(c['text'] for c in tail_cues)
-        last_cue_txt = str(sub_cues[-1].get('text') or '').strip() if sub_cues else ''
-        from story_moments import _META_TRANSITION_RE as _SM_META_TAIL_RE
-        payoff_score=min(4,int('!' in tail_text)*2+int('?' in tail_text)+int(bool(_PAYOFF_END_RE.search(tail_text)))*2)
-        if _SM_META_TAIL_RE.search(last_cue_txt) or re.search(r'\b(like and subscribe|link in bio|moving on|anyway|so yeah|thanks for watching)\b',last_cue_txt,re.I):
-            outro_penalty = 24
-        elif re.search(r'\b(like and subscribe|link in bio|moving on|anyway|so yeah|thanks for watching)\b',tail_text,re.I):
-            outro_penalty = 10
-        else:
-            outro_penalty = 0
-        cliff_penalty=16 if cliff_end else 0
-        if payoff_score>=2:reasons.append('Stronger closing payoff wording')
-        if outro_penalty:reasons.append('Weak or outro-style ending; check where to trim')
-        story_signals=sum(bool(re.search(p,text,re.I)) for p in (
-            r'\b(because|so|therefore|that means)\b', r'\b(but|however|except)\b',
-            r'\b(then|until|finally|turned out)\b', r'[.!?].{0,40}[.!?]'))
-        depth_hits = sum(min(3, len(re.findall(p, text, re.I))) for p in _DEPTH_MARKERS)
-        depth_score = min(12.0, depth_hits * 2.2)
-        if depth_score >= 6.0:
-            reasons.append('High meaning/narrative depth')
-        curiosity=bool(re.search(r'\b(wait|what|why|how|turns out|guess what|the problem)\b',text,re.I))
-        story_score=min(6,story_signals*2)
-        interest_score=min(4,int(curiosity)*2+int('!' in text)+int('?' in text))
-        repetition_penalty=round(max(0,.48-unique_ratio)*10)
-        if is_long_form and approach != 'loop':
-            duration_fit_penalty = abs(clip_len - target) * 0.12
-            sweet_spot_bonus = 7.0 if (float(profile['sweet_lo']) <= clip_len <= float(profile['sweet_hi'])) else 0.0
-        else:
-            duration_fit_penalty=abs(clip_len-target)*0.18+(max(0.0,clip_len-26.0)*0.35 if approach in ('tight','campaign') else 0.0)
-            sweet_spot_bonus=5.0 if (approach in ('tight','campaign') and 12.0<=clip_len<=24.0) else 0.0
-        scout_bonus = 0.0
-        playbook = (scout_refs or {}).get('playbook') or {}
-        angle_kw = playbook.get('angle_keywords') or []
-        if angle_kw:
-            low_t = text.casefold()
-            s_hits = sum(1 for kw in angle_kw if kw in low_t)
-            scout_bonus = min(6.0, s_hits * 2.0)
-        energy_bonus=0.0;energy_quiet=0.0;energy_info=None
-        if audio_energy:
-            from audio_energy import window_energy_score
-            energy_info=window_energy_score(audio_energy,start,end)
-            energy_bonus=energy_info['bonus']*1.35+(3.5 if energy_info.get('opening_hot') else 0.0)
-            energy_quiet=energy_info['quiet_penalty']
-            if energy_info['spikes'] or energy_info['opening_hot']:
-                reasons.append(f"Audio energy: {energy_info['spikes']} reaction spike(s), +{energy_info['peak_above_db']:.1f} dB peak" + (', strong 1-2s opening' if energy_info['opening_hot'] else ''))
-        cold_open_bonus = float(open_eval.get('total_open_score') or 0.0) * 1.6
-        score=hook*7+cold_open_bonus+min(4,len(matches))+story_score*1.5+depth_score+interest_score+payoff_score*1.5+pacing_bonus+energy_bonus+sweet_spot_bonus+scout_bonus+2*int(sentence)+int(pause)-min(6,gap_seconds/clip_len*20)-20*intro-10*slow_setup-repetition_penalty-outro_penalty-cliff_penalty-duration_fit_penalty-energy_quiet
-        reasons.append(f"Format: {profile['label']} · story {story_score}/6, depth {depth_score:.0f}/12, payoff {payoff_score}/4, pace {wps:.1f} w/s")
-        creative_format=None
-        if approach=='campaign':
-            from campaign_creative import score as creative_score
-            bonus,creative_format=creative_score(sub_cues,opening,campaign)
-            score+=bonus
-            reasons.append('Campaign-guided: '+creative_format+'; tentative transcript signals, not a visual/music judgement')
-            reasons.append('Preserve original dialogue/music, let reactions and punchlines land; review spoilers and the full campaign brief')
-        idea_tag = 'contrast_underdog' if contrast_sc >= 3.0 else ('tension_story' if tension_sc >= 2.5 else 'story_arc')
-        candidates.append({
-            'creative_format': creative_format, 'id': uuid.uuid4().hex,
-            'start': round(start, 3), 'end': round(end, 3),
-            'opening_line': opening[:180], 'opening_trimmed_sec': open_meta.get('trimmed_sec') or 0.0,
-            'idea_type': idea_tag,
-            'reason': '; '.join(reasons), 'rank': score, 'hook_score': hook, 'content_type': profile['content_type'],
-            'scout_referenced': len((scout_refs or {}).get('items') or []),
-            'ending_review_required': True, 'campaign_matches': matches, 'feedback': 'unreviewed', 'crop_x': 50,
-            'editing_approach': approach,
-            'transcript_score': {'story': story_score, 'depth': round(depth_score, 1), 'interest': interest_score, 'repetition_penalty': repetition_penalty, 'unique_word_ratio': round(unique_ratio, 2)},
-            'pacing_review': {'speech_gaps': gaps, 'gap_seconds': round(gap_seconds, 2),
-                'note': 'Transcript gaps may contain reactions or meaningful pauses. Review before removing them; words and internal timing are unchanged.'}
-        })
+            # Surgically trim dead air, pauses, false starts, throat-clearing & meta-transitions at start
+            # Pass only the local window slice [max(0,i-1):j+1] so 2-hour podcasts stay O(N) fast!
+            local_slice = cues[max(0, i - 1) : j + 1]
+            start, end, open_meta = refine_clip_opening(
+                local_slice, start, end, duration, minimum=minimum, audio_energy=audio_energy
+            )
+            if end - start < max(4.0, minimum - 1.5):
+                continue
+            open_eval = open_meta.get('open_score') or open_eval
+
+            sub_cues = [c for c in cues[i : j + 1] if float(c.get('end', 0.0)) > start + 0.05 and float(c.get('start', 0.0)) < end - 0.05]
+            if not sub_cues:
+                sub_cues = cues[i : j + 1]
+            text = ' '.join(c['text'] for c in sub_cues)
+            opening = (open_meta.get('opening_line') or sub_cues[0]['text']).strip(); reasons = []; hook = 0
+            if sub_cues[0].get('words'):
+                hook_text = ' '.join(w['text'] for w in sub_cues[0]['words'] if w['start'] >= start - 0.05 and w['start'] < start + 3.0)
+                if not hook_text: hook_text = ' '.join(w['text'] for w in sub_cues[0]['words'][:6])
+            else:
+                count = max(1, math.ceil(len(opening.split()) * min(1, 3.0 / max(.1, sub_cues[0]['end'] - sub_cues[0]['start']))))
+                hook_text = ' '.join(opening.split()[:count])
+            if '?' in hook_text and len(hook_text.split()) >= 3:
+                hook += 3; reasons.append('Opening question')
+            if re.search(r'\b(wait|what|why|how|imagine|look|watch|never|actually|stop doing|don.t ever|remember when)\b', hook_text, re.I):
+                hook += 2; reasons.append('Potential curiosity hook')
+            if re.search(r'\b(no way|unexpected|unbelievable|secret|wrong|cannot|can.t|surprise|won|failed|plot twist|instant regret|best part|worst part)\b', hook_text, re.I):
+                hook += 2; reasons.append('Opening surprise or stakes')
+            if re.search(r'\b(truth|mistake|nobody|not what|everyone thinks|people think|the problem|the moment)\b', hook_text, re.I):
+                hook += 2; reasons.append('Contrarian or curiosity-gap wording in opening')
+            if re.search(r'\d|\b(percent|million|billion)\b', hook_text, re.I):
+                hook += 1; reasons.append('Specific figure in opening; check context')
+            contrast_sc = float(open_eval.get('contrast_score') or 0.0)
+            tension_sc = float(open_eval.get('tension_score') or 0.0)
+            if contrast_sc >= 3.0:
+                hook += 4; reasons.append('Strong contrast/underdog cold open')
+            if tension_sc >= 2.5:
+                hook += 3; reasons.append('Strong tension/payoff opening anchor')
+            if open_eval.get('self_contained'):
+                hook += 2; reasons.append('Self-contained 2-4s cold open')
+            if open_meta.get('reasons'):
+                reasons.extend(open_meta['reasons'][:2])
+            intro = bool(re.match(r'^(?:hello|hi everyone|hey guys|welcome|my name is|thanks for watching)\b', opening, re.I))
+            slow_setup = bool(_SLOW_OPENING_RE.search(opening)) or bool(open_eval.get('bad_open'))
+            if intro: hook = max(0, hook - 5); reasons.append('Greeting or introduction; weaker feed opening')
+            if slow_setup: hook = max(0, hook - 5); reasons.append('Weak/meta-transition opening penalized')
+            if len(opening.split()) < 3 or re.match(r'^(?:um|uh|huh|yeah|okay|ok|well)\b', opening, re.I):
+                hook = max(0, hook - 3); reasons.append('Weak or context-dependent opening; review hook')
+            if hook == 0: reasons.append('No strong opening signal; review hook')
+            matches = topic_match(text, campaign)
+            if campaign: reasons.append('Campaign topic words: ' + ', '.join(matches) if matches else 'No campaign topic words found; check relevance')
+            if sentence: reasons.append('Sentence-ending cut')
+            if pause: reasons.append('Speech pause after ending')
+            if cliff_end: reasons.append('Possible unfinished cliffhanger ending; review payoff')
+            reasons.append('Whole speech cues preserved; word-timed boundaries used where available. Review the final thought and visual action')
+            if approach == 'loop': reasons.append('Loop-friendly tail: short hold after complete speech; check the replay transition')
+            gaps = [{'start': a['end'], 'end': b['start']} for a, b in zip(sub_cues, sub_cues[1:]) if b['start'] - a['end'] >= .45]
+            gap_seconds = sum(g['end'] - g['start'] for g in gaps)
+            if gaps: reasons.append(f'{len(gaps)} transcript speech gap(s), {gap_seconds:.1f}s total; review pacing')
+            words = re.findall(r"[\w']+", text.casefold())
+            unique_ratio = len(set(words)) / max(1, len(words))
+            clip_len = max(1.0, end - start)
+            wps = len(words) / clip_len
+            pacing_bonus = 2 if 2.0 <= wps <= 4.5 else 0
+            tail_cues = sub_cues[max(0, len(sub_cues) - max(1, len(sub_cues) // 4)):]
+            tail_text = ' '.join(c['text'] for c in tail_cues)
+            last_cue_txt = str(sub_cues[-1].get('text') or '').strip() if sub_cues else ''
+            payoff_score = min(4, int('!' in tail_text) * 2 + int('?' in tail_text) + int(bool(_PAYOFF_END_RE.search(tail_text))) * 2)
+            if _SM_META_RE.search(last_cue_txt) or re.search(r'\b(like and subscribe|link in bio|moving on|anyway|so yeah|thanks for watching)\b', last_cue_txt, re.I):
+                outro_penalty = 24
+            elif re.search(r'\b(like and subscribe|link in bio|moving on|anyway|so yeah|thanks for watching)\b', tail_text, re.I):
+                outro_penalty = 10
+            else:
+                outro_penalty = 0
+            cliff_penalty = 16 if cliff_end else 0
+            if payoff_score >= 2: reasons.append('Stronger closing payoff wording')
+            if outro_penalty: reasons.append('Weak or outro-style ending; check where to trim')
+            story_signals = sum(bool(re.search(p, text, re.I)) for p in (
+                r'\b(because|so|therefore|that means)\b', r'\b(but|however|except)\b',
+                r'\b(then|until|finally|turned out)\b', r'[.!?].{0,40}[.!?]'))
+            depth_hits = sum(min(3, len(re.findall(p, text, re.I))) for p in _DEPTH_MARKERS)
+            depth_score = min(12.0, depth_hits * 2.2)
+            if depth_score >= 6.0:
+                reasons.append('High meaning/narrative depth')
+            curiosity = bool(re.search(r'\b(wait|what|why|how|turns out|guess what|the problem)\b', text, re.I))
+            story_score = min(6, story_signals * 2)
+            interest_score = min(4, int(curiosity) * 2 + int('!' in text) + int('?' in text))
+            repetition_penalty = round(max(0, .48 - unique_ratio) * 10)
+            if is_long_form and approach != 'loop':
+                duration_fit_penalty = abs(clip_len - target) * 0.12
+                sweet_spot_bonus = 7.0 if (float(profile['sweet_lo']) <= clip_len <= float(profile['sweet_hi'])) else 0.0
+            else:
+                duration_fit_penalty = abs(clip_len - target) * 0.18 + (max(0.0, clip_len - 26.0) * 0.35 if approach in ('tight', 'campaign') else 0.0)
+                sweet_spot_bonus = 5.0 if (approach in ('tight', 'campaign') and 12.0 <= clip_len <= 24.0) else 0.0
+            scout_bonus = 0.0
+            playbook = (scout_refs or {}).get('playbook') or {}
+            angle_kw = playbook.get('angle_keywords') or []
+            if angle_kw:
+                low_t = text.casefold()
+                s_hits = sum(1 for kw in angle_kw if kw in low_t)
+                scout_bonus = min(6.0, s_hits * 2.0)
+            energy_bonus = 0.0; energy_quiet = 0.0; energy_info = None
+            if audio_energy:
+                from audio_energy import window_energy_score
+                energy_info = window_energy_score(audio_energy, start, end)
+                energy_bonus = energy_info['bonus'] * 1.35 + (3.5 if energy_info.get('opening_hot') else 0.0)
+                energy_quiet = energy_info['quiet_penalty']
+                if energy_info['spikes'] or energy_info['opening_hot']:
+                    reasons.append(f"Audio energy: {energy_info['spikes']} reaction spike(s), +{energy_info['peak_above_db']:.1f} dB peak" + (', strong 1-2s opening' if energy_info['opening_hot'] else ''))
+            cold_open_bonus = float(open_eval.get('total_open_score') or 0.0) * 1.6
+            score = hook * 7 + cold_open_bonus + min(4, len(matches)) + story_score * 1.5 + depth_score + interest_score + payoff_score * 1.5 + pacing_bonus + energy_bonus + sweet_spot_bonus + scout_bonus + 2 * int(sentence) + int(pause) - min(6, gap_seconds / clip_len * 20) - 20 * intro - 10 * slow_setup - repetition_penalty - outro_penalty - cliff_penalty - duration_fit_penalty - energy_quiet
+            reasons.append(f"Format: {profile['label']} · story {story_score}/6, depth {depth_score:.0f}/12, payoff {payoff_score}/4, pace {wps:.1f} w/s")
+            creative_format = None
+            if approach == 'campaign':
+                from campaign_creative import score as creative_score
+                bonus, creative_format = creative_score(sub_cues, opening, campaign)
+                score += bonus
+                reasons.append('Campaign-guided: ' + creative_format + '; tentative transcript signals, not a visual/music judgement')
+                reasons.append('Preserve original dialogue/music, let reactions and punchlines land; review spoilers and the full campaign brief')
+            idea_tag = 'contrast_underdog' if contrast_sc >= 3.0 else ('tension_story' if tension_sc >= 2.5 else 'story_arc')
+            found.append({
+                'creative_format': creative_format, 'id': uuid.uuid4().hex,
+                'start': round(start, 3), 'end': round(end, 3),
+                'opening_line': opening[:180], 'opening_trimmed_sec': open_meta.get('trimmed_sec') or 0.0,
+                'idea_type': idea_tag,
+                'reason': '; '.join(reasons), 'rank': score, 'hook_score': hook, 'content_type': profile['content_type'],
+                'scout_referenced': len((scout_refs or {}).get('items') or []),
+                'ending_review_required': True, 'campaign_matches': matches, 'feedback': 'unreviewed', 'crop_x': 50,
+                'editing_approach': approach,
+                'transcript_score': {'story': story_score, 'depth': round(depth_score, 1), 'interest': interest_score, 'repetition_penalty': repetition_penalty, 'unique_word_ratio': round(unique_ratio, 2)},
+                'pacing_review': {'speech_gaps': gaps, 'gap_seconds': round(gap_seconds, 2),
+                    'note': 'Transcript gaps may contain reactions or meaningful pauses. Review before removing them; words and internal timing are unchanged.'}
+            })
+        return found
+
+    candidates = _collect_candidates(strict_skip_meta=True)
+    if not candidates and cues:
+        candidates = _collect_candidates(strict_skip_meta=False)
     if campaign and campaign.get('topics'):
         source_matches=topic_match(source_context,campaign)
         if source_matches:
@@ -662,13 +668,20 @@ def validate_moment(body, duration):
             out["spoken_hook"] = clean_sp
     if isinstance(body.get("cold_open"), dict):
         co = dict(body["cold_open"])
-        out["cold_open"] = {
-            "enabled": bool(co.get("enabled", False)),
-            **({"cold_open_start": round(float(co["cold_open_start"]), 2)} if co.get("cold_open_start") is not None else {}),
-            **({"cold_open_end": round(float(co["cold_open_end"]), 2)} if co.get("cold_open_end") is not None else {}),
-            **({"teaser_text": str(co["teaser_text"])[:44]} if co.get("teaser_text") is not None else {}),
-            **({"sfx_style": str(co["sfx_style"])[:24]} if co.get("sfx_style") is not None else {}),
-        }
+        co_clean = {"enabled": bool(co.get("enabled", False))}
+        for k in ("cold_open_start", "cold_open_end"):
+            if co.get(k) is not None:
+                try:
+                    fv = float(co[k])
+                    if math.isfinite(fv) and fv >= 0.0:
+                        co_clean[k] = round(fv, 2)
+                except (TypeError, ValueError):
+                    pass
+        if co.get("teaser_text") is not None:
+            co_clean["teaser_text"] = str(co["teaser_text"])[:44]
+        if co.get("sfx_style") is not None:
+            co_clean["sfx_style"] = str(co["sfx_style"])[:24]
+        out["cold_open"] = co_clean
     elif body.get("cold_open") is False:
         out["cold_open"] = False
     return out
@@ -2511,6 +2524,7 @@ def install_studio(app, store, data, import_export, vault=None):
             if body.get("id") and not existing: abort(404)
             if existing:
                 prev_angle = existing.get("selected_hook_angle")
+                prev_co = existing.get("cold_open")
                 existing.update(moment)
                 new_angle = moment.get("selected_hook_angle")
                 if new_angle and existing.get("hook_options") and new_angle != prev_angle:
@@ -2518,13 +2532,12 @@ def install_studio(app, store, data, import_export, vault=None):
                     synced = apply_selected_hook_angle(
                         existing,
                         new_angle,
-                        sfx_style=((existing.get("cold_open") or {}).get("sfx_style") if isinstance(existing.get("cold_open"), dict) else "whoosh_snap"),
+                        sfx_style=((prev_co or {}).get("sfx_style") if isinstance(prev_co, dict) else "whoosh_snap"),
                     )
                     if synced:
-                        # Respect explicit caller cold_open override if provided alongside angle switch
                         caller_co = moment.get("cold_open")
                         existing.update(synced)
-                        if caller_co is not None:
+                        if caller_co is not None and caller_co != prev_co:
                             existing["cold_open"] = caller_co
                 for key in ('predicted_watch_ratio','model_platform','model_window'):
                     existing.pop(key,None)

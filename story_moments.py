@@ -188,6 +188,7 @@ _DANGLING_TAIL_WORDS = frozenset({
     "before", "after", "under", "over", "and", "or", "but", "so", "if", "when", "while", "because",
     "than", "that", "which", "who", "my", "our", "your", "his", "her", "their", "its", "is", "are",
     "was", "were", "be", "been", "being", "very", "really", "just", "kind", "sort", "as",
+    "entire", "whole", "every", "some",
 })
 
 _SENT_END_RE = re.compile(r"[.!?][\"'\u201d\u2019)]*$")
@@ -205,6 +206,27 @@ def _fmt_ts(sec: float) -> str:
     m, r = divmod(s, 60)
     h, m = divmod(m, 60)
     return f"{h}:{m:02d}:{r:02d}" if h else f"{m:02d}:{r:02d}"
+
+
+def _parse_ts_sec(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        parts = s.split(":")
+        if len(parts) in (2, 3):
+            try:
+                nums = [float(p) for p in parts]
+                return nums[0] * 3600 + nums[1] * 60 + nums[2] if len(nums) == 3 else nums[0] * 60 + nums[1]
+            except ValueError:
+                return None
+    return None
 
 
 def _clean_ascii(text: str) -> str:
@@ -464,7 +486,10 @@ def refine_clip_opening(
             "reasons": [],
         }
 
-    ordered = sorted(cues, key=lambda c: float(c.get("start", 0.0)))
+    if all(float(cues[k].get("start", 0.0)) <= float(cues[k + 1].get("start", 0.0)) for k in range(len(cues) - 1)):
+        ordered = cues
+    else:
+        ordered = sorted(cues, key=lambda c: float(c.get("start", 0.0)))
     inside_idxs = [
         idx for idx, c in enumerate(ordered)
         if float(c.get("end", 0.0)) > orig_start + 0.12 and float(c.get("start", 0.0)) < end_f - 0.2
@@ -826,7 +851,7 @@ def _build_local_angle_fallback(
     if angle == "contrast_underdog":
         src = anchors["contrast_line"] or anchors["first_line"]
         spoken = sanitize_spoken_hook(src, max_words=12) or "I started nowhere near where everyone expected me."
-        on_screen = _compress_to_on_screen_hook(src or spoken, angle)
+        on_screen = _compress_to_on_screen_hook(src, angle) if src else "WHERE IT ACTUALLY STARTED"
         if splice_win and len(_CONTRAST_UNDERDOG_RE.findall(splice_win.get("source_quote", ""))) > 0:
             splice = dict(splice_win)
         else:
@@ -843,7 +868,7 @@ def _build_local_angle_fallback(
     elif angle == "curiosity_gap":
         quote = (splice_win or {}).get("source_quote") or anchors["tension_line"] or anchors["first_line"]
         spoken = sanitize_spoken_hook(quote, max_words=12) or "That one moment flipped the entire path I was on."
-        on_screen = _compress_to_on_screen_hook(quote or spoken, angle)
+        on_screen = _compress_to_on_screen_hook(quote, angle) if quote else "THE TURNING POINT"
         if splice_win:
             splice = dict(splice_win)
         else:
@@ -860,7 +885,7 @@ def _build_local_angle_fallback(
     else:  # contrarian_identity
         src = anchors["identity_line"] or anchors["tension_line"] or anchors["first_line"]
         spoken = sanitize_spoken_hook(src, max_words=12) or "I stopped forcing a path I was never built for."
-        on_screen = _compress_to_on_screen_hook(src or spoken, angle)
+        on_screen = _compress_to_on_screen_hook(src, angle) if src else "BUILT FOR A DIFFERENT LANE"
         if splice_win:
             splice = dict(splice_win)
         else:
@@ -940,12 +965,10 @@ def normalize_hook_options(
 
         # Parse splice_recommendation if LLM returned splice_start / splice_end
         splice_rec = None
-        raw_sp_s = raw.get("splice_start")
-        raw_sp_e = raw.get("splice_end")
-        if raw_sp_s is not None and raw_sp_e is not None:
+        sp_s = _parse_ts_sec(raw.get("splice_start"))
+        sp_e = _parse_ts_sec(raw.get("splice_end"))
+        if sp_s is not None and sp_e is not None:
             try:
-                sp_s = float(raw_sp_s)
-                sp_e = float(raw_sp_e)
                 # Accept either absolute source timestamps or clip-relative offsets
                 if sp_s < start and sp_e <= clip_len:
                     abs_s = start + sp_s
