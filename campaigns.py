@@ -104,6 +104,69 @@ class PublicPage(HTMLParser):
             if self.card:self.card['tokens'].append(text)
 
 
+_USD_NUM_RE = re.compile(r'\$?\s*([\d,]+(?:\.\d+)?)\s*([kKmM])?')
+
+
+def _parse_usd_token(token):
+    if isinstance(token, (int, float)):
+        return float(token)
+    if not isinstance(token, str):
+        return None
+    m = _USD_NUM_RE.search(token.strip())
+    if not m:
+        return None
+    try:
+        val = float(m.group(1).replace(',', ''))
+    except ValueError:
+        return None
+    suffix = (m.group(2) or '').lower()
+    if suffix == 'k':
+        val *= 1_000.0
+    elif suffix == 'm':
+        val *= 1_000_000.0
+    return val
+
+
+def has_zero_budget_left(item):
+    """Return True when a campaign has $0 (or <=0) remaining budget and should not be displayed."""
+    if not isinstance(item, dict):
+        return False
+    rem = item.get('budget_remaining')
+    if isinstance(rem, (int, float)):
+        return float(rem) <= 0.0
+
+    status = str(item.get('status') or '').strip().lower()
+    if status in ('budget full', 'depleted', 'sold out', 'out of budget'):
+        return True
+
+    pct = item.get('budget_percent')
+    if isinstance(pct, (int, float)) and float(pct) >= 100.0:
+        return True
+
+    for field in ('money_left', 'budget_display'):
+        text = str(item.get(field) or '').strip()
+        if not text:
+            continue
+        if re.match(r'^\$?0+(?:\.0+)?\s*(?:left|remaining)\b', text, re.I):
+            return True
+        if re.search(r'\b(?:budget\s*full|0\s*left|\$0(?:\.0+)?\s*left)\b', text, re.I):
+            return True
+
+    # Content Rewards format: "$spent / $total" (without "left") -> spent >= total means $0 left
+    bdisp = str(item.get('budget_display') or '').strip()
+    if bdisp and 'left' not in bdisp.lower() and '/' in bdisp:
+        m = re.search(r'(\$[\d.,]+[kKmM]?)\s*/\s*(\$[\d.,]+[kKmM]?)', bdisp)
+        if m:
+            spent = _parse_usd_token(m.group(1))
+            total = _parse_usd_token(m.group(2))
+            if total is not None and total <= 0:
+                return True
+            if spent is not None and total is not None and spent >= total:
+                return True
+
+    return False
+
+
 def parse_listing(html):
     p=PublicPage();p.feed(html);found={}
     for c in p.cards:
@@ -119,6 +182,12 @@ def parse_listing(html):
         c['rate']=rate.group(0) if rate else None
         budget=re.search(r'(\$[\d.,]+[KkMm]?)\s*/\s*(\$[\d.,]+[KkMm]?)',raw_clean)
         c['budget_display']=' / '.join(budget.groups()) if budget else None
+        if budget:
+            spent_val=_parse_usd_token(budget.group(1))
+            total_val=_parse_usd_token(budget.group(2))
+            if spent_val is not None and total_val is not None and total_val >= 0:
+                c['budget_total']=round(total_val,2)
+                c['budget_remaining']=round(max(0.0,total_val-spent_val),2)
         # Keep source wording and unknowns; no inferred earnings or deadline.
         c['listing_summary']=raw_clean
         c['source']='content_rewards'
@@ -624,7 +693,7 @@ class CampaignDirectory:
                     'third_party_campaigns_enabled':bool(enabled_sources),'source_errors':{},
                 }
             cr=self.listing_cr(force=force)
-            data=sort_campaigns_newest(cr.get('data') or [])
+            data=sort_campaigns_newest([c for c in (cr.get('data') or []) if not has_zero_budget_left(c)])
             return {
                 **cr,
                 'data':data,
@@ -643,7 +712,7 @@ class CampaignDirectory:
                     'third_party_campaigns_enabled':bool(enabled_sources),'source_errors':{},
                 }
             vy=self.listing_vyro(force=force)
-            data=sort_campaigns_newest(vy.get('data') or [])
+            data=sort_campaigns_newest([c for c in (vy.get('data') or []) if not has_zero_budget_left(c)])
             return {
                 **vy,
                 'data':data,
@@ -667,8 +736,8 @@ class CampaignDirectory:
             f_vy=pool.submit(self.listing_vyro,force) if flags['vyro'] else None
             if f_cr is not None:cr=f_cr.result()
             if f_vy is not None:vy=f_vy.result()
-        cr_items=cr.get('data') or []
-        vy_items=vy.get('data') or []
+        cr_items=[c for c in (cr.get('data') or []) if not has_zero_budget_left(c)]
+        vy_items=[c for c in (vy.get('data') or []) if not has_zero_budget_left(c)]
         combined=sort_campaigns_newest(cr_items+vy_items)
         source_errors={}
         if cr.get('error'):source_errors['content_rewards']=cr['error']

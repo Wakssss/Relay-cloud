@@ -393,6 +393,18 @@ class NoisyDirectory:
             db.execute("INSERT OR REPLACE INTO campaign_cache VALUES (?,?)", (key, json.dumps(payload)))
 
     def listing(self, force=False):
+        from campaigns import has_zero_budget_left
+
+        def _drop_zero_live(payload):
+            live = [c for c in (payload.get("data") or []) if not has_zero_budget_left(c)]
+            ended = list(payload.get("ended") or [])
+            return {
+                **payload,
+                "data": live,
+                "ended": ended,
+                "counts": {"live": len(live), "ended": len(ended), "all": len(live) + len(ended)},
+            }
+
         with self.lock:
             old = self._cached("noisy_listing")
             now = datetime.now(timezone.utc)
@@ -402,7 +414,7 @@ class NoisyDirectory:
                 else float("inf")
             )
             if old and (age < 60 or (not force and age < 900)):
-                return {**old, "stale": False, "error": None}
+                return {**_drop_zero_live(old), "stale": False, "error": None}
             try:
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     f_live = pool.submit(self.fetch, NOISY_LIVE_URL)
@@ -412,7 +424,10 @@ class NoisyDirectory:
                         raw_ended = f_ended.result()
                     except Exception:
                         raw_ended = []
-                live_items = [x for x in (parse_noisy_campaign(r, ended=False) for r in raw_live) if x]
+                live_items = [
+                    x for x in (parse_noisy_campaign(r, ended=False) for r in raw_live)
+                    if x and not has_zero_budget_left(x)
+                ]
                 ended_items = [x for x in (parse_noisy_campaign(r, ended=True) for r in raw_ended) if x]
                 # Sort live newest-first (auto-incrementing Noisy campaign ID descending)
                 live_items.sort(key=lambda c: (int(c.get("noisy_id") or 0), c.get("best_cpm_usd") or 0.0), reverse=True)
@@ -429,7 +444,7 @@ class NoisyDirectory:
             except Exception:
                 msg = "Could not refresh Noisy (noisy.la). Check noisy.la directly."
                 if old:
-                    return {**old, "stale": True, "error": msg}
+                    return {**_drop_zero_live(old), "stale": True, "error": msg}
                 return {
                     "data": [],
                     "ended": [],
