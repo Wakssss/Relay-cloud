@@ -264,15 +264,17 @@ def _extract_speech_m4a(
         dur_args += ["-t", f"{dur_sec:.3f}"]
 
     # Speech-band conditioning lifts quiet anime/mic voices above sub-bass music & rumble
+    low_ram = os.name != "nt" and bool(os.environ.get("RENDER")) and str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() not in ("1", "true", "yes")
+    thr = ["-threads", "1"] if low_ram else []
     for af in ("highpass=f=75,lowpass=f=7800,dynaudnorm=f=200:g=11:p=0.92", None):
         cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            *seek_args, "-i", str(video_path), *dur_args,
+            *thr, *seek_args, "-i", str(video_path), *dur_args,
             "-vn", "-ac", "1", "-ar", "16000",
         ]
         if af:
             cmd += ["-af", af]
-        cmd += ["-c:a", "aac", "-b:a", "40k", str(audio_path)]
+        cmd += [*thr, "-c:a", "aac", "-b:a", "40k", str(audio_path)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, creationflags=flags)
         if proc.returncode == 0 and audio_path.is_file() and audio_path.stat().st_size >= 512:
             return

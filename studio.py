@@ -1149,7 +1149,9 @@ def install_studio(app, store, data, import_export, vault=None):
     def inspect(id):
         source=get(id); info=inspect_source(source["video"])
         energy=None
-        if info.get("audio"):
+        v_size = Path(source["video"]).stat().st_size if Path(source["video"]).is_file() else 0
+        skip_energy = _is_low_ram_cloud() and (float(info.get("duration") or 0) > 900.0 or v_size > 350 * 1024 * 1024)
+        if info.get("audio") and not skip_energy:
             from audio_energy import analyze_audio_energy
             energy=analyze_audio_energy(source["video"])
         with lock:

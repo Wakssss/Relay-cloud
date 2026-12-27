@@ -626,6 +626,77 @@ def preview_source_url(url):
     }
 
 
+def _is_low_ram_cloud():
+    return (
+        os.name != "nt"
+        and bool(os.environ.get("RENDER"))
+        and str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() not in ("1", "true", "yes")
+    )
+
+
+def _probe_remote_content_length(url):
+    """Return remote file size in bytes using a 1-byte Range GET (works on S3/Frame.io presigned URLs that reject HEAD)."""
+    try:
+        with requests.get(
+            url,
+            headers={"User-Agent": UA, "Range": "bytes=0-0"},
+            stream=True,
+            timeout=(8, 15),
+            allow_redirects=True,
+        ) as r:
+            if r.status_code == 206:
+                cr = str(r.headers.get("Content-Range") or "")
+                m = re.search(r"/(\d+)$", cr)
+                if m:
+                    return int(m.group(1))
+            if r.ok:
+                cl = int(r.headers.get("Content-Length") or 0)
+                if cl > 1:
+                    return cl
+    except Exception:
+        pass
+    return 0
+
+
+def _stream_trim_remote_url(url, dest_path, start_sec=None, end_sec=None, progress_cb=None):
+    """Stream-copy only [start_sec, end_sec] directly over HTTPS Range requests without downloading the whole multi-GB file."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    dest = Path(dest_path)
+    tmp = dest.with_suffix(".rtrim.mp4")
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-user_agent", UA,
+        "-threads", "1",
+    ]
+    if start_sec is not None and float(start_sec) > 0:
+        cmd += ["-ss", f"{float(start_sec):.3f}"]
+    cmd += ["-i", str(url)]
+    if end_sec is not None:
+        dur = max(1.0, float(end_sec) - float(start_sec or 0.0))
+        cmd += ["-t", f"{dur:.3f}"]
+    cmd += ["-c", "copy", "-movflags", "+faststart", str(tmp)]
+    if progress_cb:
+        label_s = format_timestamp(start_sec or 0)
+        label_e = format_timestamp(end_sec) if end_sec is not None else "end"
+        progress_cb(24, f"Streaming HD section ({label_s}–{label_e})...")
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 16384:
+        os.replace(tmp, dest)
+        if progress_cb:
+            progress_cb(44, "HD section downloaded...")
+        return True
+    tmp.unlink(missing_ok=True)
+    return False
+
+
 def _stream_download(url, dest_path, max_bytes, progress_cb=None):
     with requests.get(url, headers={"User-Agent": UA}, stream=True, timeout=(10, 60), allow_redirects=True) as r:
         r.raise_for_status()
@@ -635,6 +706,8 @@ def _stream_download(url, dest_path, max_bytes, progress_cb=None):
         content_len = int(r.headers.get("Content-Length") or 0)
         total = 0
         last_pct = -1
+        last_advise = 0
+        has_fadvise = hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED")
         with Path(dest_path).open("wb") as out:
             for chunk in r.iter_content(1024 * 256):
                 if not chunk:
@@ -643,6 +716,14 @@ def _stream_download(url, dest_path, max_bytes, progress_cb=None):
                 if total > max_bytes:
                     raise ValueError(f"Source video exceeds the {max_bytes // (1024**3)} GB limit.")
                 out.write(chunk)
+                # Drop written pages from Linux kernel page cache so large files don't OOM 512MB Render containers
+                if has_fadvise and (total - last_advise) >= 16 * 1024 * 1024:
+                    try:
+                        out.flush()
+                        os.posix_fadvise(out.fileno(), 0, total, os.POSIX_FADV_DONTNEED)
+                    except OSError:
+                        pass
+                    last_advise = total
                 if progress_cb and content_len > 0:
                     pct = min(44, 10 + int(34 * total / content_len))
                     if pct != last_pct:
@@ -889,6 +970,20 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
             if real_name and "frameio-source" not in real_name.lower():
                 item["resolved_filename"] = real_name
                 item["title"] = Path(real_name).stem
+            if start_sec is not None or end_sec is not None:
+                if _stream_trim_remote_url(dl_url, dest, start_sec=start_sec, end_sec=end_sec, progress_cb=progress_cb):
+                    return dest.stat().st_size
+            elif _is_low_ram_cloud():
+                remote_sz = _probe_remote_content_length(dl_url)
+                if remote_sz > 550 * 1024 * 1024:
+                    if progress_cb:
+                        progress_cb(18, f"Large episode ({_fmt_bytes(remote_sz)}) — streaming first 20 min in HD...")
+                    if _stream_trim_remote_url(dl_url, dest, start_sec=0.0, end_sec=1200.0, progress_cb=progress_cb):
+                        item["chunk_note"] = (
+                            f"Imported first 20 min of {_fmt_bytes(remote_sz)} episode to stay within cloud RAM. "
+                            "Use Start/End time in Cloud Link for other chapters (e.g. 20:00–40:00)."
+                        )
+                        return dest.stat().st_size
             _stream_download(dl_url, dest, max_bytes, progress_cb=progress_cb)
             if start_sec is not None or end_sec is not None:
                 if progress_cb:
@@ -924,6 +1019,9 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
             p = urlsplit(item["url"])
             if p.scheme != "https" or not p.hostname:
                 raise ValueError("Only HTTPS video URLs can be downloaded.")
+            if start_sec is not None or end_sec is not None:
+                if _stream_trim_remote_url(item["url"], dest, start_sec=start_sec, end_sec=end_sec, progress_cb=progress_cb):
+                    return dest.stat().st_size
             _stream_download(item["url"], dest, max_bytes, progress_cb=progress_cb)
             if start_sec is not None or end_sec is not None:
                 if progress_cb:
