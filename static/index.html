@@ -6,10 +6,10 @@
   <title>CutVelo — Creator Studio & Publisher</title>
   <meta name="description" content="CutVelo Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
   <link rel="icon" href="/static/cutvelo.ico?v=20261226a">
-  <link rel="stylesheet" href="/static/desktop.css?v=20261226d">
+  <link rel="stylesheet" href="/static/desktop.css?v=20261227b">
   <script src="/static/legal_terms.js?v=20261226d" defer></script>
   <script src="/static/onboarding.js?v=20261226d" defer></script>
-  <script src="/static/desktop.js?v=20261226a" defer></script>
+  <script src="/static/desktop.js?v=20261227b" defer></script>
 </head>
 <body>
 
@@ -1127,11 +1127,12 @@
         <div id="montage-dialogue-hint" class="muted" style="font-size:11.5px;margin-top:6px"></div>
       </div>
 
-      <!-- Preset, Aspect Mode, Captions, Channel Tag -->
+      <!-- Preset, Aspect Mode, Captions, Caption Density, Channel Tag -->
       <div class="two-col">
         <div>
-          <label class="field-label" for="montage-style-select">Edit Style / Preset (All 9 Live Presets)</label>
+          <label class="field-label" for="montage-style-select">Edit Style / Preset (All 10 Live Presets)</label>
           <select id="montage-style-select" class="field-select">
+            <option value="adaptive_dynamic">Adaptive Dynamic (High-Contrast + Random Recorded Transitions &amp; Shifts)</option>
             <option value="viral_glow_loop">Viral Glow Loop (High-Contrast + Swipe/Whirl + Seamless Loop)</option>
             <option value="electric_flash_amv">Electric Flash AMV (Impact Strobes + Fast Beat Cuts)</option>
             <option value="noisy_cinema">Noisy Cinema (Clean Music Campaign Full-HD)</option>
@@ -1166,20 +1167,32 @@
           <label class="field-label" for="montage-aspect-mode">Framing / Aspect Mode</label>
           <select id="montage-aspect-mode" class="field-select">
             <option value="full_916">Full 9:16 Vertical (1080×1920 Full HD)</option>
+            <option value="blended_full">Blended Full-Screen (No Crop / Edge-Text Safe)</option>
             <option value="cinema_43">Cinema 4:3 Editorial Frame</option>
           </select>
         </div>
         <div>
-          <label class="field-label" for="montage-hook-caption">Optional Intro Hook Text</label>
-          <input id="montage-hook-caption" class="field-input" placeholder="Optional bold hook overlay on intro…">
+          <label class="field-label" for="montage-caption-density">Caption Density</label>
+          <select id="montage-caption-density" class="field-select">
+            <option value="keywords">Keywords Only (Sparse High-Impact)</option>
+            <option value="standard">Standard Phrases</option>
+            <option value="full">Full Word-by-Word</option>
+          </select>
         </div>
       </div>
 
       <div class="two-col">
         <div>
+          <label class="field-label" for="montage-hook-caption">Optional Intro Hook Text</label>
+          <input id="montage-hook-caption" class="field-input" placeholder="Optional bold hook overlay on intro…">
+        </div>
+        <div>
           <label class="field-label" for="montage-tag-text">Channel Tag / Watermark</label>
           <input id="montage-tag-text" class="field-input" value="@finiteclipss" placeholder="@yourhandle">
         </div>
+      </div>
+
+      <div class="two-col">
         <div>
           <label class="field-label" for="montage-tag-mode">Tag Placement</label>
           <select id="montage-tag-mode" class="field-select">
@@ -1188,6 +1201,67 @@
             <option value="in_video">Subtle In-Video Only</option>
             <option value="off">No Channel Tag</option>
           </select>
+        </div>
+        <div style="display:flex;align-items:flex-end">
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:650;cursor:pointer;padding:8px 0">
+            <input type="checkbox" id="montage-adaptive-on" checked>
+            Adaptive Random Transitions &amp; Camera Shifts (Audio-Synced)
+          </label>
+        </div>
+      </div>
+
+      <!-- Adaptive Transition & Camera Shift Library -->
+      <div id="montage-transitions-card" class="panel-card" style="margin:0;background:var(--surface-alt)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div>
+            <strong style="font-size:13px">🎞 Adaptive Transition &amp; Camera Shift Library</strong>
+            <div id="montage-trans-summary" class="muted" style="font-size:11.5px;margin-top:2px">Loading recorded transitions &amp; camera shifts…</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="montage-trans-pack-btn" class="btn btn-secondary btn-xs">⬇ Download Built-in Pack</button>
+            <button type="button" id="montage-trans-toggle-form" class="btn btn-ghost btn-xs">+ Record Shift / Import URL</button>
+          </div>
+        </div>
+        <div id="montage-trans-list" class="trans-lib-grid"></div>
+        <div id="montage-trans-add-wrap" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:grid;gap:8px" hidden>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input id="montage-trans-url" class="field-input" style="flex:1;min-width:200px" placeholder="Import transition overlay clip URL (MP4 / YouTube)…">
+            <select id="montage-trans-url-energy" class="field-select" style="width:auto">
+              <option value="drop">Drop</option>
+              <option value="high">High</option>
+              <option value="mid">Mid</option>
+              <option value="low">Low</option>
+            </select>
+            <button type="button" id="montage-trans-import-btn" class="btn btn-secondary btn-xs">Import Clip</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1.4fr 0.8fr 0.7fr 0.7fr 0.7fr auto;gap:6px;align-items:end">
+            <div>
+              <label class="field-label" for="montage-shift-name">Record Custom Camera Shift</label>
+              <input id="montage-shift-name" class="field-input" placeholder="e.g. Heavy Bass Slam">
+            </div>
+            <div>
+              <label class="field-label" for="montage-shift-energy">Energy</label>
+              <select id="montage-shift-energy" class="field-select">
+                <option value="drop">Drop</option>
+                <option value="high">High</option>
+                <option value="mid">Mid</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="montage-shift-z1">Zoom 1</label>
+              <input id="montage-shift-z1" class="field-input" type="number" step="0.02" value="1.14">
+            </div>
+            <div>
+              <label class="field-label" for="montage-shift-z2">Zoom 2</label>
+              <input id="montage-shift-z2" class="field-input" type="number" step="0.02" value="1.02">
+            </div>
+            <div>
+              <label class="field-label" for="montage-shift-shake">Shake px</label>
+              <input id="montage-shift-shake" class="field-input" type="number" step="1" value="14">
+            </div>
+            <button type="button" id="montage-shift-record-btn" class="btn btn-primary btn-xs">Record Shift</button>
+          </div>
         </div>
       </div>
 

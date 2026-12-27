@@ -913,6 +913,14 @@
     const moments = src.moments || [];
     const exportsList = src.exports || [];
     const videoUrl = mediaUrl(`/api/studio/${src.id}/video`);
+    const savedCapStyle = localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
+    const savedCapDensity = localStorage.getItem("cutvelo_studio_caption_density") || "keywords";
+    const savedFraming = localStorage.getItem("cutvelo_studio_framing_mode") || "podcast_hybrid";
+    const savedAutoReframe = localStorage.getItem("cutvelo_studio_auto_reframe") !== "0";
+    const savedTrimSilence = localStorage.getItem("cutvelo_studio_trim_silence") === "1";
+
+    const scoutRef = src.scout_references && src.scout_references.count > 0 ? src.scout_references : null;
+    const scoutSummary = scoutRef ? (scoutRef.summary || scoutRef.playbook?.summary || "") : "";
 
     $("studio-detail-body").innerHTML = `
       <div class="panel-card">
@@ -926,39 +934,130 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn btn-primary btn-sm" data-studio-autoprep="${esc(src.id)}">✨ Auto-Find &amp; Keep (AI + Scout)</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-studio-suggest-ai="${esc(src.id)}">🧠 Suggest AI</button>
             <button type="button" class="btn btn-secondary btn-sm" data-studio-transcribe="${esc(src.id)}">Transcribe</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-studio-suggest="${esc(src.id)}">Suggest Tight Hooks</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-studio-suggest="${esc(src.id)}">Suggest Local</button>
             <button type="button" class="btn btn-danger btn-xs" data-studio-del-src="${esc(src.id)}">Delete Source</button>
           </div>
         </div>
         ${src.error ? `<p class="error-text">${esc(src.error)}</p>` : ""}
         <video class="studio-video" controls preload="metadata" src="${esc(videoUrl)}"></video>
+
+        <div class="studio-render-bar">
+          <div>
+            <label class="field-label" for="studio-framing-mode">Framing Mode</label>
+            <select id="studio-framing-mode" class="field-select">
+              <option value="podcast_hybrid" ${savedFraming === "podcast_hybrid" ? "selected" : ""}>Podcast Hybrid (Active Speaker + Blended)</option>
+              <option value="auto" ${savedFraming === "auto" ? "selected" : ""}>Auto (Edge-Text Safe)</option>
+              <option value="blended_full" ${savedFraming === "blended_full" ? "selected" : ""}>Blended Full-Screen</option>
+              <option value="crop" ${savedFraming === "crop" ? "selected" : ""}>Zoom Crop 9:16</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="studio-caption-style">Caption Style</label>
+            <select id="studio-caption-style" class="field-select">
+              ${[
+                ["highlight_reveal", "Highlight Reveal"],
+                ["clean_reveal", "Clean Reveal"],
+                ["bold_pop", "Bold Pop"],
+                ["doom_editorial", "Doom Editorial"],
+                ["cinema_serif", "Cinema Serif"],
+                ["mint_focus", "Mint Focus"],
+                ["editorial_italic", "Editorial Italic"],
+                ["comic_punch", "Comic Punch"],
+                ["gothic_aura", "Gothic Aura"],
+                ["cinema", "Cinema"],
+                ["standard", "Standard"],
+              ].map(([v, l]) => `<option value="${v}" ${savedCapStyle === v ? "selected" : ""}>${l}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="studio-caption-density">Caption Density</label>
+            <select id="studio-caption-density" class="field-select">
+              <option value="keywords" ${savedCapDensity === "keywords" ? "selected" : ""}>Keywords (Sparse)</option>
+              <option value="standard" ${savedCapDensity === "standard" ? "selected" : ""}>Standard Phrases</option>
+              <option value="full" ${savedCapDensity === "full" ? "selected" : ""}>Full Word-by-Word</option>
+            </select>
+          </div>
+          <div class="studio-render-checks">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+              <input type="checkbox" id="studio-auto-reframe" ${savedAutoReframe ? "checked" : ""}>
+              Active-Speaker Reframe
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+              <input type="checkbox" id="studio-trim-silence" ${savedTrimSilence ? "checked" : ""}>
+              Trim Silence
+            </label>
+          </div>
+        </div>
       </div>
 
       <div class="panel-card">
         <div class="panel-head">
           <div>
-            <h3>Candidate Hooks (${moments.length})</h3>
-            <span class="muted" style="font-size:12px">Tight 12–22s hooks · Zero cliffhanger endings · 1-Tap Render uses hybrid wide-action reframing + once-off 2.9s banner.</span>
+            <h3>Candidate Moments &amp; 3-Angle Hooks (${moments.length})</h3>
+            <span class="muted" style="font-size:12px">Cold-open Scene Picker (dead air &amp; meta-transitions trimmed) · Meaning-first story arcs · Scout v3 Playbook automatic.</span>
           </div>
         </div>
-        ${moments.length === 0 ? `<p class="muted" style="font-size:13px">Click <strong>Auto-Find &amp; Keep</strong> or <strong>Transcribe</strong> to generate hooks.</p>` : moments.map((m) => `
+        ${scoutRef ? `
+          <div class="scout-playbook-card">
+            <div class="scout-playbook-title">SCOUT v${Number(scoutRef.version || 3)} PLAYBOOK ACTIVE · ${Number(scoutRef.count || 0)} VIRAL REFS (${esc(scoutRef.query || "")})</div>
+            ${scoutSummary ? `<div class="scout-playbook-summary">${esc(scoutSummary)}</div>` : ""}
+            <div class="muted" style="font-size:11.5px">Modeled winning story angles &amp; clip lengths while avoiding duplicate clips:</div>
+            ${(scoutRef.items || []).slice(0, 4).map((ref) => `<div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">• ${ref.views ? `[${esc(ref.views)}] ` : ""}${esc(ref.title || "")}</div>`).join("")}
+          </div>` : ""}
+        ${moments.length === 0 ? `<p class="muted" style="font-size:13px">Click <strong>Auto-Find &amp; Keep</strong> or <strong>Suggest AI</strong> to detect complete story arcs &amp; 3 hook angles automatically.</p>` : moments.map((m) => {
+          const hookOpts = Array.isArray(m.hook_options) ? m.hook_options : [];
+          const activeAngle = m.selected_hook_angle || hookOpts[0]?.angle || "";
+          const activeOpt = hookOpts.find((o) => o.angle === activeAngle) || hookOpts[0] || null;
+          const displayOnScreen = m.on_screen_hook || activeOpt?.on_screen_hook || m.hook || "Moment";
+          const displaySpoken = m.spoken_hook || activeOpt?.spoken_hook || "";
+          const spliceRec = m.splice_recommendation || activeOpt?.splice_recommendation || null;
+          const coObj = m.cold_open && typeof m.cold_open === "object" ? m.cold_open : null;
+          const flashEnabled = Boolean(coObj?.enabled);
+          const canFlash = spliceRec?.strategy === "flash_payoff_splice" && typeof spliceRec.clip_rel_start === "number" && typeof spliceRec.clip_rel_end === "number";
+          const scoreVal = m.meaning_score || m.score;
+          const trimSec = Number(m.opening_trimmed_sec || 0);
+          return `
           <div class="moment-card ${m.feedback === "keep" ? "kept" : m.feedback === "reject" ? "rejected" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
-              <div>
-                <div style="font-weight:700;font-size:13.5px">${esc(m.hook || "Moment")}</div>
-                <div class="muted" style="font-size:12px;margin-top:2px">
-                  ${fmtDur(m.start)} – ${fmtDur(m.end)} (${(Number(m.end) - Number(m.start)).toFixed(1)}s)
-                  ${m.reason ? ` · ${esc(m.reason.slice(0, 140))}` : ""}
+              <div style="flex:1;min-width:240px">
+                <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+                  <span>${fmtDur(m.start)} – ${fmtDur(m.end)} (${(Number(m.end) - Number(m.start)).toFixed(1)}s)</span>
+                  ${m.idea_type ? `<span class="tag-pill ready">${esc(String(m.idea_type).replace(/_/g, " ").toUpperCase())}</span>` : ""}
+                  ${trimSec >= 0.3 ? `<span class="tag-pill">-${trimSec.toFixed(1)}s LEAD-IN</span>` : ""}
+                  ${scoreVal ? `<span class="tag-pill live">Score ${esc(String(scoreVal))}</span>` : ""}
                 </div>
+                <div style="font-weight:800;font-size:14.5px;letter-spacing:0.01em">${esc(displayOnScreen)}</div>
+                ${hookOpts.length ? `
+                  <div class="hook-angles-box">
+                    <div class="hook-chip-row">
+                      ${hookOpts.map((opt) => {
+                        const sel = opt.angle === activeAngle;
+                        const lbl = opt.angle === "contrast_underdog" ? "Contrast / Underdog" : opt.angle === "curiosity_gap" ? "Curiosity Gap" : "Contrarian / Identity";
+                        return `<button type="button" class="hook-angle-chip ${sel ? "active" : ""}" data-hook-angle="${esc(m.id)}" data-angle="${esc(opt.angle)}">${esc(lbl)}</button>`;
+                      }).join("")}
+                    </div>
+                    ${displaySpoken ? `<div class="spoken-hook-line">Spoken: “${esc(displaySpoken)}”</div>` : ""}
+                    ${spliceRec?.note ? `
+                      <div class="splice-row">
+                        <span class="muted" style="font-size:11.5px">${esc(spliceRec.note)}</span>
+                        ${canFlash ? `<button type="button" class="splice-toggle ${flashEnabled ? "on" : ""}" data-toggle-flash="${esc(m.id)}">${flashEnabled ? "⚡ Flash ON" : "Flash OFF"}</button>` : ""}
+                      </div>` : ""}
+                  </div>` : ""}
+                ${m.story_arc ? `<div style="font-size:12px;color:var(--accent);margin-top:6px">${esc(m.story_arc)}</div>` : ""}
+                ${m.reason ? `<div class="muted" style="font-size:11.5px;margin-top:4px">${esc(m.reason.slice(0, 180))}</div>` : ""}
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-secondary btn-xs" data-preview-moment="${esc(m.id)}">▶ Preview</button>
+                <button type="button" class="btn btn-primary btn-xs" data-render-moment="${esc(m.id)}">⚡ 1-Tap Render</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-reframe-moment="${esc(m.id)}">◎ Center</button>
                 <button type="button" class="btn ${m.feedback === "keep" ? "btn-live" : "btn-secondary"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="keep">✓ Keep</button>
                 <button type="button" class="btn ${m.feedback === "reject" ? "btn-danger" : "btn-ghost"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="reject">✕ Reject</button>
-                <button type="button" class="btn btn-primary btn-xs" data-render-moment="${esc(m.id)}">🎬 Render Vertical</button>
               </div>
             </div>
-          </div>`).join("")}
+          </div>`;
+        }).join("")}
       </div>
 
       <div class="panel-card">
@@ -968,13 +1067,16 @@
             ${exportsList.map((ex) => {
               const ready = ex.state === "ready";
               const cropUrl = mediaUrl(`/api/studio/${src.id}/exports/${ex.id}/crop`);
+              const fm = ex.moment?.framing_mode || "";
+              const isBlended = fm === "blended_full" || fm === "podcast_hybrid" || Boolean(ex.moment?.burned_text_detected);
               return `
                 <div class="moment-card" style="margin:0;display:flex;flex-direction:column;gap:8px">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
                     <span class="tag-pill ${ready ? "ready" : ex.state === "failed" ? "danger" : "warn"}">${esc(ex.state)}</span>
+                    ${isBlended ? `<span class="tag-pill blended">${fm === "podcast_hybrid" ? "PODCAST HYBRID" : "BLENDED FULL"}</span>` : ""}
                     <span class="muted" style="font-size:11px">${fmtDur((ex.moment?.end || 0) - (ex.moment?.start || 0))}</span>
                   </div>
-                  <div style="font-weight:700;font-size:12.5px">${esc(ex.moment?.hook || "Export")}</div>
+                  <div style="font-weight:700;font-size:12.5px">${esc(ex.moment?.on_screen_hook || ex.moment?.hook || "Export")}</div>
                   ${ready ? `<video controls preload="metadata" src="${esc(cropUrl)}" style="width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705"></video>` : ""}
                   ${ex.error ? `<p class="error-text" style="margin:0">${esc(ex.error)}</p>` : ""}
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
@@ -1222,22 +1324,26 @@
       const res = await apiFetch(`/api/scout?${qs.toString()}`);
       const items = res.items || [];
       $("scout-status").textContent = `${items.length} viral references found for "${query}" — skip overused hooks and model top pacing.`;
-      $("scout-grid").innerHTML = items.map((it) => `
+      $("scout-grid").innerHTML = items.map((it) => {
+        const isEx = it.source === "campaign_example" || Boolean(it.is_campaign_example);
+        return `
         <article class="scout-card">
           <div class="scout-thumb">
             ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" alt="" loading="lazy">` : ""}
-            <span class="tag-pill" style="position:absolute;top:8px;left:8px;background:rgba(9,15,11,0.85)">${esc(it.source || "short")}</span>
+            <span class="tag-pill ${isEx ? "example" : ""}" style="position:absolute;top:8px;left:8px;background:${isEx ? "rgba(38,28,6,0.9)" : "rgba(9,15,11,0.85)"}">${isEx ? "EXAMPLE" : esc(it.source || "short")}</span>
             ${it.views ? `<span class="dur-badge" style="position:absolute;bottom:8px;right:8px">${esc(it.views)}</span>` : ""}
           </div>
           <div style="padding:11px;display:flex;flex-direction:column;gap:8px;flex:1">
             <div style="font-size:12.5px;font-weight:650;line-height:1.35">${esc(it.title || "")}</div>
             <div class="muted" style="font-size:11px">${esc(it.subtitle || it.channel || "")}</div>
-            <div style="display:flex;gap:6px;margin-top:auto">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
               <a class="btn btn-secondary btn-xs" href="${esc(it.url || "#")}" target="_blank" rel="noopener noreferrer">Watch ↗</a>
+              ${it.url ? `<button type="button" class="btn btn-primary btn-xs" data-scout-import="${esc(it.url)}">+ Studio</button>` : ""}
               <button type="button" class="btn btn-ghost btn-xs" data-copy-raw="${esc(it.title || "")}">Copy Title</button>
             </div>
           </div>
-        </article>`).join("");
+        </article>`;
+      }).join("");
     } catch (err) {
       $("scout-status").textContent = err.message || "Scout failed";
     }
@@ -2689,6 +2795,18 @@
         return;
       }
 
+      const sugAiBtn = e.target.closest("[data-studio-suggest-ai]");
+      if (sugAiBtn) {
+        sugAiBtn.disabled = true;
+        try {
+          const r = await apiFetch(`/api/studio/${sugAiBtn.dataset.studioSuggestAi}/suggest-ai`, { method: "POST", body: {} });
+          toast(r.message || `Added ${r.added || 0} AI meaning-first picks`);
+          await loadAndRenderStudio();
+        } catch (err) { toast(err.message, true); }
+        finally { sugAiBtn.disabled = false; }
+        return;
+      }
+
       const transBtn = e.target.closest("[data-studio-transcribe]");
       if (transBtn) {
         try {
@@ -2702,8 +2820,8 @@
       const sugBtn = e.target.closest("[data-studio-suggest]");
       if (sugBtn) {
         try {
-          const r = await apiFetch(`/api/studio/${sugBtn.dataset.studioSuggest}/suggest`, { method: "POST", body: { approach: "tight" } });
-          toast(r.message || `Added ${r.added || 0} tight hooks`);
+          const r = await apiFetch(`/api/studio/${sugBtn.dataset.studioSuggest}/suggest`, { method: "POST", body: { approach: "balanced" } });
+          toast(r.message || `Added ${r.added || 0} story-arc hooks`);
           await loadAndRenderStudio();
         } catch (err) { toast(err.message, true); }
         return;
@@ -2718,6 +2836,82 @@
           toast("Source deleted");
           await loadAndRenderStudio();
         } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const hookAngleBtn = e.target.closest("[data-hook-angle]");
+      if (hookAngleBtn && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === hookAngleBtn.dataset.hookAngle);
+        const angle = hookAngleBtn.dataset.angle;
+        const opt = (m?.hook_options || []).find((o) => o.angle === angle);
+        if (!m || !opt) return;
+        try {
+          const { cold_open: _dropStaleCo, ...restMoment } = m;
+          await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, {
+            method: "POST",
+            body: {
+              ...restMoment,
+              selected_hook_angle: opt.angle,
+              on_screen_hook: opt.on_screen_hook,
+              spoken_hook: opt.spoken_hook,
+              hook: opt.on_screen_hook,
+            },
+          });
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const flashBtn = e.target.closest("[data-toggle-flash]");
+      if (flashBtn && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === flashBtn.dataset.toggleFlash);
+        if (!m) return;
+        const hookOpts = Array.isArray(m.hook_options) ? m.hook_options : [];
+        const activeOpt = hookOpts.find((o) => o.angle === m.selected_hook_angle) || hookOpts[0] || null;
+        const sp = m.splice_recommendation || activeOpt?.splice_recommendation || {};
+        const curCo = m.cold_open && typeof m.cold_open === "object" ? m.cold_open : {};
+        const nextOn = !Boolean(curCo.enabled);
+        try {
+          await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, {
+            method: "POST",
+            body: {
+              ...m,
+              cold_open: {
+                enabled: nextOn,
+                cold_open_start: sp.clip_rel_start,
+                cold_open_end: sp.clip_rel_end,
+                teaser_text: m.on_screen_hook || activeOpt?.on_screen_hook || m.hook || "",
+                sfx_style: curCo.sfx_style || "whoosh_snap",
+              },
+            },
+          });
+          toast(nextOn ? "Flash hook splice enabled" : "Flash hook splice disabled (clean cold open)");
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
+      const reframeBtn = e.target.closest("[data-reframe-moment]");
+      if (reframeBtn && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === reframeBtn.dataset.reframeMoment);
+        if (!m) return;
+        reframeBtn.disabled = true;
+        try {
+          const r = await apiFetch(`/api/studio/${state.selectedSourceId}/auto-reframe`, {
+            method: "POST",
+            body: { start: m.start, end: m.end },
+          });
+          await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, {
+            method: "POST",
+            body: { ...m, crop_x: Math.round(Number(r.crop_x ?? 50)) },
+          });
+          toast(`Active speaker centered at ${Math.round(Number(r.crop_x ?? 50))}%`);
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        finally { reframeBtn.disabled = false; }
         return;
       }
 
@@ -2750,6 +2944,10 @@
         const m = (src?.moments || []).find((x) => x.id === rendBtn.dataset.renderMoment);
         if (!m) return;
         const chosenStyle = $("studio-caption-style")?.value || localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
+        const chosenDensity = $("studio-caption-density")?.value || localStorage.getItem("cutvelo_studio_caption_density") || "keywords";
+        const chosenFraming = $("studio-framing-mode")?.value || localStorage.getItem("cutvelo_studio_framing_mode") || "podcast_hybrid";
+        const chosenReframe = $("studio-auto-reframe") ? $("studio-auto-reframe").checked : (localStorage.getItem("cutvelo_studio_auto_reframe") !== "0");
+        const chosenTrim = $("studio-trim-silence") ? $("studio-trim-silence").checked : (localStorage.getItem("cutvelo_studio_trim_silence") === "1");
         try {
           // Auto-save moment as keep behind the scenes (no Keep button needed)
           if (m.feedback !== "keep") {
@@ -2762,8 +2960,11 @@
               editorial_review: true,
               captions: Boolean(src?.transcript_count || src?.cues?.length),
               caption_style: chosenStyle,
+              caption_density: chosenDensity,
+              framing_mode: chosenFraming,
               explicit_caption_style: true,
-              auto_reframe: true,
+              auto_reframe: chosenReframe,
+              trim_silence: chosenTrim && Boolean(src?.transcript_count || src?.cues?.length),
               auto_send_to_library: true,
               fps: 30,
             },
@@ -2870,11 +3071,44 @@
 
       const impFoot = e.target.closest("[data-import-footage]");
       if (impFoot) {
+        const url = impFoot.dataset.importFootage;
+        const campId = impFoot.dataset.campId || "";
         $("modal-campaign").close();
         switchTab("studio");
-        $("studio-url-input").value = impFoot.dataset.importFootage;
-        if (impFoot.dataset.campId) $("studio-campaign-select").value = impFoot.dataset.campId;
-        toast("Footage URL loaded in Studio — tap Import & Prep");
+        $("studio-url-input").value = url;
+        if (campId) $("studio-campaign-select").value = campId;
+        toast("Importing campaign file into Studio automatically…");
+        try {
+          const imp = await apiFetch("/api/studio/sources/import-url", {
+            method: "POST",
+            body: { url, campaign_id: campId || undefined, auto_find: true },
+          });
+          if (imp.id || imp.source_id) state.selectedSourceId = imp.id || imp.source_id;
+          await loadAndRenderStudio();
+        } catch (err) {
+          toast(err.message || "Could not auto-import campaign file", true);
+        }
+        return;
+      }
+
+      const scoutImp = e.target.closest("[data-scout-import]");
+      if (scoutImp) {
+        const url = scoutImp.dataset.scoutImport;
+        scoutImp.disabled = true;
+        try {
+          const imp = await apiFetch("/api/studio/sources/import-url", {
+            method: "POST",
+            body: { url, auto_find: true },
+          });
+          if (imp.id || imp.source_id) state.selectedSourceId = imp.id || imp.source_id;
+          switchTab("studio");
+          toast("Imported Scout clip into Studio — transcribing & analyzing automatically!");
+          await loadAndRenderStudio();
+        } catch (err) {
+          toast(err.message || "Could not import Scout clip", true);
+        } finally {
+          scoutImp.disabled = false;
+        }
         return;
       }
 
@@ -3062,10 +3296,22 @@
       });
     }
 
-    // 2. Persist Studio caption style & Auto-Download Campaign Footage toggle
+    // 2. Persist Studio render settings & Auto-Download Campaign Footage toggle
     document.addEventListener("change", (e) => {
       if (e.target && e.target.id === "studio-caption-style") {
         try { localStorage.setItem("cutvelo_studio_caption_style", e.target.value); } catch {}
+      }
+      if (e.target && e.target.id === "studio-caption-density") {
+        try { localStorage.setItem("cutvelo_studio_caption_density", e.target.value); } catch {}
+      }
+      if (e.target && e.target.id === "studio-framing-mode") {
+        try { localStorage.setItem("cutvelo_studio_framing_mode", e.target.value); } catch {}
+      }
+      if (e.target && e.target.id === "studio-auto-reframe") {
+        try { localStorage.setItem("cutvelo_studio_auto_reframe", e.target.checked ? "1" : "0"); } catch {}
+      }
+      if (e.target && e.target.id === "studio-trim-silence") {
+        try { localStorage.setItem("cutvelo_studio_trim_silence", e.target.checked ? "1" : "0"); } catch {}
       }
       if (e.target && (e.target.id === "set-auto-dl-campaign" || e.target.matches("[data-toggle-auto-dl]"))) {
         const on = Boolean(e.target.checked);
@@ -3602,6 +3848,109 @@
       }
     }
 
+    async function loadTransitionLibrary() {
+      const sumEl = $("montage-trans-summary");
+      const listEl = $("montage-trans-list");
+      if (!sumEl || !listEl) return;
+      try {
+        const res = await apiFetch("/api/transitions");
+        const items = res.items || [];
+        const activeCnt = items.filter((it) => it.enabled !== false).length;
+        const shCnt = items.filter((it) => it.kind === "camera_shift" && it.enabled !== false).length;
+        const trCnt = activeCnt - shCnt;
+        sumEl.textContent = `${activeCnt} active (${trCnt} transitions · ${shCnt} camera shifts) — randomly placed on audio beats/energy`;
+        listEl.innerHTML = items.map((it) => {
+          const on = it.enabled !== false;
+          const isCustom = !it.builtin;
+          const badge = it.kind === "camera_shift" ? "🎥" : "⚡";
+          return `
+            <span class="trans-chip ${on ? "enabled" : ""}" data-trans-toggle="${esc(it.id)}" title="${esc(it.energy || "mid")} energy · click to toggle">
+              <span>${badge} ${esc(it.name || it.id)}</span>
+              <span class="muted" style="font-size:10px">${esc(String(it.energy || "mid").toUpperCase())}</span>
+              ${isCustom ? `<span class="trans-del" data-trans-del="${esc(it.id)}" title="Delete custom item">×</span>` : ""}
+            </span>`;
+        }).join("");
+      } catch (err) {
+        sumEl.textContent = "Could not load transition library";
+      }
+    }
+
+    $("montage-trans-toggle-form")?.addEventListener("click", () => {
+      const w = $("montage-trans-add-wrap");
+      if (w) w.hidden = !w.hidden;
+    });
+
+    $("montage-trans-pack-btn")?.addEventListener("click", async () => {
+      const btn = $("montage-trans-pack-btn");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch("/api/transitions/download-pack", { method: "POST", body: {} });
+        toast(`Built-in transition pack ready (${(res.items || []).length} total items)`);
+        await loadTransitionLibrary();
+      } catch (err) { toast(err.message || "Could not download pack", true); }
+      finally { btn.disabled = false; }
+    });
+
+    $("montage-trans-import-btn")?.addEventListener("click", async () => {
+      const url = ($("montage-trans-url")?.value || "").trim();
+      if (!url) { toast("Paste a transition clip URL first", true); return; }
+      const btn = $("montage-trans-import-btn");
+      btn.disabled = true;
+      try {
+        await apiFetch("/api/transitions/import-url", {
+          method: "POST",
+          body: { url, energy: $("montage-trans-url-energy")?.value || "drop" },
+        });
+        $("montage-trans-url").value = "";
+        toast("Transition overlay imported & added to adaptive library!");
+        await loadTransitionLibrary();
+      } catch (err) { toast(err.message || "Could not import transition URL", true); }
+      finally { btn.disabled = false; }
+    });
+
+    $("montage-shift-record-btn")?.addEventListener("click", async () => {
+      const name = ($("montage-shift-name")?.value || "").trim();
+      if (!name) { toast("Give your camera shift a name first", true); return; }
+      const btn = $("montage-shift-record-btn");
+      btn.disabled = true;
+      try {
+        await apiFetch("/api/transitions/record", {
+          method: "POST",
+          body: {
+            name,
+            energy: $("montage-shift-energy")?.value || "drop",
+            zoom_start: parseFloat($("montage-shift-z1")?.value) || 1.14,
+            zoom_end: parseFloat($("montage-shift-z2")?.value) || 1.02,
+            shake_px: parseFloat($("montage-shift-shake")?.value) || 14,
+            flash: ($("montage-shift-energy")?.value || "drop") === "drop" ? 0.25 : 0.08,
+          },
+        });
+        $("montage-shift-name").value = "";
+        toast(`Recorded camera shift "${name}" into adaptive library!`);
+        await loadTransitionLibrary();
+      } catch (err) { toast(err.message || "Could not record camera shift", true); }
+      finally { btn.disabled = false; }
+    });
+
+    $("montage-trans-list")?.addEventListener("click", async (e) => {
+      const del = e.target.closest("[data-trans-del]");
+      if (del) {
+        e.stopPropagation();
+        try {
+          await apiFetch(`/api/transitions/${encodeURIComponent(del.dataset.transDel)}`, { method: "DELETE" });
+          await loadTransitionLibrary();
+        } catch (err) { toast(err.message || "Could not delete item", true); }
+        return;
+      }
+      const tog = e.target.closest("[data-trans-toggle]");
+      if (tog) {
+        try {
+          await apiFetch(`/api/transitions/${encodeURIComponent(tog.dataset.transToggle)}/toggle`, { method: "POST", body: {} });
+          await loadTransitionLibrary();
+        } catch (err) { toast(err.message || "Could not toggle item", true); }
+      }
+    });
+
     async function openMontageModal() {
       $("montage-error").hidden = true;
       $("montage-ai-status").hidden = true;
@@ -3614,6 +3963,7 @@
       montageState.selectedShotIdx = -1;
       renderStoryboard();
       if (!$("modal-montage").open) $("modal-montage").showModal();
+      loadTransitionLibrary();
       try {
         const [srcRes, musRes] = await Promise.all([
           apiFetch("/api/montage/sources"),
@@ -3820,8 +4170,10 @@
       box.hidden = false;
       box.innerHTML = items.slice(0, 10).map((it) => {
         const picked = montageState.influences.some((x) => x.url === it.url);
+        const isEx = it.source === "campaign_example" || Boolean(it.is_campaign_example);
         return `
-          <div style="min-width:170px;max-width:170px;border:1px solid ${picked ? "var(--accent)" : "var(--border)"};border-radius:10px;overflow:hidden;background:var(--surface);flex-shrink:0;display:flex;flex-direction:column">
+          <div style="min-width:170px;max-width:170px;border:1px solid ${picked ? "var(--accent)" : "var(--border)"};border-radius:10px;overflow:hidden;background:var(--surface);flex-shrink:0;display:flex;flex-direction:column;position:relative">
+            ${isEx ? `<span class="tag-pill example" style="position:absolute;top:6px;left:6px;z-index:2;font-size:9.5px;padding:1px 6px">EXAMPLE</span>` : ""}
             ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" style="width:100%;height:96px;object-fit:cover">` : ""}
             <div style="padding:8px;display:flex;flex-direction:column;gap:6px;flex:1">
               <div style="font-size:11.5px;font-weight:600;line-height:1.25;max-height:2.5em;overflow:hidden">${esc(it.title || "Viral Edit")}</div>
@@ -3913,6 +4265,9 @@
         if (plan.caption_style && $("montage-caption-select").querySelector(`option[value="${plan.caption_style}"]`)) {
           $("montage-caption-select").value = plan.caption_style;
         }
+        if (plan.caption_density && $("montage-caption-density")?.querySelector(`option[value="${plan.caption_density}"]`)) {
+          $("montage-caption-density").value = plan.caption_density;
+        }
         if (plan.aspect_mode && $("montage-aspect-mode")?.querySelector(`option[value="${plan.aspect_mode}"]`)) {
           $("montage-aspect-mode").value = plan.aspect_mode;
         }
@@ -3925,7 +4280,7 @@
           $("montage-hook-end").value = Number(plan.dialogue_intro.end || 4).toFixed(1);
         }
         if (plan.channel_tag) $("montage-tag-text").value = plan.channel_tag;
-        stEl.textContent = `✓ AI Director planned ${(plan.shots || []).length} shot(s) · Style: ${plan.style || "viral_glow_loop"}${res.vision_used ? " · 👁 Gemini Vision analyzed frames" : ""}`;
+        stEl.textContent = `✓ AI Director planned ${(plan.shots || []).length} shot(s) · Style: ${plan.style || "adaptive_dynamic"}${res.vision_used ? " · 👁 Gemini Vision analyzed frames" : ""}`;
         const sum = $("montage-plan-summary");
         sum.innerHTML = `<strong style="font-size:12.5px">AI Director Plan</strong><div class="muted" style="font-size:12px;margin-top:4px">${esc(plan.reasoning || plan.title || "Ready to render beat-synced montage.")}</div>`;
         sum.hidden = false;
@@ -3986,6 +4341,8 @@
           shots,
           track_id: trackId,
           aspect_mode: $("montage-aspect-mode")?.value || "full_916",
+          caption_density: $("montage-caption-density")?.value || "keywords",
+          use_adaptive_transitions: $("montage-adaptive-on") ? $("montage-adaptive-on").checked : true,
           keep_hook_speech: useDlg,
           burn_hook_transcript: useDlg,
           snap_hook_to_dialogue: useDlg,

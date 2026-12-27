@@ -2452,3 +2452,148 @@ dialog.modal::backdrop {
 @keyframes cvColUp{from{transform:translateY(0)}to{transform:translateY(-50%)}}
 @keyframes cvColDown{from{transform:translateY(-50%)}to{transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.cv-col{animation:none}}
+
+/* ---------- Studio v3 Parity: Render Bar, Scout Playbook, 3-Angle Hook Picker & Transition Library ---------- */
+.studio-render-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  align-items: end;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  margin-top: 12px;
+}
+.studio-render-checks {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: 6px;
+}
+.scout-playbook-card {
+  background: rgba(110, 231, 183, 0.06);
+  border: 1px solid rgba(110, 231, 183, 0.34);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.scout-playbook-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+.scout-playbook-summary {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.hook-angles-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.hook-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.hook-angle-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.hook-angle-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.hook-angle-chip.active {
+  background: rgba(182, 232, 107, 0.16);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.spoken-hook-line {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.4;
+}
+.splice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.splice-toggle {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.splice-toggle.on {
+  border-color: var(--accent);
+  background: rgba(110, 231, 183, 0.16);
+  color: var(--accent);
+}
+.tag-pill.example {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+.tag-pill.blended {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.trans-lib-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+.trans-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.trans-chip.enabled {
+  border-color: var(--accent);
+  background: rgba(182, 232, 107, 0.12);
+  color: var(--text);
+}
+.trans-chip .trans-del {
+  color: var(--danger);
+  font-weight: 800;
+  margin-left: 2px;
+}
+
