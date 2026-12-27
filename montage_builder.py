@@ -1269,6 +1269,8 @@ def _shot_video_filter(
     transition_out: str = "",
     shot_fx: str = "",
     speed_override: float | None = None,
+    camera_shift: dict | None = None,
+    adaptive_grade: tuple[str, float] | None = None,
 ) -> tuple[str, bool]:
     """Build Studio HDR-Enhanced FFmpeg video filter for Act 1 hook or Act 2 shots.
     Every preset applies AMD CAS Contrast-Adaptive Sharpening + HDR dynamic-range tone curve +
@@ -1285,7 +1287,44 @@ def _shot_video_filter(
         is_hook=is_hook,
     )
 
-    if style_id == "viral_glow_loop":
+    if style_id == "adaptive_dynamic":
+        # Non-template Adaptive Engine: auto-calibrated high-contrast grade + audio-accustomed camera shifts
+        from transition_engine import compile_camera_shift_filter
+        fw = (out_w // 2) * 2
+        fh = (out_h // 2) * 2
+        if camera_shift and not is_hook:
+            frame_op, shift_fx = compile_camera_shift_filter(camera_shift, fw, fh, shot_dur)
+        else:
+            if is_hook:
+                zw = (int(round(fw * 1.08)) // 2) * 2
+                zh = (int(round(fh * 1.08)) // 2) * 2
+                z_d = round(max(0.5, shot_dur), 3)
+                frame_op = (
+                    f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop=w='max(2,trunc({fw}*(1.06-0.06*min(t/{z_d:.3f},1))/2)*2)':"
+                    f"h='max(2,trunc({fh}*(1.06-0.06*min(t/{z_d:.3f},1))/2)*2)':"
+                    f"x='(iw-ow)/2':y='(ih-oh)/2',scale={fw}:{fh}:flags=lanczos,setsar=1"
+                )
+            else:
+                frame_op = f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1"
+            shift_fx = []
+        grade_str, bloom_op = adaptive_grade or (
+            "cas=0.58,curves=master='0/0 0.15/0.07 0.50/0.51 0.82/0.92 1/1',"
+            "eq=contrast=1.22:saturation=1.18:brightness=0.008:gamma=1.02,unsharp=5:5:0.78:5:5:0.0",
+            0.30,
+        )
+        all_fx = list(shift_fx) + [f for f in micro_fx if f not in shift_fx]
+        if is_hook and shot_dur > 0.45:
+            imp_a = round(max(0.10, shot_dur - 0.085), 3)
+            all_fx.append(f"rgbashift=rh=-9:bh=9:enable='gte(t,{imp_a:.3f})'")
+        fx_tail = ("," + ",".join(all_fx)) if all_fx else ""
+        base = (
+            f"{frame_op},{grade_str},"
+            f"split=2[adb][adh];[adh]scale=iw/4:ih/4:flags=fast_bilinear,lutyuv=y='if(gt(val,155),(val-155)*2.2,0)':u=128:v=128,gblur=sigma=5.0,scale={fw}:{fh}:flags=bilinear[adg];"
+            f"[adb][adg]blend=c0_mode=screen:c0_opacity={bloom_op:.2f}:c1_mode=normal:c2_mode=normal{fx_tail},vignette=PI/4.6"
+        )
+        use_fc = True
+    elif style_id == "viral_glow_loop":
         # High-contrast luminous HDR light-bloom + chromatic drop impact + randomized whip/box/flash FX!
         fw = (out_w // 2) * 2
         fh = (out_h // 2) * 2
@@ -1612,6 +1651,7 @@ def render_montage(
     aspect_mode: str = "full_916",
     keep_hook_speech: bool = True,
     burn_hook_transcript: bool = True,
+    caption_density: str | None = None,
     snap_hook_to_dialogue: bool = False,
     channel_tag: str = "",
     channel_tag_mode: str = "both",
@@ -1627,13 +1667,16 @@ def render_montage(
                 pass
 
     ffmpeg = _ffmpeg()
-    style_id = str(style or "hopecore_cinema").strip().lower()
+    style_id = str(style or "adaptive_dynamic").strip().lower()
     if style_id not in VALID_MONTAGE_STYLES:
         raise ValueError("Choose a valid Montage style.")
+    eff_cap_density = str(caption_density or ("keywords" if style_id == "adaptive_dynamic" else "full")).strip().lower()
+    if eff_cap_density not in ("full", "keywords"):
+        eff_cap_density = "keywords" if style_id == "adaptive_dynamic" else "full"
     eff_aspect = str(aspect_mode or "full_916").strip().lower()
     if eff_aspect not in ("full_916", "cinema_43"):
         eff_aspect = "full_916"
-    cap_style = str(hook_caption_style or ("doom_editorial" if style_id == "noisy_cinema" else "cinema_serif")).strip().lower()
+    cap_style = str(hook_caption_style or ("doom_editorial" if style_id in ("noisy_cinema", "adaptive_dynamic") else "cinema_serif")).strip().lower()
     clean_tag = re.sub(r"[^\x20-\x7E]", "", str(channel_tag or "")).strip()[:28]
     tag_mode = str(channel_tag_mode or "both").strip().lower()
     if tag_mode not in ("both", "in_video", "end_card", "off"):
@@ -1802,7 +1845,11 @@ def render_montage(
                 dt_font = font_for_style(cap_style)
                 if dt_font and dt_font.is_file():
                     cap_end_t = min(float(hook_src["duration"]), actual_h_start + h_dur - 0.08)
-                    v_cues = reveal_cues(hook_cues, actual_h_start, cap_end_t, preserve_case=(cap_style in MIXED_CASE_STYLES))
+                    if eff_cap_density == "keywords":
+                        from caption_styles import keyword_cues
+                        v_cues = keyword_cues(hook_cues, actual_h_start, cap_end_t, preserve_case=(cap_style in MIXED_CASE_STYLES))
+                    else:
+                        v_cues = reveal_cues(hook_cues, actual_h_start, cap_end_t, preserve_case=(cap_style in MIXED_CASE_STYLES))
                     if v_cues:
                         if low_ram_environment() or len(v_cues) > 36:
                             ass_file = td / "hook_captions.ass"
@@ -1865,8 +1912,36 @@ def render_montage(
         resolved_shots = jittered
 
         n_transitions = len(resolved_shots) + (1 if is_viral_loop else 0)
-        edit_transitions = _pick_randomized_transitions(style_id, n_transitions, rng=rng)
-        shot_fx_plan = _pick_randomized_shot_fx(style_id, len(resolved_shots), rng=rng)
+        adaptive_plan = None
+        adaptive_grade = None
+        camera_shift_plan: list[dict | None] = [None] * len(resolved_shots)
+        overlay_plan: list[dict | None] = [None] * len(resolved_shots)
+        if style_id == "adaptive_dynamic":
+            from transition_engine import (
+                analyze_audio_cut_energies,
+                build_adaptive_grade_filter,
+                plan_adaptive_sequence,
+                profile_clip_visuals,
+            )
+            prog(10, "Analyzing background audio beats & clip lighting...")
+            cut_offsets = []
+            acc_t = h_dur
+            for _, _, sd_i in resolved_shots:
+                cut_offsets.append(round(acc_t, 3))
+                acc_t += sd_i
+            audio_src_for_energy = track_path if (track_path is not None and track_path.is_file()) else Path(hook_src["path"])
+            audio_seek = max(0.0, float(eff_song_drop) - h_dur) if (track_path is not None and eff_song_drop >= h_dur) else 0.0
+            cut_energies = analyze_audio_cut_energies(audio_src_for_energy, audio_seek, cut_offsets, total_dur=acc_t)
+            vis_profile = profile_clip_visuals(resolved_shots)
+            adaptive_grade = build_adaptive_grade_filter(vis_profile)
+            adaptive_plan = plan_adaptive_sequence(data_dir, cut_energies, len(resolved_shots), rng=rng)
+            edit_transitions = adaptive_plan["transitions"]
+            camera_shift_plan = adaptive_plan["shifts"]
+            overlay_plan = adaptive_plan["overlays"]
+            shot_fx_plan = ["clean"] * len(resolved_shots)
+        else:
+            edit_transitions = _pick_randomized_transitions(style_id, n_transitions, rng=rng)
+            shot_fx_plan = _pick_randomized_shot_fx(style_id, len(resolved_shots), rng=rng)
         speed_plan = [
             round(rng.uniform(0.68, 0.80) if (i % 2 == 0 or rng.random() < 0.45) else rng.uniform(1.24, 1.40), 3)
             for i in range(len(resolved_shots))
@@ -1895,8 +1970,9 @@ def render_montage(
             part_specs.append((p0, h_dur))
         else:
             intro_label = (
-                "Rendering high-contrast luminous intro..." if is_viral_loop
-                else ("Rendering raw -> electric whiplash intro..." if is_electric_amv else "Rendering Act 1 speech hook...")
+                "Rendering adaptive high-contrast intro..." if style_id == "adaptive_dynamic"
+                else ("Rendering high-contrast luminous intro..." if is_viral_loop
+                      else ("Rendering raw -> electric whiplash intro..." if is_electric_amv else "Rendering Act 1 speech hook..."))
             )
             prog(12, intro_label)
             h_render_dur = round(h_dur + xf_dur, 3)
@@ -1905,10 +1981,11 @@ def render_montage(
             hook_vf, use_fc_hook = _shot_video_filter(
                 style_id, hook_src["width"], hook_src["height"], out_w, out_h, fps,
                 seg_idx=0, is_hook=True,
-                fade_in=(0.0 if style_id in ("viral_glow_loop", "electric_flash_amv", "noisy_cinema", "aura_blackout") else 0.35),
+                fade_in=(0.0 if style_id in ("adaptive_dynamic", "viral_glow_loop", "electric_flash_amv", "noisy_cinema", "aura_blackout") else 0.35),
                 shot_dur=h_render_dur,
                 aspect_mode=eff_aspect,
                 transition_out=(edit_transitions[0] if edit_transitions else ""),
+                adaptive_grade=adaptive_grade,
             )
             if hook_dt_filters:
                 hook_vf = hook_vf + "," + ",".join(hook_dt_filters) + ",format=yuv420p"
@@ -1925,8 +2002,8 @@ def render_montage(
                 if cap_png:
                     fade_out_c = max(0.3, round(cap_dur - 0.25, 3))
                     cmd0 += ["-loop", "1", "-i", str(cap_png["path"])]
-                    cap_st = 0.0 if style_id in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv") else 0.12
-                    cap_in = 0.05 if style_id in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv") else 0.20
+                    cap_st = 0.0 if style_id in ("adaptive_dynamic", "noisy_cinema", "viral_glow_loop", "electric_flash_amv") else 0.12
+                    cap_in = 0.05 if style_id in ("adaptive_dynamic", "noisy_cinema", "viral_glow_loop", "electric_flash_amv") else 0.20
                     fc_parts0.append(
                         f"[{in_idx0}:v]format=rgba,trim=0:{cap_dur + 0.15:.3f},setpts=PTS-STARTPTS,"
                         f"fade=t=in:st={cap_st:.2f}:d={cap_in:.2f}:alpha=1,fade=t=out:st={fade_out_c:.3f}:d=0.25:alpha=1[hcap]"
@@ -1955,15 +2032,15 @@ def render_montage(
             parts.append(p0)
             part_specs.append((p0, h_render_dur))
 
-        # 2. Render Act 2 beat-synced shots with randomized AE micro-FX across all presets
+        # 2. Render Act 2 beat-synced shots with adaptive camera shifts & downloaded/recorded VFX overlays
         n_shots = len(resolved_shots)
         for idx, (src_obj, s0, sd) in enumerate(resolved_shots):
             pct = 18 + int((idx / max(1, n_shots)) * 58)
-            prog(pct, f"Rendering HDR shot {idx + 1}/{n_shots}...")
+            prog(pct, f"Rendering adaptive shot {idx + 1}/{n_shots}..." if style_id == "adaptive_dynamic" else f"Rendering HDR shot {idx + 1}/{n_shots}...")
             pi = td / f"part_{idx + 1:03d}.mp4"
             is_last = idx == n_shots - 1
             # Ending Rule: NO slow fade-out on seamless loops OR hard-cut blackout AMV!
-            want_fade_out = is_last and style_id not in ("noisy_cinema", "viral_glow_loop", "electric_flash_amv")
+            want_fade_out = is_last and style_id not in ("adaptive_dynamic", "noisy_cinema", "viral_glow_loop", "electric_flash_amv")
             has_trailing_xf = (not is_last) or is_viral_loop
             render_sd = round(sd + (xf_dur if has_trailing_xf else 0.0), 3)
             if s0 + render_sd > src_obj["duration"]:
@@ -1972,6 +2049,8 @@ def render_montage(
             tr_out = edit_transitions[idx + 1] if (has_trailing_xf and (idx + 1) < len(edit_transitions)) else ""
             fx_i = shot_fx_plan[idx] if idx < len(shot_fx_plan) else ""
             spd_i = speed_plan[idx] if idx < len(speed_plan) else None
+            cam_shift_i = camera_shift_plan[idx] if idx < len(camera_shift_plan) else None
+            ov_item_i = overlay_plan[idx] if idx < len(overlay_plan) else None
             vf_i, use_fc_i = _shot_video_filter(
                 style_id, src_obj["width"], src_obj["height"], out_w, out_h, fps,
                 seg_idx=(0 if (is_last and style_id == "noisy_cinema") else idx),
@@ -1984,6 +2063,8 @@ def render_montage(
                 transition_out=tr_out,
                 shot_fx=fx_i,
                 speed_override=spd_i,
+                camera_shift=cam_shift_i,
+                adaptive_grade=adaptive_grade,
             )
             read_dur = round(render_sd * 1.50, 3) if style_id in ("square_cinema", "velocity_drop") else round(render_sd + 0.14, 3)
             cmd_i = [
@@ -1992,10 +2073,27 @@ def render_montage(
             ]
             want_end_card = is_last and (end_png is not None) and (not is_viral_loop) and (not is_electric_amv)
             shot_wm = None if use_xfade else wm_png
-            if shot_wm or want_end_card:
-                fc_pi = [f"[0:v]{vf_i}[vs0]"]
+            has_vfx_ov = bool(ov_item_i and Path(str(ov_item_i.get("file_path") or "")).is_file())
+            if shot_wm or want_end_card or has_vfx_ov:
+                fc_pi = [f"[0:v]{vf_i},format=yuv420p[vs0]"]
                 cur_s = "[vs0]"
                 in_si = 1
+                if has_vfx_ov:
+                    ov_dur = min(render_sd, float(ov_item_i.get("duration") or 0.35))
+                    ov_mode = str(ov_item_i.get("blend_mode") or "screen")
+                    ov_op = max(0.15, min(0.95, float(ov_item_i.get("opacity") or 0.55)))
+                    cmd_i += ["-i", str(ov_item_i["file_path"])]
+                    fc_pi.append(
+                        f"[{in_si}:v]scale={out_w}:{out_h}:flags=bilinear,fps={fps},format=yuv420p,"
+                        f"tpad=stop_mode=add:stop_duration={max(0.05, render_sd):.3f}:color=black,"
+                        f"trim=0:{render_sd:.3f},setpts=PTS-STARTPTS[vfxov]"
+                    )
+                    fc_pi.append(
+                        f"{cur_s}[vfxov]blend=all_mode={ov_mode}:all_opacity={ov_op:.2f}:"
+                        f"enable='lt(t,{ov_dur:.3f})':shortest=1[vsov]"
+                    )
+                    cur_s = "[vsov]"
+                    in_si += 1
                 if shot_wm:
                     cmd_i += ["-loop", "1", "-i", str(shot_wm["path"])]
                     fc_pi.append(f"{cur_s}[{in_si}:v]overlay=0:0:shortest=1[vs1]")
@@ -2136,7 +2234,7 @@ def render_montage(
             delay_f = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
             hook_gain = round(hook_mvol / 100.0, 4)
             drop_gain = round(edit_mvol / 100.0, 4)
-            if style_id in ("noisy_cinema", "viral_glow_loop"):
+            if style_id in ("adaptive_dynamic", "noisy_cinema", "viral_glow_loop"):
                 # Crisp full-energy seamless-loop song mix (micro 0.05s tail de-click so TikTok/Reels loops cleanly!)
                 full_g = min(1.18, max(0.90, drop_gain))
                 if hook_a_idx is not None:
@@ -2248,6 +2346,8 @@ def render_montage(
         "track_name": (track.get("title") or track.get("name")) if track else None,
         "isolate_vocals": bool(isolate_vocals),
         "hook_caption": clean_cap,
+        "caption_density": eff_caption_density,
+        "adaptive_summary": (adaptive_plan.get("summary") or "") if adaptive_plan else "",
         "channel_tag": clean_tag,
         "channel_tag_mode": tag_mode,
     }
@@ -2286,11 +2386,12 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
         hook_ref = body.get("hook_source") or {}
         montage_refs = body.get("montage_sources") or []
         track_id = str(body.get("track_id") or "").strip() or None
-        style_id = str(body.get("style") or "hopecore_cinema").strip().lower()
+        style_id = str(body.get("style") or "adaptive_dynamic").strip().lower()
         default_n = (
-            14 if style_id == "viral_glow_loop"
-            else (16 if style_id in ("electric_flash_amv", "noisy_cinema", "square_cinema", "velocity_drop")
-                  else (11 if style_id == "beauty_reflection" else 18))
+            15 if style_id == "adaptive_dynamic"
+            else (14 if style_id == "viral_glow_loop"
+                  else (16 if style_id in ("electric_flash_amv", "noisy_cinema", "square_cinema", "velocity_drop")
+                        else (11 if style_id == "beauty_reflection" else 18)))
         )
         target_shots = int(body.get("target_shots") or default_n)
         seed_offset = int(body.get("seed_offset") or 0)
@@ -2310,8 +2411,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
 
         song_info = None
         beat_sec = (
-            0.43 if style_id == "electric_flash_amv"
-            else (0.48 if style_id == "viral_glow_loop"
+            0.48 if style_id in ("adaptive_dynamic", "viral_glow_loop")
+            else (0.43 if style_id == "electric_flash_amv"
                   else (0.52 if style_id == "noisy_cinema"
                         else (1.20 if style_id == "beauty_reflection" else 0.50)))
         )
@@ -2325,8 +2426,8 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                     beat_sec = 1.20
                 elif style_id == "electric_flash_amv":
                     beat_sec = round(max(0.38, min(0.48, 60.0 / max(115.0, min(160.0, bpm)))), 3)
-                elif style_id in ("noisy_cinema", "viral_glow_loop"):
-                    beat_sec = round(max(0.40, min(0.54, 60.0 / max(95.0, min(160.0, bpm)))), 3)
+                elif style_id in ("adaptive_dynamic", "noisy_cinema", "viral_glow_loop"):
+                    beat_sec = round(max(0.40, min(0.56, 60.0 / max(95.0, min(160.0, bpm)))), 3)
                 else:
                     beat_sec = round(max(0.38, min(0.75, 60.0 / max(75.0, min(160.0, bpm)))), 3)
                 song_info = {
@@ -2382,7 +2483,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
             update(4, "Preparing sources...")
             hook_ref = payload.get("hook_source") or {}
             shots = payload.get("shots") or []
-            style_id = str(payload.get("style") or "hopecore_cinema").strip().lower()
+            style_id = str(payload.get("style") or "adaptive_dynamic").strip().lower()
             track_id = str(payload.get("track_id") or "").strip() or None
             pacing_mode = str(payload.get("pacing_mode") or ("major_drops" if style_id == "noisy_cinema" else "rapid_beats")).strip().lower()
 
@@ -2428,6 +2529,7 @@ def install_montage(app, store, data: Path, persist_clip, public_clip, vault=Non
                 aspect_mode=str(payload.get("aspect_mode") or "full_916"),
                 keep_hook_speech=True if payload.get("keep_hook_speech") is None else bool(payload.get("keep_hook_speech")),
                 burn_hook_transcript=True if payload.get("burn_hook_transcript") is None else bool(payload.get("burn_hook_transcript")),
+                caption_density=payload.get("caption_density"),
                 snap_hook_to_dialogue=bool(payload.get("snap_hook_to_dialogue")),
                 channel_tag=str(
                     payload.get("channel_tag")

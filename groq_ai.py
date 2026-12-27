@@ -708,6 +708,7 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
         "Translate their request into a strict CutVelo Montage Builder JSON plan using ONLY the available sources, tracks, and styles below.\n\n"
         "CUTVELO DIRECTOR RULES:\n"
         "- Choose the best matching preset style:\n"
+        "  * 'adaptive_dynamic' (RECOMMENDED DEFAULT for clean high-contrast dynamic edits): template-minimal adaptive engine that analyzes the music's real bass/beat hits and each clip's brightness/contrast, then randomly places audio-synced transitions, recorded camera shifts, and downloaded VFX overlays with sparse punchy keyword captions\n"
         "  * 'viral_glow_loop': high-contrast luminous light-bloom edits (Gojo / JJK / anime / hype edits with chromatic & manga impact hits, randomized swipe-up/down, box-expand & split-slice transitions & true seamless end-to-start infinite loop)\n"
         "  * 'electric_flash_amv': Kashimo / JJK / hard AE anime edits (raw intro -> electric silver/cyan-violet grade whiplash, typewriter pill caption + giant center impact word, milky white exposure flash decays, box-expand insets, manga ink hits, randomized swipes & hard blackout reverb outro)\n"
         "  * 'hopecore_cinema': emotional/nostalgic anime edits (Gojo & Geto, Naruto, sunlit golden-hour bloom, dialogue → beat drop)\n"

@@ -2990,6 +2990,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     install_studio(app, store, data, import_studio_export, vault=vault)
     from montage_builder import install_montage
     install_montage(app, store, data, persist, public, vault=vault)
+    from transition_engine import install_transitions
+    install_transitions(app, store, data)
     from user_auth import install_user_auth
     install_user_auth(app, store)
 

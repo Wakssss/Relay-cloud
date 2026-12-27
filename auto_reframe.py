@@ -293,3 +293,89 @@ def dynamic_crop_filter(width, height, keyframes, default_crop_x=50, shots=None,
         expr = f"if(lt(t,{t1:.2f}),{seg},{expr})"
     expr = f"if(lt(t,{pts[0][0]:.2f}),{pts[0][1]/100:.4f},{expr})"
     return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}:'(iw-ow)*({expr})':(ih-oh)/2,setsar=1"
+
+
+def detect_burned_edge_text(video_path, start, end):
+    """Detect high-contrast burned-in text/graphics near the left/right edges of a landscape video
+    that would get sliced in half by a 9:16 center crop (e.g. podcast side captions/watermarks)."""
+    duration = max(0.5, float(end) - float(start))
+    w, h = 240, 135
+    n_samples = min(10, max(4, int(round(duration / 2.2))))
+    fps = max(0.35, min(1.5, n_samples / duration))
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-threads", "1",
+        "-ss", f"{float(start):.3f}", "-i", str(video_path),
+        "-t", f"{duration:.3f}",
+        "-vf", f"fps={fps:.3f},scale={w}:{h}",
+        "-frames:v", "10",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=25,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except Exception:
+        return {"has_edge_text": False, "edge_score": 0.0, "reason": ""}
+
+    frame_bytes = w * h * 3
+    raw = proc.stdout if proc.returncode == 0 else b""
+    count = len(raw) // frame_bytes
+    if count < 2:
+        return {"has_edge_text": False, "edge_score": 0.0, "reason": ""}
+
+    # A 9:16 center crop of 16:9 keeps only the middle ~31.6% of width (x in [34%, 66%]).
+    # Inspect the boundary bands [18%..36%] and [64%..82%] in the caption/graphic zone (y in [12%..92%])
+    # where burned-in subtitles or side callouts get clipped in half.
+    y0, y1 = int(h * 0.12), int(h * 0.92)
+    l0, l1 = int(w * 0.16), int(w * 0.36)
+    r0, r1 = int(w * 0.64), int(w * 0.84)
+
+    hit_frames = 0
+    scores = []
+    for i in range(count):
+        buf = raw[i * frame_bytes : (i + 1) * frame_bytes]
+        rgb = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3)).astype(np.float32)
+        rr, gg, bb = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+        gray = 0.299 * rr + 0.587 * gg + 0.114 * bb
+        gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+        gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
+        sharp = (gx + gy) > 68.0
+
+        # Text/captions are typically bright white/yellow/cyan high-contrast glyphs with sharp outlines
+        bright_white = (rr > 215) & (gg > 215) & (bb > 200)
+        bright_yellow = (rr > 210) & (gg > 185) & (bb < 115)
+        vivid_accent = ((np.maximum(np.maximum(rr, gg), bb) - np.minimum(np.minimum(rr, gg), bb)) > 110) & (gray > 145)
+        glyph_px = sharp & (bright_white | bright_yellow | vivid_accent)
+
+        # Look for concentrated horizontal text rows in the left/right crop-seam bands
+        band_scores = []
+        for x0, x1 in ((l0, l1), (r0, r1)):
+            sub = glyph_px[y0:y1, x0:x1]
+            # Count rows that have multiple crisp glyph strokes (typical of text lines, not smooth bokeh/lights)
+            row_hits = sub.sum(axis=1)
+            text_rows = int((row_hits >= 3).sum())
+            density = float(sub.mean())
+            if text_rows >= 4 and density >= 0.012:
+                band_scores.append(density * 100.0 + text_rows * 0.25)
+            else:
+                band_scores.append(0.0)
+
+        frame_score = max(band_scores)
+        scores.append(frame_score)
+        if frame_score >= 2.2:
+            hit_frames += 1
+
+    ratio = hit_frames / max(1, count)
+    avg_score = round(float(np.mean(scores)), 2) if scores else 0.0
+    has_text = ratio >= 0.35 or (hit_frames >= 3 and avg_score >= 2.0)
+    return {
+        "has_edge_text": bool(has_text),
+        "edge_score": avg_score,
+        "hit_ratio": round(ratio, 2),
+        "reason": "Detected pre-existing text/graphics near the 9:16 crop edges — auto-switched to Full Screen + Blended Background." if has_text else "",
+    }
+

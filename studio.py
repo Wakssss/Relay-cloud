@@ -655,9 +655,30 @@ def render_pair(source, moment, folder, with_captions=True):
         width,height=quality['width'],quality['height']
         canvas_scale=width/1080
         (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
+        framing_mode = str(moment.get('framing_mode') or 'auto').strip().lower()
+        if framing_mode not in ('auto', 'fit', 'crop'):
+            framing_mode = 'auto'
+        edge_text_note = None
+        if framing_mode == 'fit' or (plan and plan.get('layout') == 'fit'):
+            moment['render_variant'] = 'fit'
+            use_split_screen = False
+        elif framing_mode == 'auto' and src_w > src_h and src_w >= 640 and not use_split_screen:
+            try:
+                from auto_reframe import detect_burned_edge_text
+                edge_res = detect_burned_edge_text(source['video'], moment['start'], moment['end'])
+                if edge_res.get('has_edge_text'):
+                    moment['render_variant'] = 'fit'
+                    edge_text_note = edge_res.get('reason') or "Pre-existing side text detected — auto-switched to Full Screen + Blended Background."
+            except Exception:
+                pass
+        is_fit_render = (moment.get('render_variant') == 'fit') or bool(plan and plan.get('layout') == 'fit')
+
         mini_edit_cfg = moment.get('mini_edit') if isinstance(moment.get('mini_edit'), dict) and moment.get('mini_edit', {}).get('enabled') else None
         if mini_edit_cfg and mini_edit_cfg.get('pure_no_captions'):
             with_captions = False
+        caption_density = str(moment.get('caption_density') or 'full').strip().lower()
+        if caption_density not in ('full', 'keywords'):
+            caption_density = 'full'
         cues = caption_cues(source.get("cues", []), moment["start"], moment["end"]) if with_captions else []
         if mini_edit_cfg and mini_edit_cfg.get('hide_captions_after_drop', True) and isinstance(mini_edit_cfg.get('drop_time'), (int, float)):
             cutoff = max(0.5, float(mini_edit_cfg['drop_time']) - 0.04)
@@ -678,7 +699,11 @@ def render_pair(source, moment, folder, with_captions=True):
                     text=lambda items:''.join(''.join(c['text'].split()) for c in items)
                     if text(recovered)==text(caption_source):caption_source=recovered
                 except (OSError,ValueError,KeyError,TypeError):pass
-        visual_cues=reveal_cues(caption_source,moment['start'],moment['end'],preserve_case=(style in MIXED_CASE_STYLES)) if with_captions and style in DYNAMIC_STYLES else cues
+        if with_captions and caption_density == 'keywords':
+            from caption_styles import keyword_cues
+            visual_cues = keyword_cues(caption_source, moment['start'], moment['end'], preserve_case=(style in MIXED_CASE_STYLES))
+        else:
+            visual_cues=reveal_cues(caption_source,moment['start'],moment['end'],preserve_case=(style in MIXED_CASE_STYLES)) if with_captions and style in DYNAMIC_STYLES else cues
         if mini_edit_cfg and mini_edit_cfg.get('hide_captions_after_drop', True) and isinstance(mini_edit_cfg.get('drop_time'), (int, float)):
             cutoff = max(0.5, float(mini_edit_cfg['drop_time']) - 0.04)
             visual_cues = [dict(c, end=min(float(c['end']), cutoff)) for c in visual_cues if float(c['start']) < cutoff - 0.05]
@@ -686,17 +711,27 @@ def render_pair(source, moment, folder, with_captions=True):
             import textwrap
             visual_cues=[dict(c,text=textwrap.fill(c['text'],width=38,break_long_words=False)) for c in visual_cues]
 
+        # On blended full-screen renders of landscape sources, place CutVelo captions in the lower ambient zone
+        # so they never collide with captions already baked into the original video.
+        fit_caption_y = 0.80 if (is_fit_render and src_w > src_h) else None
+
         caption_filter = []
-        if cues:
+        if visual_cues:
             font = font_for_style(style)
             if not font:
                 raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
             shutil.copyfile(font, folder / "caption-font.ttf")
-            if low_ram_cloud:
+            if low_ram_cloud or is_fit_render:
                 # Single libass filter (~12 MB RAM) instead of 60-130 chained drawtext filters (~200-300 MB RAM)
                 from caption_styles import build_ass_captions
                 ass_text = build_ass_captions(
-                    visual_cues, style, width, height, moment=moment, use_split_screen=use_split_screen
+                    visual_cues,
+                    style,
+                    width,
+                    height,
+                    moment=moment,
+                    use_split_screen=use_split_screen,
+                    y_ratio_override=fit_caption_y,
                 )
                 (folder / "captions.ass").write_text(ass_text, encoding="utf-8")
                 caption_filter.append("subtitles=captions.ass:fontsdir=.")
@@ -742,12 +777,14 @@ def render_pair(source, moment, folder, with_captions=True):
         warnings = []
         if silence_note:
             warnings.append(silence_note)
+        if edge_text_note:
+            warnings.append(edge_text_note)
         crop_x = float(moment.get('crop_x', 50))
         crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
         has_wide_shots = False
-        auto_reframe_on = moment.get('auto_reframe') is True or (
+        auto_reframe_on = (not is_fit_render) and (moment.get('auto_reframe') is True or (
             moment.get('auto_reframe') is not False and src_w > src_h and src_w >= 640 and not use_split_screen
-        )
+        ))
         if auto_reframe_on and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
             from auto_reframe import analyze_crop, dynamic_crop_filter
             reframe = analyze_crop(source['video'], moment['start'], moment['end'])
@@ -768,8 +805,10 @@ def render_pair(source, moment, folder, with_captions=True):
         bw, bh = max(90, (width // 4) // 2 * 2), max(160, (height // 4) // 2 * 2)
         fitted = (
             f"[0:v]split=2[bg][fg];"
-            f"[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=bilinear,crop={bw}:{bh},gblur=sigma=6,scale={width}:{height}:flags=bilinear[blur];"
-            f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease[front];"
+            f"[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=bilinear,crop={bw}:{bh},"
+            f"gblur=sigma=14,eq=brightness=-0.16:saturation=1.10,scale={width}:{height}:flags=bilinear[blur];"
+            f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"vignette=PI/6:eval=init[front];"
             f"[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
         )
         if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
@@ -2419,13 +2458,28 @@ def install_studio(app, store, data, import_export, vault=None):
             export['moment']['zoom_blocked']=not zoom_allowed(source.get('campaign'))
             export['moment']['zoom_block_reason']=zoom_block_reason(source.get('campaign'))
             export['moment']['sfx']=validate_events(moment.get('sfx',[]) if body.get('sound_effects') is True else [],snapped_dur,sound_catalog(),source.get('campaign'))
+            req_framing = str(body.get('framing_mode') or 'auto').strip().lower()
+            if req_framing not in ('auto', 'fit', 'crop'):
+                req_framing = 'auto'
+            export['moment']['framing_mode'] = req_framing
+            req_cap_density = str(body.get('caption_density') or 'full').strip().lower()
+            if req_cap_density not in ('full', 'keywords'):
+                req_cap_density = 'full'
+            export['moment']['caption_density'] = req_cap_density
+
             if source.get('campaign'):
                 export['campaign']=source['campaign']
                 export['variants']=['fit'] if source['campaign']['layout']=='fit' else ['crop','fit']
             auto_send = bool(body.get('auto_send_to_library'))
-            if (low_ram or (os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send)) and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
-                export['moment'].setdefault('render_variant', 'crop')
+            if req_framing == 'fit':
+                export['moment']['render_variant'] = 'fit'
+                export['variants'] = ['fit']
+            elif req_framing == 'crop' and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+                export['moment']['render_variant'] = 'crop'
                 export['variants'] = ['crop']
+            elif (low_ram or (os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send)) and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+                # Leave render_variant unset in 'auto' mode so render_pair can auto-pick 'fit' if burned-in edge text is detected.
+                export['variants'] = ['crop', 'fit']
             if body.get('caption_style') in ALL_STYLES and body.get('explicit_caption_style'):
                 export['moment']['caption_style'] = body['caption_style']
             send_platforms = body.get('platforms') if isinstance(body.get('platforms'), list) else store.settings().get('platforms', ['youtube', 'instagram'])
@@ -2442,6 +2496,9 @@ def install_studio(app, store, data, import_export, vault=None):
                     latest=get(id);entry=next(e for e in latest["exports"] if e["id"]==export["id"])
                     entry.update(progress_pct=42,progress_stage=("Rendering Short + Hook Mini-Edit..." if me_enabled else f"Rendering {export['fps']}fps Short..."));save(latest)
                 warnings=render_pair(source,export['moment'],folder,with_captions)
+                rendered_v = [v for v in (export['moment'].get('rendered_variants') or []) if (folder / f"{v}.mp4").is_file()]
+                if rendered_v:
+                    export['variants'] = rendered_v
                 me_done = export['moment'].get('mini_edit_result')
                 if me_done:
                     export['mini_edit'] = me_done
@@ -2452,6 +2509,11 @@ def install_studio(app, store, data, import_export, vault=None):
                         entry.update(progress_pct=88,progress_stage="Auto-dropping into Video Library...");save(latest)
                     pref_variant = (export.get('variants') or ['crop'])[0]
                     out_mp4 = folder / f"{pref_variant}.mp4"
+                    if not out_mp4.is_file():
+                        alt = 'fit' if pref_variant == 'crop' else 'crop'
+                        if (folder / f"{alt}.mp4").is_file():
+                            pref_variant = alt
+                            out_mp4 = folder / f"{alt}.mp4"
                     if out_mp4.is_file():
                         prov = {'source_id': source['id'], 'moment_id': export['moment']['id'], 'export_id': export['id'], 'variant': pref_variant}
                         if export.get('campaign'):
@@ -2469,6 +2531,7 @@ def install_studio(app, store, data, import_export, vault=None):
                         latest['facecam'] = source['facecam']
                     if export.get('mini_edit'):
                         entry['mini_edit'] = export['mini_edit']
+                    entry['variants'] = export.get('variants') or entry.get('variants') or ['crop']
                     entry.update(state="ready",warnings=warnings,progress_pct=100,progress_stage="Done")
                     if auto_clip_id:
                         entry['sent_clip_id'] = auto_clip_id

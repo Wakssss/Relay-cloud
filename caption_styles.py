@@ -171,6 +171,120 @@ def reveal_cues(cues, start, end, preserve_case=False):
     return events
 
 
+_KEYWORD_STOPWORDS = frozenset({
+    "a", "an", "the", "and", "or", "but", "if", "then", "else", "so", "because", "as",
+    "of", "in", "on", "at", "to", "for", "from", "by", "with", "about", "into", "over",
+    "is", "am", "are", "was", "were", "be", "been", "being", "have", "has", "had", "do",
+    "does", "did", "will", "would", "could", "should", "can", "may", "might", "must",
+    "i", "me", "my", "we", "us", "our", "you", "your", "he", "him", "his", "she", "her",
+    "it", "its", "they", "them", "their", "this", "that", "these", "those", "there", "here",
+    "just", "really", "very", "like", "um", "uh", "uhh", "umm", "yeah", "yep", "nah",
+    "okay", "ok", "well", "actually", "literally", "basically", "honestly", "mean", "know",
+    "think", "going", "gonna", "wanna", "gotta", "kind", "sort", "thing", "things", "stuff",
+    "get", "got", "make", "made", "come", "came", "take", "took", "say", "said", "says",
+    "one", "some", "any", "all", "even", "also", "still", "when", "what", "which", "who",
+    "how", "why", "where", "than", "then", "now", "right", "way", "out", "up", "down",
+})
+
+
+def keyword_cues(cues, start, end, preserve_case=False, min_gap=1.35, max_pops=8):
+    """Extract only sparse, punchy 1-3 word keyword captions (no filler/empty words) spaced cleanly across the clip."""
+    clip_len = max(0.2, float(end) - float(start))
+    raw_words = []
+    for cue in cues or []:
+        if cue['end'] <= start or cue['start'] >= end:
+            continue
+        has_word_times = bool(cue.get('words'))
+        for seg in cue.get('words') or [cue]:
+            toks = str(seg.get('text') or seg.get('word') or '').split()
+            if not toks:
+                continue
+            for i, tok in enumerate(toks):
+                a = seg['start'] + (seg['end'] - seg['start']) * i / len(toks)
+                b = seg['start'] + (seg['end'] - seg['start']) * (i + 1) / len(toks)
+                if b <= start or a >= end:
+                    continue
+                ov = min(end, b) - max(start, a)
+                w_span = max(0.02, b - a)
+                w_mid = 0.5 * (a + b)
+                if has_word_times and not (ov >= 0.03 and (ov / w_span >= 0.35 or (start <= w_mid <= end))):
+                    continue
+                raw_words.append({
+                    'start': max(0.0, a - start),
+                    'end': min(clip_len, b - start),
+                    'text': tok,
+                    'core': re.sub(r"[^\w%$+\-']+", "", tok).casefold(),
+                })
+
+    if not raw_words:
+        return []
+    raw_words.sort(key=lambda w: (w['start'], w['end']))
+
+    def _word_impact(w):
+        core = w['core']
+        raw = w['text']
+        if not core or len(core) <= 1:
+            return 0.0
+        if core in _KEYWORD_STOPWORDS:
+            return 0.0
+        score = 1.0
+        if re.search(r"\d", core) or "%" in raw or "$" in raw:
+            score += 3.2  # Numbers/stats ("10X", "100%", "$50K") always pop
+        if len(core) >= 6:
+            score += 1.0
+        if raw.endswith(("!", "?")):
+            score += 1.4
+        if raw[:1].isupper() and len(core) >= 3:
+            score += 0.6
+        return score
+
+    # Build short 1-2 word impactful candidates around peak words
+    candidates = []
+    n = len(raw_words)
+    for i, w in enumerate(raw_words):
+        sc = _word_impact(w)
+        if sc <= 0.0:
+            continue
+        grp = [w]
+        total_sc = sc
+        # Pair with immediately following high-impact word (e.g. "10X RISK", "COLD PLUNGE", "NEVER STOP")
+        if i + 1 < n and (raw_words[i + 1]['start'] - w['end']) <= 0.28:
+            sc_next = _word_impact(raw_words[i + 1])
+            if sc_next >= 1.0 and len(w['text']) + len(raw_words[i + 1]['text']) <= 16:
+                grp.append(raw_words[i + 1])
+                total_sc += sc_next * 0.85
+        txt = " ".join(x['text'].strip(".,;:") for x in grp).strip()
+        if not txt:
+            continue
+        if not preserve_case:
+            txt = txt.upper()
+        st = round(grp[0]['start'], 3)
+        en = round(min(clip_len, max(grp[-1]['end'] + 0.30, st + 0.75), st + 1.25), 3)
+        if en > st + 0.15:
+            candidates.append({
+                'start': st,
+                'end': en,
+                'text': txt,
+                'active_text': grp[-1]['text'].strip(".,;:").upper() if not preserve_case else grp[-1]['text'].strip(".,;:"),
+                'prefix': (grp[0]['text'].strip(".,;:").upper() + " ") if (len(grp) > 1 and not preserve_case) else ((grp[0]['text'].strip(".,;:") + " ") if len(grp) > 1 else ""),
+                'score': total_sc,
+                'estimated': False,
+            })
+
+    # Greedily select top non-overlapping keyword pops spaced by min_gap
+    cap_pops = max(3, min(max_pops, int(round(clip_len / 2.6))))
+    candidates.sort(key=lambda c: (-c['score'], c['start']))
+    chosen = []
+    for cand in candidates:
+        if any(not (cand['end'] + min_gap <= ex['start'] or cand['start'] >= ex['end'] + min_gap) for ex in chosen):
+            continue
+        chosen.append({k: v for k, v in cand.items() if k != 'score'})
+        if len(chosen) >= cap_pops:
+            break
+    chosen.sort(key=lambda c: c['start'])
+    return chosen
+
+
 def _tag_palette(style: str) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int], tuple[int, int, int, int]]:
     """Return (glow_rgba, fg_rgba, stroke_rgba) matching the edit's caption style."""
     st = str(style or '').strip().lower()
@@ -352,6 +466,7 @@ def build_ass_captions(
     height: int,
     moment: dict | None = None,
     use_split_screen: bool = False,
+    y_ratio_override: float | None = None,
 ) -> str:
     """Generate a single ASS subtitle script matching CutVelo's caption styles (1 libass filter vs 100+ drawtext)."""
     st = str(style or 'clean_reveal').strip().lower()
@@ -389,6 +504,9 @@ def build_ass_captions(
         y_ratio = float(moment.get('caption_y', 72 if use_split_screen else 58.33)) / 100.0
         active_col = None
         box_on, box_alpha = True, 0.45
+
+    if y_ratio_override is not None:
+        y_ratio = max(0.18, min(0.88, float(y_ratio_override)))
 
     primary = _ass_color(base_col, 0)
     outline_col = _ass_color('black', 20)
