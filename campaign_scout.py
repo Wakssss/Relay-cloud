@@ -160,9 +160,16 @@ def crawl_campaign_files(detail_payload):
             if kind == "frameio":
                 frameio_shares.append(url)
                 continue
+            is_social_short = (
+                (kind == "instagram" and bool(re.match(r"^/(?:reel|reels)/", parsed.path or "", re.I)))
+                or (kind == "tiktok" and _is_importable_source_url(url, kind))
+                or (kind == "youtube" and bool(re.match(r"^/shorts/", parsed.path or "", re.I)))
+            )
             files.append({
                 "url": url,
                 "kind": kind,
+                "role": "scout_example" if is_social_short else "master",
+                "is_scout_example": is_social_short,
                 "label": label or url,
                 "importable": _is_importable_source_url(url, kind),
             })
@@ -209,11 +216,13 @@ def crawl_campaign_files(detail_payload):
         # Masters sit at the front of the file list so 1-tap auto-pull picks full episodes first
         files = expanded_frameio + files
 
-    # Expand public Google Drive folders so individual source MP4/MOV files have 1-tap Import buttons
+    # Expand public Google Drive folders so individual master videos & Scout example shorts are cleanly separated
     if drive_folders:
         try:
             from campaign_sources import _gdrive_folder_entries
             budget = {"folders": 0}
+            drive_masters = []
+            drive_examples = []
             added_videos = 0
             for fid in drive_folders[:3]:
                 for ent in _gdrive_folder_entries(fid, budget=budget):
@@ -221,17 +230,26 @@ def crawl_campaign_files(detail_payload):
                     if not u or u in seen:
                         continue
                     seen.add(u)
-                    files.append({
+                    is_ex = bool(ent.get("is_scout_example") or ent.get("role") == "scout_example")
+                    row = {
                         "url": u,
-                        "kind": "drive",
+                        "kind": "scout_example" if is_ex else "drive",
+                        "role": "scout_example" if is_ex else "master",
+                        "is_scout_example": is_ex,
+                        "folder_name": ent.get("folder_name") or "",
                         "label": ent.get("title") or ent.get("filename") or u,
                         "importable": True,
-                    })
+                    }
+                    if is_ex:
+                        drive_examples.append(row)
+                    else:
+                        drive_masters.append(row)
                     added_videos += 1
-                    if added_videos >= 25:
+                    if added_videos >= 35:
                         break
-                if added_videos >= 25:
+                if added_videos >= 35:
                     break
+            files = drive_masters + files + drive_examples
         except Exception:
             pass
 

@@ -88,11 +88,34 @@ def _extract_urls(plan):
     return list(dict.fromkeys(u.rstrip(".,;:") for u in found))
 
 
+_SCOUT_EXAMPLE_NAME_RE = re.compile(
+    r"(?:snapinsta|ssstik|snaptik|savetik|igdownloader|example|sample|reference|inspo|inspiration|"
+    r"ref_clip|short_ref|reel_example|viral_example|winning_clip|model_clip|demo_clip)",
+    re.I,
+)
+_SCOUT_EXAMPLE_FOLDER_RE = re.compile(
+    r"(?:^|[\s/_\-])(?:examples?|samples?|references?|inspo|inspiration|shorts?|reels?|tiktoks?|"
+    r"winning[\s_\-]*clips?|viral[\s_\-]*clips?|demo[\s_\-]*clips?)(?:$|[\s/_\-])",
+    re.I,
+)
+
+
+def classify_campaign_video_role(name: str, folder_name: str = "", filesize: int = 0, has_large_master: bool = False) -> str:
+    """Classify a campaign-provided video file as 'scout_example' (reference short) or 'master' (full source)."""
+    n_txt = str(name or "").strip()
+    f_txt = str(folder_name or "").strip()
+    if _SCOUT_EXAMPLE_NAME_RE.search(n_txt) or _SCOUT_EXAMPLE_FOLDER_RE.search(f_txt):
+        return "scout_example"
+    if has_large_master and filesize and 0 < int(filesize) < 35 * 1024 * 1024:
+        return "scout_example"
+    return "master"
+
+
 def _gdrive_folder_entries(folder_id, prefix="", depth=0, budget=None):
-    """Read a public Google Drive folder via embeddedfolderview (up to 2 levels deep)."""
+    """Read a public Google Drive folder via embeddedfolderview (up to 3 levels deep), separating masters from Scout example shorts."""
     if budget is None:
         budget = {"folders": 0}
-    if depth > 2 or budget["folders"] >= 8:
+    if depth > 3 or budget["folders"] >= 14:
         return []
     budget["folders"] += 1
     url = f"https://drive.google.com/embeddedfolderview?id={folder_id}#list"
@@ -118,16 +141,23 @@ def _gdrive_folder_entries(folder_id, prefix="", depth=0, budget=None):
         if kind == "drive/folders":
             items.extend(_gdrive_folder_entries(item_id, prefix=label, depth=depth + 1, budget=budget))
         elif title.lower().endswith(VIDEO_EXTS):
+            role = classify_campaign_video_role(title, folder_name=prefix)
+            is_ex = role == "scout_example"
             items.append({
                 "id": f"gdrive:{item_id}",
-                "title": label,
+                "title": f"Scout Example · {label}" if is_ex else label,
                 "filename": title if title.lower().endswith(".mp4") else Path(title).stem + ".mp4",
                 "kind": "gdrive_file",
+                "role": role,
+                "is_scout_example": is_ex,
+                "folder_name": prefix,
                 "file_id": item_id,
                 "url": f"https://drive.google.com/file/d/{item_id}/view",
                 "downloadable": True,
-                "note": "Google Drive public video",
+                "note": "Scout example short (Google Drive)" if is_ex else "Google Drive public video",
             })
+    if depth == 0:
+        items.sort(key=lambda it: (0 if it.get("role") != "scout_example" else 1, it.get("title") or ""))
     return items
 
 
@@ -650,12 +680,6 @@ def _trim_downloaded_file(path, start_sec, end_sec):
         tmp.unlink(missing_ok=True)
 
 
-_SCOUT_EXAMPLE_NAME_RE = re.compile(
-    r"(?:snapinsta|ssstik|snaptik|savetik|igdownloader|example|sample|reference|ref_clip|short_ref|reel_example)",
-    re.I,
-)
-
-
 def _fmt_bytes(size):
     try:
         val = float(size)
@@ -774,9 +798,12 @@ def _list_frameio_share_assets(url, max_depth=4, max_assets=60):
             tname = n.get("__typename")
             nid = str(n.get("id") or "").strip()
             name = str(n.get("name") or "").strip()
-            if tname == "FolderAsset" and nid and nid not in visited_folders:
+            if tname in ("FolderAsset", "VersionStack") and nid and nid not in visited_folders:
                 visited_folders.add(nid)
-                _walk(nid, name or folder_name, depth + 1)
+                try:
+                    _walk(nid, name or folder_name, depth + 1)
+                except Exception:
+                    pass
             elif tname == "VideoAsset" and nid:
                 dl_url = _frameio_pick_download_url(n.get("media") or {})
                 if not dl_url:
@@ -805,15 +832,18 @@ def _list_frameio_share_assets(url, max_depth=4, max_assets=60):
     has_large_master = any(c["filesize"] >= 100 * 1024 * 1024 for c in collected)
     example_counter = 0
     for c in collected:
-        is_example_name = bool(_SCOUT_EXAMPLE_NAME_RE.search(c["name"]) or _SCOUT_EXAMPLE_NAME_RE.search(c["folder_name"]))
-        is_small_short = has_large_master and 0 < c["filesize"] < 35 * 1024 * 1024
-        if is_example_name or is_small_short:
+        role = classify_campaign_video_role(
+            c["name"],
+            folder_name=c["folder_name"],
+            filesize=c["filesize"],
+            has_large_master=has_large_master,
+        )
+        c["role"] = role
+        if role == "scout_example":
             example_counter += 1
-            c["role"] = "scout_example"
             ctx = c["folder_name"] or c["share_name"] or "Campaign"
             c["display_title"] = f"Scout Example Short #{example_counter} ({ctx[:36]})"
         else:
-            c["role"] = "master"
             c["display_title"] = Path(c["name"]).stem if c["name"].lower().endswith(VIDEO_EXTS) else c["name"]
 
     # Masters first (largest first so multi-hour full episodes sit at the top), then Scout example shorts
