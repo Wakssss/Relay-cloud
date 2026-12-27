@@ -277,9 +277,12 @@ def record_camera_shift(data_dir: Path, payload: dict) -> dict:
     if energy not in VALID_ENERGIES:
         energy = "high"
 
-    def _f(key: str, default: float, lo: float, hi: float) -> float:
+    def _f(key: str, default: float, lo: float, hi: float, alias: str | None = None) -> float:
+        raw = payload.get(key)
+        if raw is None and alias:
+            raw = payload.get(alias)
         try:
-            v = float(payload.get(key) if payload.get(key) is not None else default)
+            v = float(raw if raw is not None else default)
         except (TypeError, ValueError):
             v = default
         return round(max(lo, min(hi, v)), 3)
@@ -293,8 +296,8 @@ def record_camera_shift(data_dir: Path, payload: dict) -> dict:
         "zoom_end": _f("zoom_end", 1.00, 1.0, 1.32),
         "pan_x": _f("pan_x", 0.0, -0.14, 0.14),
         "pan_y": _f("pan_y", 0.0, -0.14, 0.14),
-        "shake_px": _f("shake_px", 8.0, 0.0, 18.0),
-        "flash": _f("flash", 0.18, 0.0, 0.55),
+        "shake_px": _f("shake_px", 8.0, 0.0, 18.0, alias="shake_amp"),
+        "flash": _f("flash", 0.18, 0.0, 0.55, alias="flash_peak"),
         "chromatic": int(round(_f("chromatic", 6.0, 0.0, 18.0))),
         "blur_px": int(round(_f("blur_px", 10.0, 0.0, 24.0))),
         "duration": _f("duration", 0.18, 0.08, 0.60),

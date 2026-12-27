@@ -46,9 +46,18 @@ from mini_edit import (
 
 MONTAGE_STYLES = [
     {
+        "id": "adaptive_dynamic",
+        "name": "Adaptive Engine · Auto-Shift",
+        "badge": "Default · Audio-Synced",
+        "summary": "Template-minimal high-contrast engine: analyzes your audio's real drops & each clip's tone, then randomly places downloaded VFX transitions & recorded camera shifts with clean keyword captions.",
+        "default_hook_music_vol": 32,
+        "default_music_vol": 114,
+        "default_shots": 15,
+    },
+    {
         "id": "viral_glow_loop",
         "name": "Viral Glow Loop",
-        "badge": "New · Seamless Loop",
+        "badge": "Seamless Loop",
         "summary": "High-contrast luminous HDR light bloom, chromatic & manga impact hits, randomized swipe-up/down, box-expand & split-slice transitions & true end-to-start infinite loop.",
         "default_hook_music_vol": 55,
         "default_music_vol": 115,
@@ -2346,7 +2355,7 @@ def render_montage(
         "track_name": (track.get("title") or track.get("name")) if track else None,
         "isolate_vocals": bool(isolate_vocals),
         "hook_caption": clean_cap,
-        "caption_density": eff_caption_density,
+        "caption_density": eff_cap_density,
         "adaptive_summary": (adaptive_plan.get("summary") or "") if adaptive_plan else "",
         "channel_tag": clean_tag,
         "channel_tag_mode": tag_mode,

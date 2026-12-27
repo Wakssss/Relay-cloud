@@ -282,6 +282,24 @@ def keyword_cues(cues, start, end, preserve_case=False, min_gap=1.35, max_pops=8
         if len(chosen) >= cap_pops:
             break
     chosen.sort(key=lambda c: c['start'])
+    if not chosen and raw_words:
+        # Short clip containing only common words: keep 1-2 longest words so enabled captions never go totally blank
+        fb = max(raw_words, key=lambda w: (len(w['core']), -w['start']))
+        txt = fb['text'].strip(".,;:")
+        if txt:
+            if not preserve_case:
+                txt = txt.upper()
+            st = round(fb['start'], 3)
+            en = round(min(clip_len, max(fb['end'] + 0.30, st + 0.75), st + 1.25), 3)
+            if en > st + 0.15:
+                chosen.append({
+                    'start': st,
+                    'end': en,
+                    'text': txt,
+                    'active_text': txt,
+                    'prefix': '',
+                    'estimated': False,
+                })
     return chosen
 
 

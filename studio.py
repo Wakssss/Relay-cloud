@@ -593,6 +593,7 @@ def render_pair(source, moment, folder, with_captions=True):
     trimmed_path = None
     original_audio = None
     # Detect facecam on the ORIGINAL source before silence-trim replaces video/duration.
+    orig_moment = moment
     plan = source.get('campaign')
     src_w = int(source.get('info', {}).get('width', 0) or 0)
     src_h = int(source.get('info', {}).get('height', 0) or 0)
@@ -927,9 +928,13 @@ def render_pair(source, moment, folder, with_captions=True):
             except Exception:
                 hook_banner_filter = ""
 
-        variants=(("crop", crop_base+tail+hook_banner_filter+overlay_filter+"[out]"), ("fit", fitted+tail+overlay_filter+"[out]"))
+        variants=(("crop", crop_base+tail+hook_banner_filter+overlay_filter+"[out]"), ("fit", fitted+tail+hook_banner_filter+overlay_filter+"[out]"))
         if plan and plan.get('layout')=='fit':variants=variants[1:]
+        if not moment.get('render_variant') and low_ram_cloud and len(variants) > 1:
+            moment['render_variant'] = 'crop'
         if moment.get('render_variant'):variants=tuple((name,graph) for name,graph in variants if name==moment['render_variant'])
+        orig_moment['render_variant'] = moment.get('render_variant')
+        orig_moment['rendered_variants'] = [name for name, _ in variants]
         cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
         for variant, graph in variants:
             if events or music:graph+=';'+audio_graph(events,moment['end']-moment['start'],source['info']['audio'],music)
@@ -1012,6 +1017,7 @@ def render_pair(source, moment, folder, with_captions=True):
                     clip_start=moment['start'],
                 )
                 moment['mini_edit_result'] = me_meta
+                orig_moment['mini_edit_result'] = me_meta
                 warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
             raw_co = moment.get('cold_open')
             co_explicitly_off = (raw_co is False) or (isinstance(raw_co, dict) and raw_co.get('enabled') is False)
@@ -1041,6 +1047,7 @@ def render_pair(source, moment, folder, with_captions=True):
                     )
                     pre_co.unlink(missing_ok=True)
                     moment['cold_open_result'] = co_meta
+                    orig_moment['cold_open_result'] = co_meta
                     warnings.append(f"{variant}: Auto Climax Cold-Open Flash ({co_meta['cold_open_duration']:.1f}s + {co_meta['sfx_style']}) baked into 0.0s.")
                 except Exception as exc:
                     warnings.append(f"{variant}: Auto Climax Cold-Open skipped ({str(exc)[:100]}).")
@@ -2760,10 +2767,14 @@ def install_studio(app, store, data, import_export, vault=None):
                         latest.update(state='ready', error='')
                         save(latest)
                 else:
-                    warnings = render_pair(snapshot, moment_snap, root / id / export_id, with_captions)
+                    out_dir = root / id / export_id
+                    warnings = render_pair(snapshot, moment_snap, out_dir, with_captions)
+                    rendered_v = [v for v in (moment_snap.get('rendered_variants') or []) if (out_dir / f"{v}.mp4").is_file()]
                     with lock:
                         latest = get(id)
                         saved = next(e for e in latest['exports'] if e['id'] == export_id)
+                        if rendered_v:
+                            saved['variants'] = rendered_v
                         saved.update(state='ready', error='', warnings=warnings, progress_pct=100, progress_stage='Done')
                         latest.update(state='ready', error='')
                         save(latest)
