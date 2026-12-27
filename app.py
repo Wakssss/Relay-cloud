@@ -610,7 +610,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 else:
                     ensure_compatible(clip["video"])
                 clip["info"] = probe(clip["video"])
-                # Generate AI titles BEFORE thumbnail rendering so cover_text matches the chosen AI title.
+                # Non-fatal enrichment steps: never mark a valid, playable video as INVALID if AI/cover/backup hiccups.
                 try:
                     from groq_ai import get_ai_settings as _ai_settings, suggest_titles_unified as _ai_titles
                     _ast = _ai_settings(vault)
@@ -618,40 +618,59 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                         ai_res = _ai_titles(vault, clip, clip.get("library_transcript") or [])
                         if ai_res.get("options"):
                             clip["title_options"] = ai_res["options"]
-                except Exception:
-                    pass
-                if clip.get("origin") == "clip-studio" and clip.get("title_options"):
-                    best = clip["title_options"][0].get("title", "").strip()
-                    if best:
-                        from title_suggestions import make_cover_headline
-                        from studio_campaign import apply_campaign_hashtags
-                        old_title = (clip["metadata"].get("youtube_title") or "").strip()
-                        clip["metadata"]["title"] = best
-                        clip["metadata"]["youtube_title"] = best
-                        clip["metadata"]["cover_text"] = make_cover_headline(best, 56)
-                        if old_title and old_title != best:
-                            for f in ("description", "instagram_title", "tiktok_title"):
-                                val = clip["metadata"].get(f, "")
-                                if val.startswith(old_title):
-                                    clip["metadata"][f] = best + val[len(old_title):]
-                        plan = (clip.get("studio_provenance") or {}).get("campaign")
-                        if plan:
-                            clip["metadata"] = apply_campaign_hashtags(clip["metadata"], plan)
-                        else:
-                            # Keep non-campaign Shorts description as lowercase hashtags & Instagram as title + up to 3 hashtags next to it.
-                            from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
-                            yt_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("youtube_hashtags", []))
-                            ig_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("instagram_hashtags", [])[:INSTAGRAM_MAX_HASHTAGS])
-                            if yt_tags:
-                                clip["metadata"]["youtube_description"] = yt_tags
-                            if ig_tags:
-                                clip["metadata"]["instagram_title"] = sanitize_instagram_caption(f"{best} {ig_tags}".strip(), INSTAGRAM_MAX_HASHTAGS)
-                from thumbnail_selection import generate_thumbnail
-                clip.update(generate_thumbnail(clip, store, vault=vault))
+                except Exception as exc:
+                    app.logger.warning("prepare AI titles skipped for %s: %s", id, exc)
+                try:
+                    if clip.get("origin") == "clip-studio" and clip.get("title_options"):
+                        best = clip["title_options"][0].get("title", "").strip()
+                        if best:
+                            from title_suggestions import make_cover_headline
+                            from studio_campaign import apply_campaign_hashtags
+                            old_title = (clip["metadata"].get("youtube_title") or "").strip()
+                            clip["metadata"]["title"] = best
+                            clip["metadata"]["youtube_title"] = best
+                            clip["metadata"]["cover_text"] = make_cover_headline(best, 56)
+                            if old_title and old_title != best:
+                                for f in ("description", "instagram_title", "tiktok_title"):
+                                    val = clip["metadata"].get(f, "")
+                                    if val.startswith(old_title):
+                                        clip["metadata"][f] = best + val[len(old_title):]
+                            plan = (clip.get("studio_provenance") or {}).get("campaign")
+                            if plan:
+                                clip["metadata"] = apply_campaign_hashtags(clip["metadata"], plan)
+                            else:
+                                # Keep non-campaign Shorts description as lowercase hashtags & Instagram as title + up to 3 hashtags next to it.
+                                from content import sanitize_instagram_caption, INSTAGRAM_MAX_HASHTAGS
+                                yt_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("youtube_hashtags", []))
+                                ig_tags = " ".join("#" + str(t).lstrip("#").lower() for t in clip["metadata"].get("instagram_hashtags", [])[:INSTAGRAM_MAX_HASHTAGS])
+                                if yt_tags:
+                                    clip["metadata"]["youtube_description"] = yt_tags
+                                if ig_tags:
+                                    clip["metadata"]["instagram_title"] = sanitize_instagram_caption(f"{best} {ig_tags}".strip(), INSTAGRAM_MAX_HASHTAGS)
+                except Exception as exc:
+                    app.logger.warning("prepare metadata enrichment skipped for %s: %s", id, exc)
+                try:
+                    from thumbnail_selection import generate_thumbnail
+                    clip.update(generate_thumbnail(clip, store, vault=vault))
+                except Exception as exc:
+                    app.logger.warning("prepare thumbnail generation fallback for %s: %s", id, exc)
+                    try:
+                        clip_dir = Path(clip["video"]).parent
+                        if not (clip_dir / "cover.jpg").is_file():
+                            ct = make_cover(clip["video"], clip_dir, clip["info"], "")
+                            clip["cover"] = str(clip_dir / "cover.jpg")
+                            clip["cover_time"] = ct
+                    except Exception:
+                        pass
                 clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip["platforms"] else "manual_ready"
+                clip["error"] = ""
                 persist(clip)
-                drive_sync.enqueue_clip_backup(clip["id"])
+                try:
+                    drive_sync.enqueue_clip_backup(clip["id"])
+                except Exception as exc:
+                    app.logger.warning("drive backup enqueue skipped for %s: %s", id, exc)
             except Exception as exc:
+                app.logger.exception("prepare failed for clip %s", id)
                 clip.update(
                     state="invalid",
                     error=str(exc)
@@ -665,6 +684,15 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     # Recover interrupted local preparation, but never repeat an uncertain external submission.
     for clip in store.clips():
+        if (
+            clip.get("state") == "invalid"
+            and "Video preparation failed" in str(clip.get("error") or "")
+            and Path(str(clip.get("video") or "")).is_file()
+            and float((clip.get("info") or {}).get("duration") or 0) > 0
+        ):
+            clip["state"] = ("scheduled" if clip.get("scheduled_at") else "ready") if clip.get("platforms") else "manual_ready"
+            clip["error"] = ""
+            persist(clip)
         if not clip.get("backend"):
             if clip["state"] in ("ready", "blocked", "preparing", "invalid"):
                 clip["backend"] = "direct"
