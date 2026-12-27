@@ -139,7 +139,7 @@ def _format_transcript(cues, max_chars=24000):
     return "\n".join(lines)
 
 
-def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, filename="", scout_refs=None):
+def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, filename="", scout_refs=None, audio_energy=None):
     """Ask Gemini to pick up to 5 high-retention moments grounded in the transcript and live Scout references."""
     if not cues:
         raise ValueError("Transcribe or import an SRT first before using Gemini AI suggestions.")
@@ -160,6 +160,7 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, file
         excluded=excluded,
         filename=filename,
         scout_refs=scout_refs,
+        audio_energy=audio_energy,
         provider_label=f"Gemini AI ({cfg['model']})",
         editing_approach="gemini_ai",
         max_chunk_chars=26000,

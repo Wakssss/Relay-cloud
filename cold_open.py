@@ -329,8 +329,8 @@ def apply_cold_open_to_file(
     else:
         co_start = max(1.5, min(dur - 1.2, float(cold_open_start)))
         co_end = max(co_start + 1.0, min(dur - 0.08, float(cold_open_end)))
-        if co_end - co_start > 1.85:
-            co_end = co_start + 1.6
+        if co_end - co_start > 2.65:
+            co_end = co_start + 2.4
     co_dur = round(co_end - co_start, 3)
 
     use_sfx = str(sfx_style or "whoosh_snap").strip().lower() != "none"

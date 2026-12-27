@@ -22,13 +22,11 @@ ALLOWED_GROQ_MODELS = (
 GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
 
 VIRAL_BASELINE_PROMPT = (
-    "VIRAL SHORTS STYLE BASELINE:\n"
-    "- Hook in the first 1.0 second: cut straight into action, tension, surprise, or a bold claim — NEVER start on slow narrator setup ('now that we...', 'first we need to...', 'hey guys', 'so basically', 'welcome back').\n"
-    "- Sweet spot length: 12–24 seconds for maximum full-watch completion rate (only go longer if the payoff genuinely requires it).\n"
-    "- PROPER COMPLETE ENDINGS (MANDATORY): NEVER cut off a clip on an unfinished cliffhanger, tease, or right before a reaction/taste-test/rating/verdict (e.g. NEVER end on 'Now onto the next dish', 'Thumbs up or thumbs down?', 'Let's try it', or a hanging question whose answer comes seconds later). Always either include the actual reaction/verdict/punchline OR end cleanly right BEFORE the next setup starts.\n"
-    "- On-video opening hook banners (3-7 words, ALL CAPS, pure ASCII text, zero emojis) flash once at the start and MUST read naturally in 3rd-person (HE / BRO / creator name — NEVER 1st-person 'WE' / 'OUR' / 'I').\n"
-    "  GOOD hooks: 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'MRBEAST CUTS SALMON WITH A KATANA', 'MRBEAST RATES THE GIANT COOKIE', 'IS THIS ACTUALLY A SUPERCAR?!'.\n"
-    "  BAD hooks (FORBIDDEN): 1st-person ('WE SPOTTED...', 'ON OUR TAIL'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), broken grammar, colons, emojis, or generic filler ('INSANE MOMENT').\n"
+    "CUTVELO VIRAL SHORTS STYLE BASELINE:\n"
+    "- Cold open in the first 2–4 seconds: start directly on tension, contrast/underdog clash, or a self-contained claim — NEVER open on throat-clearing ('um', 'uh', 'yeah', 'okay', 'well'), meta-transitions ('And so...', 'That story kind of ends...', 'Long story short...', 'In this video...', 'Moving on...'), or mid-sentence lead-ins.\n"
+    "- Honor the format duration band (complete 35–62s story arcs for podcasts/interviews; tight 15–32s beats for high-action shorts) and NEVER cut off a clip before the conclusion, reaction, or payoff lands.\n"
+    "- Keep the speaker's ORIGINAL VOICE and natural cadence intact. Spoken hooks must be conversational and under 12 words; on-screen text hooks must be max 6 words, pure ASCII, zero emojis, zero colons.\n"
+    "- STRICTLY BAN generic AI filler openers ('WAIT FOR IT', 'YOU WON'T BELIEVE', 'INSANE MOMENT', 'CRAZY CLIP', 'STOP SCROLLING', 'WATCH THIS', 'THIS CHANGED EVERYTHING', 'HEAR ME OUT', 'IN THIS VIDEO').\n"
     "- Titles under 58 chars, punchy curiosity gap, natural conversational sentence case, zero cringe clickbait or all-caps spam.\n"
 )
 
@@ -418,7 +416,7 @@ def transcribe_via_groq(vault, video_path, output_folder, prompt_hint: str = "")
     return True
 
 
-def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None, filename="", scout_refs=None):
+def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None, filename="", scout_refs=None, audio_energy=None):
     """Pick viral moments using active BYOK provider (Groq GPT-OSS 120B or Gemini) backed by live Scout references."""
     if scout_refs is None:
         try:
@@ -429,10 +427,10 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
 
     st = get_ai_settings(vault)
     if st["provider"] == "gemini" and st["gemini_configured"]:
-        return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs)
+        return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs, audio_energy=audio_energy)
     if not st["groq_configured"]:
         if st["gemini_configured"]:
-            return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs)
+            return gemini_ai.suggest_moments_ai(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs, audio_energy=audio_energy)
         raise ValueError("Configure a Groq or Gemini API key in Settings first.")
 
     if not cues:
@@ -450,6 +448,7 @@ def suggest_moments_unified(vault, cues, duration, campaign=None, excluded=None,
         excluded=excluded,
         filename=filename,
         scout_refs=scout_refs,
+        audio_energy=audio_energy,
         baseline_prompt=baseline,
         provider_label=f"Groq ({cfg['model']})",
         editing_approach="groq_ai",
