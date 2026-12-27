@@ -792,9 +792,9 @@ def plan_edit_from_prompt(vault, user_prompt, inputs, tracks, styles, transcript
     if not isinstance(raw, dict):
         raise ValueError("AI Director did not return a valid edit plan.")
 
-    style_id = str(raw.get("style") or "hopecore_cinema").strip().lower()
+    style_id = str(raw.get("style") or "adaptive_dynamic").strip().lower()
     if style_id not in valid_styles:
-        style_id = "hopecore_cinema" if "hopecore_cinema" in valid_styles else next(iter(valid_styles))
+        style_id = "adaptive_dynamic" if "adaptive_dynamic" in valid_styles else next(iter(valid_styles))
     style_def = valid_styles[style_id]
 
     default_key = f"{inputs[0]['source_type']}:{inputs[0]['source_id']}"

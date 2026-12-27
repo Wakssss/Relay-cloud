@@ -633,25 +633,29 @@ def compile_camera_shift_filter(shift: dict, fw: int, fh: int, shot_dur: float) 
     chroma = int(max(0, min(18, int(shift.get("chromatic", 0) or 0))))
     blur = int(max(0, min(24, int(shift.get("blur_px", 0) or 0))))
 
-    max_z = max(z0, z1, 1.0 + abs(pan_x) * 2.2, 1.0 + abs(pan_y) * 2.2)
+    min_headroom = max(1.0, 1.0 + abs(pan_x) * 2.1, 1.0 + abs(pan_y) * 2.1, 1.0 + (shake * 2.2 / max(1, fw)))
+    z0_eff = max(z0, min_headroom)
+    z1_eff = max(z1, min_headroom)
+    max_z = max(z0_eff, z1_eff)
     if max_z > 1.01 or shake > 0.5:
-        zw = (int(round(fw * (max_z + 0.04))) // 2) * 2
-        zh = (int(round(fh * (max_z + 0.04))) // 2) * 2
-        dz = z1 - z0
-        scale_expr = f"({z0:.3f}+({dz:.3f})*min(t/{dur:.3f},1))"
-        # Inverse zoom -> smaller crop window = zoomed in
-        cw_expr = f"max(2,trunc({fw}/{scale_expr}/2)*2)"
-        ch_expr = f"max(2,trunc({fh}/{scale_expr}/2)*2)"
+        # Cover-scale to headroom resolution once so zooming never upscales a downscaled frame,
+        # then animate zoom smoothly per-frame via scale(eval=frame) + per-frame pan/shake crop!
+        zw = (int(round(fw * max_z)) // 2) * 2
+        zh = (int(round(fh * max_z)) // 2) * 2
+        dz = z1_eff - z0_eff
+        scale_expr = f"({z0_eff:.3f}+({dz:.3f})*min(t/{dur:.3f},1))"
+        sw_expr = f"max({fw},trunc({fw}*{scale_expr}/2)*2)"
+        sh_expr = f"max({fh},trunc({fh}*{scale_expr}/2)*2)"
         px_expr = f"({pan_x:.3f})*(1-min(t/{dur:.3f},1))*iw"
         py_expr = f"({pan_y:.3f})*(1-min(t/{dur:.3f},1))*ih"
         sh_x = f"+if(lt(t,{dur:.3f}),{shake:.1f}*sin(56*t)*exp(-14*t),0)" if shake > 0.5 else ""
         sh_y = f"+if(lt(t,{dur:.3f}),{shake * 0.8:.1f}*cos(50*t)*exp(-14*t),0)" if shake > 0.5 else ""
         frame_op = (
-            f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop=w='{cw_expr}':h='{ch_expr}':"
-            f"x='clip((iw-ow)/2+{px_expr}{sh_x},0,iw-ow)':"
-            f"y='clip((ih-oh)/2+{py_expr}{sh_y},0,ih-oh)',"
-            f"scale={fw}:{fh}:flags=lanczos,setsar=1"
+            f"scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,crop={zw}:{zh},"
+            f"scale=w='{sw_expr}':h='{sh_expr}':eval=frame:flags=bilinear,"
+            f"crop={fw}:{fh}:"
+            f"x='clip((iw-{fw})/2+{px_expr}{sh_x},0,iw-{fw})':"
+            f"y='clip((ih-{fh})/2+{py_expr}{sh_y},0,ih-{fh})',setsar=1"
         )
     else:
         frame_op = f"scale={fw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={fw}:{fh},setsar=1"
