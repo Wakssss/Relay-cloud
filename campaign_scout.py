@@ -71,7 +71,7 @@ def categorize_url(url):
     if "drive.google.com" in low or "dropbox.com" in low or "mega.nz" in low:
         return "drive"
     if "frame.io" in low or "://f.io/" in low:
-        return "footage"
+        return "frameio"
     if "docs.google.com" in low:
         return "docs"
     if "notion.so" in low or "notion.site" in low:
@@ -86,8 +86,6 @@ def categorize_url(url):
         return "audio"
     if any(low.endswith(ext) for ext in (".png", ".webp", ".svg")) or "logo" in low or "overlay" in low:
         return "overlays"
-    if "f.io/" in low or "frame.io/" in low:
-        return "frameio"
     return "other"
 
 
@@ -95,7 +93,7 @@ def _is_importable_source_url(url, kind):
     p = urllib.parse.urlsplit(url)
     host = (p.hostname or "").lower()
     path = p.path or ""
-    if kind == "frameio" or host in ("f.io", "frame.io", "next.frame.io", "app.frame.io"):
+    if kind in ("frameio", "scout_example") or host in ("f.io", "frame.io", "next.frame.io", "app.frame.io"):
         return bool(path and path != "/")
     if kind == "youtube":
         if host == "youtu.be":
@@ -127,7 +125,7 @@ def _is_importable_source_url(url, kind):
 
 
 def crawl_campaign_files(detail_payload):
-    """Extract and categorize Drive, Docs, Notion, YouTube, TikTok, Instagram, Audio, and Overlay links from campaign details."""
+    """Extract and categorize Drive, Frame.io, Docs, Notion, YouTube, TikTok, Instagram, Audio, and Overlay links."""
     texts = []
     data = detail_payload.get("data") or {}
     if data.get("description"):
@@ -146,6 +144,7 @@ def crawl_campaign_files(detail_payload):
     seen = set()
     files = []
     drive_folders = []
+    frameio_shares = []
     for text in texts:
         for raw in URL_RE.findall(text):
             url = raw.rstrip(".,;:!)")
@@ -158,12 +157,57 @@ def crawl_campaign_files(detail_payload):
             m_folder = re.search(r"/drive/folders/([A-Za-z0-9_-]{15,})", parsed.path) if "drive.google.com" in (parsed.hostname or "").lower() else None
             if m_folder:
                 drive_folders.append(m_folder.group(1))
+            if kind == "frameio":
+                frameio_shares.append(url)
+                continue
             files.append({
                 "url": url,
                 "kind": kind,
                 "label": label or url,
                 "importable": _is_importable_source_url(url, kind),
             })
+
+    # Expand Frame.io shares (including nested folders) into individual master episodes + Scout example shorts
+    if frameio_shares:
+        from campaign_sources import _list_frameio_share_assets, _fmt_bytes
+        expanded_frameio = []
+        for f_url in frameio_shares[:3]:
+            try:
+                assets = _list_frameio_share_assets(f_url)
+            except Exception:
+                assets = []
+            if assets:
+                for ent in assets:
+                    v_url = ent.get("view_url") or f_url
+                    if v_url in seen:
+                        continue
+                    seen.add(v_url)
+                    role = ent.get("role") or "master"
+                    sz = _fmt_bytes(ent.get("filesize"))
+                    suffix = f" ({sz})" if sz else ""
+                    expanded_frameio.append({
+                        "url": v_url,
+                        "kind": "scout_example" if role == "scout_example" else "frameio",
+                        "role": role,
+                        "is_scout_example": role == "scout_example",
+                        "asset_id": ent.get("asset_id"),
+                        "folder_name": ent.get("folder_name") or "",
+                        "filesize": ent.get("filesize") or 0,
+                        "label": f"{ent['display_title']}{suffix}",
+                        "importable": True,
+                    })
+            else:
+                parsed = urllib.parse.urlsplit(f_url)
+                label = (parsed.netloc.replace("www.", "") + parsed.path[:36]).rstrip("/")
+                expanded_frameio.append({
+                    "url": f_url,
+                    "kind": "frameio",
+                    "role": "master",
+                    "label": label or f_url,
+                    "importable": True,
+                })
+        # Masters sit at the front of the file list so 1-tap auto-pull picks full episodes first
+        files = expanded_frameio + files
 
     # Expand public Google Drive folders so individual source MP4/MOV files have 1-tap Import buttons
     if drive_folders:

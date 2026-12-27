@@ -193,15 +193,44 @@ def discover_campaign_sources(plan):
 
         # 3b. Frame.io share link (f.io/... or next.frame.io/share/...)
         if host in ("f.io", "frame.io", "next.frame.io", "app.frame.io") and path and path != "/":
-            add({
-                "id": f"frameio:{u}",
-                "title": "Frame.io campaign master",
-                "filename": "frameio-source.mp4",
-                "kind": "frameio_share",
-                "url": u,
-                "downloadable": True,
-                "note": "Frame.io shared video",
-            })
+            expanded = []
+            try:
+                expanded = _list_frameio_share_assets(u)
+            except Exception:
+                expanded = []
+            if expanded:
+                for ent in expanded:
+                    role = ent.get("role") or "master"
+                    size_txt = _fmt_bytes(ent.get("filesize"))
+                    folder_txt = ent.get("folder_name") or ""
+                    meta_bits = [b for b in (folder_txt, size_txt) if b]
+                    note_prefix = "Scout example short (Frame.io)" if role == "scout_example" else "Frame.io master video"
+                    add({
+                        "id": f"frameio:{ent['share_id']}:{ent['asset_id']}",
+                        "asset_id": ent["asset_id"],
+                        "share_id": ent["share_id"],
+                        "title": ent["display_title"],
+                        "filename": ent["filename"],
+                        "kind": "frameio_share",
+                        "role": role,
+                        "is_scout_example": role == "scout_example",
+                        "folder_name": folder_txt,
+                        "filesize": ent.get("filesize"),
+                        "url": ent["view_url"],
+                        "downloadable": True,
+                        "note": f"{note_prefix}{' · ' + ' · '.join(meta_bits) if meta_bits else ''}",
+                    })
+            else:
+                add({
+                    "id": f"frameio:{u}",
+                    "title": "Frame.io campaign master",
+                    "filename": "frameio-source.mp4",
+                    "kind": "frameio_share",
+                    "role": "master",
+                    "url": u,
+                    "downloadable": True,
+                    "note": "Frame.io shared video",
+                })
             continue
 
         # 4. Direct HTTPS MP4 link
@@ -621,84 +650,191 @@ def _trim_downloaded_file(path, start_sec, end_sec):
         tmp.unlink(missing_ok=True)
 
 
-def _resolve_frameio_share(url):
-    """Resolve an f.io or next.frame.io/share/<uuid> link into (filename, direct_mp4_url)."""
+_SCOUT_EXAMPLE_NAME_RE = re.compile(
+    r"(?:snapinsta|ssstik|snaptik|savetik|igdownloader|example|sample|reference|ref_clip|short_ref|reel_example)",
+    re.I,
+)
+
+
+def _fmt_bytes(size):
+    try:
+        val = float(size)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    if val >= 1024**3:
+        return f"{val / (1024**3):.1f} GB"
+    if val >= 1024**2:
+        return f"{val / (1024**2):.1f} MB"
+    return f"{int(round(val / 1024))} KB"
+
+
+def _frameio_pick_download_url(media: dict) -> str:
+    """Pick the best >=720p H.264 MP4 URL (or original) from a Frame.io VideoAsset media object."""
     import base64
 
+    prefer_720 = bool(os.environ.get("RENDER")) and str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() not in ("1", "true", "yes")
+    # Strictly >=720p only — never drop down to 540p/360p slop.
+    order = ("h264_720", "h264_1080_best", "h264_2160") if prefer_720 else ("h264_1080_best", "h264_2160", "h264_720")
+    by_preset = {}
+    for tc in (media.get("videoTranscodes") or []):
+        u = str((tc or {}).get("downloadUrl") or "")
+        if not u:
+            continue
+        m_tok = re.search(r"[?&]token=([^&]+)", u)
+        if m_tok:
+            try:
+                parts = m_tok.group(1).split(".")
+                if len(parts) >= 2:
+                    pad = parts[1] + "=" * (-len(parts[1]) % 4)
+                    tok_json = base64.urlsafe_b64decode(pad.encode("ascii")).decode("utf-8", errors="ignore")
+                    for preset in ("h264_2160", "h264_1080_best", "h264_720"):
+                        if preset in tok_json and preset not in by_preset:
+                            by_preset[preset] = u
+            except Exception:
+                pass
+        elif ".mp4" in u and "1080" in u and "h264_1080_best" not in by_preset:
+            by_preset["h264_1080_best"] = u
+        elif ".mp4" in u and "720" in u and "h264_720" not in by_preset:
+            by_preset["h264_720"] = u
+    for preset in order:
+        if by_preset.get(preset):
+            return by_preset[preset]
+    return str(((media.get("original") or {}).get("downloadUrl")) or "")
+
+
+def _frameio_parse_ids(url):
     target = str(url or "").strip()
     m_share = re.search(r"/share/([0-9a-f-]{32,36})", target, re.I)
+    m_asset = re.search(r"/view/([0-9a-f-]{32,36})", target, re.I)
+    if not m_asset:
+        qs_aid = (parse_qs(urlsplit(target).query).get("asset_id") or [None])[0]
+        if qs_aid and re.fullmatch(r"[0-9a-f-]{32,36}", qs_aid, re.I):
+            m_asset_id = qs_aid
+        else:
+            m_asset_id = None
+    else:
+        m_asset_id = m_asset.group(1)
     if not m_share:
         resp = requests.get(target, headers={"User-Agent": UA}, allow_redirects=True, timeout=(10, 15))
-        m_share = re.search(r"/share/([0-9a-f-]{32,36})", resp.url or "", re.I)
+        final_u = resp.url or ""
+        m_share = re.search(r"/share/([0-9a-f-]{32,36})", final_u, re.I)
+        if not m_asset_id:
+            ma2 = re.search(r"/view/([0-9a-f-]{32,36})", final_u, re.I)
+            if ma2:
+                m_asset_id = ma2.group(1)
     if not m_share:
         raise ValueError("Could not resolve Frame.io share ID from this link.")
-    share_id = m_share.group(1)
+    return m_share.group(1), m_asset_id
+
+
+def _list_frameio_share_assets(url, max_depth=4, max_assets=60):
+    """Recursively list all downloadable VideoAssets inside a Frame.io share (including nested FolderAssets)."""
+    import base64
+
+    share_id, _ = _frameio_parse_ids(url)
     b64 = base64.b64encode(share_id.encode("utf-8")).decode("ascii")
-    query = (
-        f'{{ share(shareId: "{share_id}") {{ id assets(page: {{first: 10}}) {{ nodes {{ '
-        "id name __typename ... on VideoAsset { media { original { downloadUrl } videoTranscodes { downloadUrl } } } "
-        "} } } }"
-    )
-    gql = requests.post(
-        "https://api.frame.io/graphql",
-        json={"query": query},
-        headers={
-            "Content-Type": "application/json",
-            "Origin": "https://next.frame.io",
-            "User-Agent": UA,
-            "apollographql-client-name": "next-web-app",
-            "x-frameio-share-authentication": b64,
-            "x-frameio-secure-media": "true",
-        },
-        timeout=(10, 20),
-    )
-    if not gql.ok:
-        raise ValueError(f"Frame.io share lookup failed (HTTP {gql.status_code}).")
-    payload = gql.json()
-    if payload.get("errors"):
-        raise ValueError(f"Frame.io share error: {payload['errors'][0].get('message', 'permission denied')}")
-    nodes = (((payload.get("data") or {}).get("share") or {}).get("assets") or {}).get("nodes") or []
-    prefer_720 = bool(os.environ.get("RENDER")) and str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() not in ("1", "true", "yes")
-    order = ("h264_720", "h264_1080_best", "h264_540") if prefer_720 else ("h264_1080_best", "h264_720", "h264_540")
-    for n in nodes:
-        if n.get("__typename") != "VideoAsset":
-            continue
-        media = n.get("media") or {}
-        by_preset = {}
-        for tc in (media.get("videoTranscodes") or []):
-            u = str((tc or {}).get("downloadUrl") or "")
-            if not u:
-                continue
-            # Decode JWT token in stream-download.frame.io URLs to identify exact H.264 tier
-            m_tok = re.search(r"[?&]token=([^&]+)", u)
-            if m_tok:
-                try:
-                    parts = m_tok.group(1).split(".")
-                    if len(parts) >= 2:
-                        pad = parts[1] + "=" * (-len(parts[1]) % 4)
-                        tok_json = base64.urlsafe_b64decode(pad.encode("ascii")).decode("utf-8", errors="ignore")
-                        for preset in ("h264_2160", "h264_1080_best", "h264_720", "h264_540", "h264_360"):
-                            if preset in tok_json and preset not in by_preset:
-                                by_preset[preset] = u
-                except Exception:
-                    pass
-            elif ".mp4" in u and "1080" in u and "h264_1080_best" not in by_preset:
-                by_preset["h264_1080_best"] = u
-            elif ".mp4" in u and "720" in u and "h264_720" not in by_preset:
-                by_preset["h264_720"] = u
-        dl_url = None
-        for preset in order:
-            if by_preset.get(preset):
-                dl_url = by_preset[preset]
+    headers = {
+        "Content-Type": "application/json",
+        "Origin": "https://next.frame.io",
+        "User-Agent": UA,
+        "apollographql-client-name": "next-web-app",
+        "x-frameio-share-authentication": b64,
+        "x-frameio-secure-media": "true",
+    }
+
+    def _query_folder(folder_id=None):
+        arg = f'folderId: "{folder_id}", ' if folder_id else ""
+        query = (
+            f'{{ share(shareId: "{share_id}") {{ id name assets({arg}page: {{first: 50}}) {{ nodes {{ '
+            "id name __typename "
+            "... on VideoAsset { filesize media { original { downloadUrl } videoTranscodes { downloadUrl } } } "
+            "} } } }"
+        )
+        gql = requests.post("https://api.frame.io/graphql", json={"query": query}, headers=headers, timeout=(10, 20))
+        if not gql.ok:
+            raise ValueError(f"Frame.io share lookup failed (HTTP {gql.status_code}).")
+        payload = gql.json()
+        if payload.get("errors"):
+            raise ValueError(f"Frame.io share error: {payload['errors'][0].get('message', 'permission denied')}")
+        share_obj = (payload.get("data") or {}).get("share") or {}
+        return share_obj.get("name") or "", ((share_obj.get("assets") or {}).get("nodes") or [])
+
+    collected = []
+    visited_folders = set()
+
+    def _walk(folder_id=None, folder_name="", depth=0):
+        if depth > max_depth or len(collected) >= max_assets:
+            return
+        share_name, nodes = _query_folder(folder_id)
+        for n in nodes:
+            if len(collected) >= max_assets:
                 break
-        if not dl_url:
-            dl_url = str(((media.get("original") or {}).get("downloadUrl")) or "")
-        if dl_url:
-            name = str(n.get("name") or "frameio-source.mp4").strip()
-            if not any(name.lower().endswith(ext) for ext in VIDEO_EXTS):
-                name += ".mp4"
-            return name, dl_url
-    raise ValueError("No downloadable video asset found in this Frame.io share.")
+            tname = n.get("__typename")
+            nid = str(n.get("id") or "").strip()
+            name = str(n.get("name") or "").strip()
+            if tname == "FolderAsset" and nid and nid not in visited_folders:
+                visited_folders.add(nid)
+                _walk(nid, name or folder_name, depth + 1)
+            elif tname == "VideoAsset" and nid:
+                dl_url = _frameio_pick_download_url(n.get("media") or {})
+                if not dl_url:
+                    continue
+                fname = name or "frameio-source.mp4"
+                if not any(fname.lower().endswith(ext) for ext in VIDEO_EXTS):
+                    fname += ".mp4"
+                fsize = n.get("filesize")
+                fsize_int = int(fsize) if isinstance(fsize, (int, float)) and fsize > 0 else 0
+                collected.append({
+                    "share_id": share_id,
+                    "share_name": share_name,
+                    "asset_id": nid,
+                    "name": name or Path(fname).stem,
+                    "filename": fname,
+                    "folder_name": folder_name,
+                    "filesize": fsize_int,
+                    "download_url": dl_url,
+                    "view_url": f"https://next.frame.io/share/{share_id}/view/{nid}",
+                })
+
+    _walk(None, "", 0)
+    if not collected:
+        return []
+
+    has_large_master = any(c["filesize"] >= 100 * 1024 * 1024 for c in collected)
+    example_counter = 0
+    for c in collected:
+        is_example_name = bool(_SCOUT_EXAMPLE_NAME_RE.search(c["name"]) or _SCOUT_EXAMPLE_NAME_RE.search(c["folder_name"]))
+        is_small_short = has_large_master and 0 < c["filesize"] < 35 * 1024 * 1024
+        if is_example_name or is_small_short:
+            example_counter += 1
+            c["role"] = "scout_example"
+            ctx = c["folder_name"] or c["share_name"] or "Campaign"
+            c["display_title"] = f"Scout Example Short #{example_counter} ({ctx[:36]})"
+        else:
+            c["role"] = "master"
+            c["display_title"] = Path(c["name"]).stem if c["name"].lower().endswith(VIDEO_EXTS) else c["name"]
+
+    # Masters first (largest first so multi-hour full episodes sit at the top), then Scout example shorts
+    collected.sort(key=lambda c: (0 if c["role"] == "master" else 1, -(c["filesize"] or 0), c["display_title"]))
+    return collected
+
+
+def _resolve_frameio_share(url, asset_id=None):
+    """Resolve an f.io or next.frame.io/share/<uuid>[/view/<asset_id>] link into (filename, direct_mp4_url)."""
+    _, url_asset_id = _frameio_parse_ids(url)
+    target_aid = str(asset_id or url_asset_id or "").strip().lower()
+    assets = _list_frameio_share_assets(url)
+    if not assets:
+        raise ValueError("No downloadable video asset found in this Frame.io share.")
+    if target_aid:
+        for a in assets:
+            if a["asset_id"].lower() == target_aid:
+                return a["filename"], a["download_url"]
+    # Default: pick the top master episode (already sorted: masters first, largest first)
+    chosen = assets[0]
+    return chosen["filename"], chosen["download_url"]
 
 
 def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=None, end_sec=None, progress_cb=None):
@@ -711,7 +847,7 @@ def download_campaign_source(item, dest_path, max_bytes=10 * 1024**3, start_sec=
         if kind == "frameio_share":
             if progress_cb:
                 progress_cb(12, "Resolving Frame.io campaign master...")
-            real_name, dl_url = _resolve_frameio_share(item["url"])
+            real_name, dl_url = _resolve_frameio_share(item["url"], asset_id=item.get("asset_id"))
             if real_name and "frameio-source" not in real_name.lower():
                 item["resolved_filename"] = real_name
                 item["title"] = Path(real_name).stem

@@ -916,7 +916,7 @@ def install_campaigns(app,store,vault=None,drive_sync=None):
         detail = directory.detail(id)
         return jsonify(files=crawl_campaign_files(detail), campaign_id=id)
 
-    def _run_scout(query, from_campaign_title=False):
+    def _run_scout(query, from_campaign_title=False, extra_items=None):
         from campaign_scout import scout_campaign_content
         exclude_streamers = request.args.get('no_streamers', '1') != '0'
         platform = request.args.get('platform', 'all').strip() or 'all'
@@ -933,6 +933,10 @@ def install_campaigns(app,store,vault=None,drive_sync=None):
             sort=sort,
             from_campaign_title=from_campaign_title,
         )
+        if extra_items:
+            seen_u = {it.get('url') for it in items}
+            extras = [it for it in extra_items if it.get('url') and it['url'] not in seen_u]
+            items = extras + items
         breakdown = {}
         for it in items:
             key = 'youtube_shorts' if (it.get('source') == 'youtube' and it.get('format') == 'short') else it.get('source', 'other')
@@ -956,10 +960,29 @@ def install_campaigns(app,store,vault=None,drive_sync=None):
 
     @app.get('/api/campaigns/<id>/scout')
     def campaigns_scout(id):
+        from campaign_scout import crawl_campaign_files
         detail = directory.detail(id)
         title = (detail.get('data') or {}).get('title') or ''
         raw_q = request.args.get('q', '').strip()
-        return _run_scout(raw_q or title, from_campaign_title=not bool(raw_q))
+        extra_examples = []
+        try:
+            for f in crawl_campaign_files(detail):
+                if f.get('is_scout_example') or f.get('role') == 'scout_example':
+                    extra_examples.append({
+                        'title': f.get('label') or 'Campaign Example Short',
+                        'url': f.get('url') or '',
+                        'source': 'campaign_example',
+                        'platform': 'Campaign Example',
+                        'format': 'short',
+                        'author': f.get('folder_name') or 'Frame.io Campaign Examples',
+                        'views': 'Official Example',
+                        'thumbnail': (detail.get('data') or {}).get('thumbnail_url') or '',
+                        'importable': True,
+                        'is_campaign_example': True,
+                    })
+        except Exception:
+            extra_examples = []
+        return _run_scout(raw_q or title, from_campaign_title=not bool(raw_q), extra_items=extra_examples)
 
     @app.post('/api/campaigns/<id>/instructions')
     def campaigns_instructions(id):
