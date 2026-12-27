@@ -376,16 +376,30 @@ def trim_cliffhanger_tail(cues, start, end, duration, minimum=10.0, maximum=58.0
     return round(start, 3), round(end, 3)
 
 
-def suggest(cues, duration, campaign=None, approach='tight', excluded=None, source_context='', audio_energy=None):
-    """Hook-first lexical + audio-energy suggestions with whole-cue, sentence/pause boundaries and anti-cliffhanger endings."""
+def suggest(cues, duration, campaign=None, approach='tight', excluded=None, source_context='', audio_energy=None, scout_refs=None):
+    """Meaning- & format-aware suggestions with complete story-arc durations, whole-cue boundaries, and anti-cliffhanger endings."""
+    from story_moments import detect_content_profile, _DEPTH_MARKERS
+
     candidates=[]
-    minimum=max(min(12,duration),(campaign or {}).get('min_seconds',3))
-    maximum=(campaign or {}).get('max_seconds',60)
-    if approach=='tight' and not campaign:
-        maximum=min(maximum,26)
     if approach not in ('tight','balanced','loop','campaign'):raise ValueError('Choose a valid clipping approach.')
     if approach=='campaign' and (not campaign or not campaign.get('rules_complete')):raise ValueError('Campaign-guided clipping needs an attached campaign with its complete rules saved in Campaigns.')
-    target=max(minimum,min(maximum,16 if approach in ('tight','campaign') else 32 if approach=='balanced' else 13))
+    profile = detect_content_profile(cues, duration, campaign=campaign, filename=source_context, scout_refs=scout_refs)
+    is_long_form = profile['content_type'] in ('podcast_interview', 'story_commentary')
+    minimum = float(profile['min_sec'])
+    maximum = float(profile['max_sec'])
+    if approach == 'loop':
+        minimum = max(min(10.0, duration), min(minimum, 12.0))
+        maximum = min(duration, min(maximum, 24.0))
+        target = max(minimum, min(maximum, 14.0))
+    elif is_long_form:
+        # Podcasts & long commentary need full 34-62s story arcs — never chop them into 16s fragments!
+        sweet_lo, sweet_hi = float(profile['sweet_lo']), float(profile['sweet_hi'])
+        target = round(0.5 * (sweet_lo + sweet_hi), 1)
+    else:
+        if approach=='tight' and not campaign:
+            maximum=min(maximum,30.0)
+        sweet_lo, sweet_hi = float(profile['sweet_lo']), float(profile['sweet_hi'])
+        target=max(minimum,min(maximum,18.0 if approach in ('tight','campaign') else 32.0))
     punctuation=lambda text:bool(re.search(r'[.!?][\\"\'”’)]*$',text.strip())) and not text.rstrip().endswith(('...','…'))
     for i,cue in enumerate(cues):
         previous=cues[i-1] if i else None
@@ -418,7 +432,7 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
             cliff_end=bool(_CLIFFHANGER_END_RE.search(last_txt)) or (last_txt.endswith('?') and bool(following) and (following['start']-last['end'])<=6.0)
             payoff_end=bool(_PAYOFF_END_RE.search(last_txt))
             confidence=2*int(sentence)+int(pause)
-            end_score=confidence*8 - abs((end-start)-target)*0.65 - (24.0 if cliff_end else 0.0) + (8.0 if payoff_end and not cliff_end else 0.0)
+            end_score=confidence*8 - abs((end-start)-target)*0.45 - (24.0 if cliff_end else 0.0) + (8.0 if payoff_end and not cliff_end else 0.0)
             endings.append((end_score,j,end,sentence,pause,cliff_end))
         if not endings:continue
         _,j,end,sentence,pause,cliff_end=max(endings,key=lambda x:x[0])
@@ -457,8 +471,6 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         gaps=[{'start':a['end'],'end':b['start']} for a,b in zip(cues[i:j+1],cues[i+1:j+1]) if b['start']-a['end']>=.45]
         gap_seconds=sum(g['end']-g['start'] for g in gaps)
         if gaps:reasons.append(f'{len(gaps)} transcript speech gap(s), {gap_seconds:.1f}s total; review pacing')
-        # Transparent transcript-only editorial signals; deliberately avoid
-        # claiming visual humour/action or audio quality from text.
         words=re.findall(r"[\w']+",text.casefold())
         unique_ratio=len(set(words))/max(1,len(words))
         clip_len=max(1.0,end-start)
@@ -474,12 +486,27 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         story_signals=sum(bool(re.search(p,text,re.I)) for p in (
             r'\b(because|so|therefore|that means)\b', r'\b(but|however|except)\b',
             r'\b(then|until|finally|turned out)\b', r'[.!?].{0,40}[.!?]'))
+        depth_hits = sum(min(3, len(re.findall(p, text, re.I))) for p in _DEPTH_MARKERS)
+        depth_score = min(12.0, depth_hits * 2.2)
+        if depth_score >= 6.0:
+            reasons.append('High meaning/narrative depth')
         curiosity=bool(re.search(r'\b(wait|what|why|how|turns out|guess what|the problem)\b',text,re.I))
         story_score=min(6,story_signals*2)
         interest_score=min(4,int(curiosity)*2+int('!' in text)+int('?' in text))
         repetition_penalty=round(max(0,.48-unique_ratio)*10)
-        duration_fit_penalty=abs(clip_len-target)*0.18+(max(0.0,clip_len-23.0)*0.40 if approach in ('tight','campaign') else 0.0)
-        sweet_spot_bonus=5.0 if (approach in ('tight','campaign') and 12.0<=clip_len<=22.0) else 0.0
+        if is_long_form and approach != 'loop':
+            duration_fit_penalty = abs(clip_len - target) * 0.12
+            sweet_spot_bonus = 7.0 if (float(profile['sweet_lo']) <= clip_len <= float(profile['sweet_hi'])) else 0.0
+        else:
+            duration_fit_penalty=abs(clip_len-target)*0.18+(max(0.0,clip_len-26.0)*0.35 if approach in ('tight','campaign') else 0.0)
+            sweet_spot_bonus=5.0 if (approach in ('tight','campaign') and 12.0<=clip_len<=24.0) else 0.0
+        scout_bonus = 0.0
+        playbook = (scout_refs or {}).get('playbook') or {}
+        angle_kw = playbook.get('angle_keywords') or []
+        if angle_kw:
+            low_t = text.casefold()
+            s_hits = sum(1 for kw in angle_kw if kw in low_t)
+            scout_bonus = min(6.0, s_hits * 2.0)
         energy_bonus=0.0;energy_quiet=0.0;energy_info=None
         if audio_energy:
             from audio_energy import window_energy_score
@@ -488,8 +515,8 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
             energy_quiet=energy_info['quiet_penalty']
             if energy_info['spikes'] or energy_info['opening_hot']:
                 reasons.append(f"Audio energy: {energy_info['spikes']} reaction spike(s), +{energy_info['peak_above_db']:.1f} dB peak" + (', strong 1-2s opening' if energy_info['opening_hot'] else ''))
-        score=hook*9+min(4,len(matches))+story_score+interest_score+payoff_score*1.5+pacing_bonus+energy_bonus+sweet_spot_bonus+2*int(sentence)+int(pause)-min(6,gap_seconds/clip_len*20)-20*intro-6*slow_setup-repetition_penalty-outro_penalty-cliff_penalty-duration_fit_penalty-energy_quiet
-        reasons.append(f'Transcript signals: story {story_score}/6, interest {interest_score}/4, payoff {payoff_score}/4, pace {wps:.1f} w/s, repetition penalty {repetition_penalty}; visual/audio quality still needs review')
+        score=hook*7+min(4,len(matches))+story_score*1.5+depth_score+interest_score+payoff_score*1.5+pacing_bonus+energy_bonus+sweet_spot_bonus+scout_bonus+2*int(sentence)+int(pause)-min(6,gap_seconds/clip_len*20)-20*intro-6*slow_setup-repetition_penalty-outro_penalty-cliff_penalty-duration_fit_penalty-energy_quiet
+        reasons.append(f"Format: {profile['label']} · story {story_score}/6, depth {depth_score:.0f}/12, payoff {payoff_score}/4, pace {wps:.1f} w/s")
         creative_format=None
         if approach=='campaign':
             from campaign_creative import score as creative_score
@@ -500,9 +527,10 @@ def suggest(cues, duration, campaign=None, approach='tight', excluded=None, sour
         from title_suggestions import opening_sentence as _opening_sentence
         hook_label=_opening_sentence(cues[i:j+1],120) or opening[:150]
         candidates.append({'creative_format':creative_format,'id':uuid.uuid4().hex,'start':round(start,3),'end':round(end,3),
-            'hook':hook_label,'reason':'; '.join(reasons),'rank':score,'hook_score':hook,
+            'hook':hook_label,'reason':'; '.join(reasons),'rank':score,'hook_score':hook,'content_type':profile['content_type'],
+            'scout_referenced':len((scout_refs or {}).get('items') or []),
             'ending_review_required':True,'campaign_matches':matches,'feedback':'unreviewed','crop_x':50,
-            'editing_approach':approach,'transcript_score':{'story':story_score,'interest':interest_score,'repetition_penalty':repetition_penalty,'unique_word_ratio':round(unique_ratio,2)},'pacing_review':{'speech_gaps':gaps,'gap_seconds':round(gap_seconds,2),
+            'editing_approach':approach,'transcript_score':{'story':story_score,'depth':round(depth_score,1),'interest':interest_score,'repetition_penalty':repetition_penalty,'unique_word_ratio':round(unique_ratio,2)},'pacing_review':{'speech_gaps':gaps,'gap_seconds':round(gap_seconds,2),
                 'note':'Transcript gaps may contain reactions or meaningful pauses. Review before removing them; words and internal timing are unchanged.'}})
     if campaign and campaign.get('topics'):
         source_matches=topic_match(source_context,campaign)
@@ -657,11 +685,14 @@ def render_pair(source, moment, folder, with_captions=True):
         canvas_scale=width/1080
         (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
         framing_mode = str(moment.get('framing_mode') or 'auto').strip().lower()
-        if framing_mode not in ('auto', 'fit', 'crop'):
+        if framing_mode not in ('auto', 'podcast_hybrid', 'fit', 'crop'):
             framing_mode = 'auto'
         edge_text_note = None
         if framing_mode == 'fit' or (plan and plan.get('layout') == 'fit'):
             moment['render_variant'] = 'fit'
+            use_split_screen = False
+        elif framing_mode == 'podcast_hybrid':
+            moment['render_variant'] = 'crop'
             use_split_screen = False
         elif framing_mode == 'auto' and src_w > src_h and src_w >= 640 and not use_split_screen:
             try:
@@ -673,6 +704,51 @@ def render_pair(source, moment, folder, with_captions=True):
             except Exception:
                 pass
         is_fit_render = (moment.get('render_variant') == 'fit') or bool(plan and plan.get('layout') == 'fit')
+
+        # Run Active-Speaker & Hybrid Blended-BG Reframe analysis before building captions so
+        # intertwined Blended Full-Frame shots automatically place captions in the clean lower zone.
+        crop_x = float(moment.get('crop_x', 50))
+        crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
+        has_wide_shots = False
+        reframe_note = None
+        allow_hybrid_wide = (framing_mode in ('auto', 'podcast_hybrid'))
+        auto_reframe_on = (not is_fit_render) and src_w > src_h and src_w >= 640 and not use_split_screen and (
+            framing_mode == 'podcast_hybrid'
+            or moment.get('auto_reframe') is True
+            or moment.get('auto_reframe') is not False
+        )
+        if auto_reframe_on and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+            from auto_reframe import analyze_crop, dynamic_crop_filter
+            reframe = analyze_crop(source['video'], moment['start'], moment['end'], allow_hybrid_wide=allow_hybrid_wide)
+            keyframes = reframe.get('keyframes') or []
+            shots = reframe.get('shots') or []
+            has_wide_shots = allow_hybrid_wide and any(sh.get('mode') == 'wide' for sh in shots)
+            crop = dynamic_crop_filter(
+                width,
+                height,
+                keyframes,
+                crop_x,
+                shots=shots,
+                allow_wide_overlay=allow_hybrid_wide,
+                full_frame_wide=True,
+            )
+            (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
+            wide_cnt = sum(1 for sh in shots if sh.get('mode') == 'wide') if allow_hybrid_wide else 0
+            if reframe.get('active_speaker_used'):
+                reframe_note = (
+                    f"Active-speaker podcast reframe applied ({reframe.get('speakers_detected', 2)} speakers, "
+                    f"{len(shots)} turn(s), {wide_cnt} blended full-frame cut(s))."
+                )
+            else:
+                reframe_note = (
+                    f"Scene-cut auto-reframe applied ({len(shots) or len(keyframes)} shot(s), "
+                    f"{wide_cnt} blended full-frame cut(s), median X={reframe['crop_x']}%)."
+                )
+            try:
+                from streamer_cover import release_memory
+                release_memory()
+            except Exception:
+                pass
 
         mini_edit_cfg = moment.get('mini_edit') if isinstance(moment.get('mini_edit'), dict) and moment.get('mini_edit', {}).get('enabled') else None
         if mini_edit_cfg and mini_edit_cfg.get('pure_no_captions'):
@@ -712,9 +788,9 @@ def render_pair(source, moment, folder, with_captions=True):
             import textwrap
             visual_cues=[dict(c,text=textwrap.fill(c['text'],width=38,break_long_words=False)) for c in visual_cues]
 
-        # On blended full-screen renders of landscape sources, place CutVelo captions in the lower ambient zone
-        # so they never collide with captions already baked into the original video.
-        fit_caption_y = 0.80 if (is_fit_render and src_w > src_h) else None
+        # On blended full-screen or hybrid podcast renders of landscape sources, place CutVelo captions
+        # in the clean lower ambient zone so they never collide with the centered 16:9 frame.
+        fit_caption_y = 0.80 if (is_fit_render and src_w > src_h) else (0.76 if has_wide_shots else None)
 
         caption_filter = []
         if visual_cues:
@@ -722,7 +798,7 @@ def render_pair(source, moment, folder, with_captions=True):
             if not font:
                 raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
             shutil.copyfile(font, folder / "caption-font.ttf")
-            if low_ram_cloud or is_fit_render:
+            if low_ram_cloud or is_fit_render or has_wide_shots:
                 # Single libass filter (~12 MB RAM) instead of 60-130 chained drawtext filters (~200-300 MB RAM)
                 from caption_styles import build_ass_captions
                 ass_text = build_ass_captions(
@@ -780,29 +856,8 @@ def render_pair(source, moment, folder, with_captions=True):
             warnings.append(silence_note)
         if edge_text_note:
             warnings.append(edge_text_note)
-        crop_x = float(moment.get('crop_x', 50))
-        crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
-        has_wide_shots = False
-        auto_reframe_on = (not is_fit_render) and (moment.get('auto_reframe') is True or (
-            moment.get('auto_reframe') is not False and src_w > src_h and src_w >= 640 and not use_split_screen
-        ))
-        if auto_reframe_on and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
-            from auto_reframe import analyze_crop, dynamic_crop_filter
-            reframe = analyze_crop(source['video'], moment['start'], moment['end'])
-            keyframes = reframe.get('keyframes') or []
-            shots = reframe.get('shots') or []
-            has_wide_shots = (not low_ram_cloud) and any(sh.get('mode') == 'wide' for sh in shots)
-            crop = dynamic_crop_filter(width, height, keyframes, crop_x, shots=shots, allow_wide_overlay=not low_ram_cloud)
-            (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
-            wide_cnt = sum(1 for sh in shots if sh.get('mode') == 'wide') if not low_ram_cloud else 0
-            warnings.append(
-                f"Scene-cut auto-reframe applied ({len(shots) or len(keyframes)} shot(s), {wide_cnt} wide-action punch-out(s), median X={reframe['crop_x']}%)."
-            )
-            try:
-                from streamer_cover import release_memory
-                release_memory()
-            except Exception:
-                pass
+        if reframe_note:
+            warnings.append(reframe_note)
         bw, bh = max(90, (width // 4) // 2 * 2), max(160, (height // 4) // 2 * 2)
         fitted = (
             f"[0:v]split=2[bg][fg];"
@@ -2117,9 +2172,13 @@ def install_studio(app, store, data, import_export, vault=None):
                         bank = sound_catalog()
                         for m in fresh:
                             m["sfx"] = suggest_events(cues, m, bank, campaign)
+                        playbook = scout_refs.get("playbook") or {}
                         ref_summary = {
+                            "version": int(scout_refs.get("version") or 3),
                             "query": scout_refs.get("query", ""),
                             "count": len(scout_refs.get("items") or []),
+                            "summary": playbook.get("summary") or "",
+                            "playbook": playbook,
                             "items": (scout_refs.get("items") or [])[:8],
                         }
                         with lock:
@@ -2213,13 +2272,40 @@ def install_studio(app, store, data, import_export, vault=None):
             automatic_ids={e['moment']['id'] for e in source.get('exports',[]) if e.get('automatic')}
             reviewed=[m for m in source['moments'] if m.get('feedback') in ('keep','reject') or m['id'] in automatic_ids]
             energy=ensure_energy(source)
-            fresh=suggest(source['cues'],source['info']['duration'],source.get('campaign'),approach,excluded=reviewed+source.get('removed_rejected_moments',[]),source_context=source.get('filename',''),audio_energy=energy)
+            cues_snap=list(source['cues'])
+            dur_snap=source['info']['duration']
+            camp_snap=source.get('campaign')
+            fname_snap=source.get('filename','')
+            excl_snap=reviewed+source.get('removed_rejected_moments',[])
+        try:
+            from campaign_scout import scout_viral_references
+            scout_refs = scout_viral_references(campaign=camp_snap, filename=fname_snap)
+        except Exception:
+            scout_refs = {'query': '', 'items': [], 'playbook': {}, 'prompt_block': ''}
+        fresh=suggest(cues_snap,dur_snap,camp_snap,approach,excluded=excl_snap,source_context=fname_snap,audio_energy=energy,scout_refs=scout_refs)
+        playbook = scout_refs.get('playbook') or {}
+        ref_summary = {
+            'version': int(scout_refs.get('version') or 3),
+            'query': scout_refs.get('query', ''),
+            'count': len(scout_refs.get('items') or []),
+            'summary': playbook.get('summary') or '',
+            'playbook': playbook,
+            'items': (scout_refs.get('items') or [])[:8],
+        }
+        with lock:
+            source=get(id);require_idle(source)
             bank=sound_catalog()
             for m in fresh:m['sfx']=suggest_events(source['cues'],m,bank,source.get('campaign'))
+            automatic_ids={e['moment']['id'] for e in source.get('exports',[]) if e.get('automatic')}
+            reviewed=[m for m in source['moments'] if m.get('feedback') in ('keep','reject') or m['id'] in automatic_ids]
             fresh=[m for m in fresh if all(max(0,min(m['end'],r['end'])-max(m['start'],r['start']))/min(m['end']-m['start'],r['end']-r['start'])<.25 for r in reviewed+source.get('removed_rejected_moments',[]))]
             source.setdefault('moment_history',[]).append(source['moments'])
-            source['moments']=reviewed+fresh;save(source)
-        return jsonify(ok=True,added=len(fresh),message=f'{len(fresh)} new hook-first suggestions. Kept/rejected moments and exports are preserved.' if fresh else 'No new suitable moments found: check campaign relevance and complete speech boundaries, or select a moment manually.')
+            source['moments']=reviewed+fresh
+            if ref_summary['count']:
+                source['scout_references'] = ref_summary
+            save(source)
+        ref_note = f" ({ref_summary['summary']})" if ref_summary['summary'] else ''
+        return jsonify(ok=True,added=len(fresh),scout_references=ref_summary,message=f'{len(fresh)} new story-arc suggestions{ref_note}. Kept/rejected moments and exports are preserved.' if fresh else 'No new suitable moments found: check campaign relevance and complete speech boundaries, or select a moment manually.')
 
     @app.post('/api/studio/<id>/suggest-ai')
     def refresh_suggestions_ai(id):
@@ -2242,13 +2328,17 @@ def install_studio(app, store, data, import_export, vault=None):
             from campaign_scout import scout_viral_references
             scout_refs = scout_viral_references(campaign=campaign, filename=filename)
         except Exception:
-            scout_refs = {'query': '', 'items': [], 'prompt_block': ''}
+            scout_refs = {'query': '', 'items': [], 'playbook': {}, 'prompt_block': ''}
         from groq_ai import suggest_moments_unified, get_ai_settings
         fresh = suggest_moments_unified(vault, cues, duration, campaign=campaign, excluded=excluded, filename=filename, scout_refs=scout_refs)
         ai_label = get_ai_settings(vault).get("active_label", "AI")
+        playbook = scout_refs.get('playbook') or {}
         ref_summary = {
+            'version': int(scout_refs.get('version') or 3),
             'query': scout_refs.get('query', ''),
             'count': len(scout_refs.get('items') or []),
+            'summary': playbook.get('summary') or '',
+            'playbook': playbook,
             'items': (scout_refs.get('items') or [])[:8],
         }
         with lock:
@@ -2262,8 +2352,8 @@ def install_studio(app, store, data, import_export, vault=None):
             source['moments'] = reviewed + fresh
             source['scout_references'] = ref_summary
             save(source)
-        ref_note = f" (scouted {ref_summary['count']} viral references & avoided duplicates)" if ref_summary['count'] else ''
-        return jsonify(ok=True, added=len(fresh), scout_references=ref_summary, message=f'{len(fresh)} new {ai_label} picks{ref_note}.')
+        ref_note = f" (Scout v3: {ref_summary['summary']})" if ref_summary['summary'] else (f" (scouted {ref_summary['count']} viral references & avoided duplicates)" if ref_summary['count'] else '')
+        return jsonify(ok=True, added=len(fresh), scout_references=ref_summary, message=f'{len(fresh)} new {ai_label} meaning-first picks{ref_note}.')
 
     @app.get("/api/studio/<id>/transcript")
     def read_transcript(id):
@@ -2466,7 +2556,7 @@ def install_studio(app, store, data, import_export, vault=None):
             export['moment']['zoom_block_reason']=zoom_block_reason(source.get('campaign'))
             export['moment']['sfx']=validate_events(moment.get('sfx',[]) if body.get('sound_effects') is True else [],snapped_dur,sound_catalog(),source.get('campaign'))
             req_framing = str(body.get('framing_mode') or 'auto').strip().lower()
-            if req_framing not in ('auto', 'fit', 'crop'):
+            if req_framing not in ('auto', 'podcast_hybrid', 'fit', 'crop'):
                 req_framing = 'auto'
             export['moment']['framing_mode'] = req_framing
             req_cap_density = str(body.get('caption_density') or 'full').strip().lower()
@@ -2481,7 +2571,7 @@ def install_studio(app, store, data, import_export, vault=None):
             if req_framing == 'fit':
                 export['moment']['render_variant'] = 'fit'
                 export['variants'] = ['fit']
-            elif req_framing == 'crop' and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+            elif req_framing in ('crop', 'podcast_hybrid') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
                 export['moment']['render_variant'] = 'crop'
                 export['variants'] = ['crop']
             elif (low_ram or (os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send)) and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):

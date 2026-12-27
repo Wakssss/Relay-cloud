@@ -779,16 +779,141 @@ def extract_viral_patterns(refs):
     return [{"id": k, "label": labels[k], "weight": round(v, 1)} for k, v in ranked[:3]]
 
 
+def _parse_duration_sec(raw_val) -> float | None:
+    """Parse duration like 45, '0:48', '1:12', or '48s' into seconds (3..300s short-form range)."""
+    if isinstance(raw_val, (int, float)) and 3.0 <= float(raw_val) <= 300.0:
+        return round(float(raw_val), 1)
+    txt = str(raw_val or "").strip().lower()
+    if not txt:
+        return None
+    m_col = re.match(r"^(?:(\d+):)?(\d{1,2}):(\d{2})$", txt)
+    if m_col:
+        h = int(m_col.group(1) or 0)
+        mn = int(m_col.group(2) or 0)
+        sc = int(m_col.group(3) or 0)
+        tot = h * 3600 + mn * 60 + sc
+        return float(tot) if 3 <= tot <= 300 else None
+    m_sec = re.match(r"^(\d+(?:\.\d+)?)\s*s(?:ec)?$", txt)
+    if m_sec:
+        v = float(m_sec.group(1))
+        return round(v, 1) if 3.0 <= v <= 300.0 else None
+    return None
+
+
+def _fmt_views_compact(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.0f}K"
+    return str(n)
+
+
+def build_scout_playbook(refs: list[dict], query: str = "") -> dict:
+    """Analyze scouted viral outliers to extract actionable winning duration band, story angles,
+    thematic keywords, saturated topics to avoid, and recommended framing style."""
+    if not refs:
+        return {
+            "duration_band": None,
+            "dominant_angles": [],
+            "angle_keywords": [],
+            "recommended_framing": "auto",
+            "summary": "",
+        }
+
+    # 1. Winning duration band from scouted hits that carry duration metadata
+    durs = sorted(
+        float(r["duration_sec"])
+        for r in refs
+        if isinstance(r.get("duration_sec"), (int, float)) and 5.0 <= float(r["duration_sec"]) <= 180.0
+    )
+    duration_band = None
+    if durs:
+        n_d = len(durs)
+        med = durs[n_d // 2]
+        p25 = durs[max(0, int(n_d * 0.25))]
+        p75 = durs[min(n_d - 1, int(n_d * 0.75))]
+        duration_band = {
+            "median_sec": round(med, 1),
+            "p25_sec": round(p25, 1),
+            "p75_sec": round(p75, 1),
+            "samples": n_d,
+        }
+
+    # 2. Classify winning storytelling angles across outlier titles
+    angle_rules = [
+        ("Contrarian Insight", r"\b(?:truth|lie|wrong|myth|secret|nobody|actually|stop|never|why|mistake|real\s+reason|trap)\b"),
+        ("Personal Story / Confession", r"\b(?:admits?|confess|broke|regret|story|almost|quit|lost|saved|changed\s+my\s+life|emotional|cried|honest)\b"),
+        ("Debate / Tension", r"\b(?:vs\.?|debate|argue|confront|calls?\s+out|roast|exposed|heated|pushback|disagree|destroyed)\b"),
+        ("Tactical Rule / Mental Model", r"\b(?:rule|habit|how\s+to|formula|framework|mindset|psychology|brain|advice|lesson|millionaire|rich)\b"),
+        ("Comedy / Reaction", r"\b(?:funny|hilarious|laugh|reacts?|prank|awkward|caught|wild|unhinged|bro)\b"),
+    ]
+    angle_scores: dict[str, float] = {}
+    for r in refs:
+        t = str(r.get("title") or "")
+        w = 2.0 if int(r.get("view_count") or 0) >= 100_000 else 1.0
+        for label, pat in angle_rules:
+            if re.search(pat, t, re.I):
+                angle_scores[label] = angle_scores.get(label, 0.0) + w
+    dominant_angles = [lbl for lbl, _ in sorted(angle_scores.items(), key=lambda kv: -kv[1])[:3]]
+
+    # 3. Extract high-signal thematic keywords (excluding generic boilerplate)
+    stop = {
+        "the", "and", "for", "that", "this", "with", "from", "your", "have", "what", "when", "where",
+        "about", "into", "they", "them", "their", "been", "just", "like", "more", "most", "very",
+        "shorts", "short", "tiktok", "viral", "clip", "clips", "edit", "edits", "video", "youtube",
+        "reel", "reels", "podcast", "episode", "full", "part", "watch", "official", "best", "moments",
+    }
+    kw_counts: dict[str, float] = {}
+    for r in refs[:10]:
+        w = 2.0 if int(r.get("view_count") or 0) >= 100_000 else 1.0
+        for tok in re.findall(r"[a-zA-Z]{4,}", str(r.get("title") or "").casefold()):
+            if tok in stop:
+                continue
+            kw_counts[tok] = kw_counts.get(tok, 0.0) + w
+    angle_keywords = [k for k, _ in sorted(kw_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
+
+    # 4. Recommend framing style
+    all_blob = f"{query} " + " ".join(str(r.get("title") or "") + " " + str(r.get("channel") or "") for r in refs[:8])
+    is_pod = bool(re.search(r"\b(?:podcast|interview|diary|rogan|huberman|wisdom|talk|guest|host|episode|ep\d+|founder|ceo)\b", all_blob, re.I))
+    rec_framing = "podcast_hybrid" if is_pod else "auto"
+
+    # 5. Crisp 1-line summary for iOS Studio badge
+    top_v = max((int(r.get("view_count") or 0) for r in refs), default=0)
+    parts = [f"{len(refs)} viral refs"]
+    if top_v >= 1_000:
+        parts.append(f"top {_fmt_views_compact(top_v)} views")
+    if dominant_angles:
+        parts.append(" & ".join(dominant_angles[:2]))
+    if duration_band:
+        parts.append(f"~{int(round(duration_band['median_sec']))}s avg")
+    return {
+        "duration_band": duration_band,
+        "dominant_angles": dominant_angles,
+        "angle_keywords": angle_keywords,
+        "recommended_framing": rec_framing,
+        "summary": " · ".join(parts),
+    }
+
+
 def scout_viral_references(query="", campaign=None, filename="", limit=10):
-    """Scout v2: concurrently fetch viral view-count outliers + fresh Shorts/TikToks, rank by real views, and extract retention blueprints."""
+    """Scout v3: concurrently fetch viral view-count outliers + fresh Shorts/TikToks, rank by real views,
+    and build a structured Scout Playbook (winning angles, duration band, framing, anti-duplicate guard)."""
     import math
     import time
 
     q = _derive_scout_query(query=query, campaign=campaign, filename=filename)
     if not q:
-        return {"query": "", "items": [], "patterns": [], "top_views": 0, "prompt_block": ""}
+        return {
+            "query": "",
+            "version": 3,
+            "items": [],
+            "patterns": [],
+            "playbook": build_scout_playbook([], ""),
+            "top_views": 0,
+            "prompt_block": "",
+        }
 
-    cache_key = f"v2:{q.casefold()}"
+    cache_key = f"v3:{q.casefold()}"
     now = time.time()
     cached = _SCOUT_REF_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _SCOUT_REF_TTL:
@@ -841,8 +966,8 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
         term_hits = sum(1 for t in q_terms if t in blob)
         views_txt = str(it.get("views") or "").strip()
         view_count = parse_view_count(views_txt)
+        dur_sec = _parse_duration_sec(it.get("duration_sec") or it.get("duration") or it.get("duration_text"))
         is_short = str(it.get("format") or "").lower() == "short" or str(it.get("source") or "").lower() == "tiktok"
-        # Real viral outlier score: combines topic relevance + log10(views) + viral outlier bonus + short-form bonus
         log_views = math.log10(max(10, view_count)) if view_count > 0 else 1.8
         outlier_bonus = 6.0 if view_count >= 1_000_000 else (3.5 if view_count >= 100_000 else (1.5 if view_count >= 10_000 else 0.0))
         viral_score = round(term_hits * 3.5 + log_views * 3.2 + outlier_bonus + (2.0 if is_short else 0.0), 2)
@@ -853,6 +978,7 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
                 "platform": str(it.get("source") or it.get("platform") or "shorts"),
                 "views": views_txt,
                 "view_count": view_count,
+                "duration_sec": dur_sec,
                 "viral_score": viral_score,
                 "channel": str(it.get("channel") or "").strip()[:60],
                 "url": str(it.get("url") or "").strip(),
@@ -862,33 +988,43 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
     scored.sort(key=lambda pair: pair[0], reverse=True)
     refs = [item for _, item in scored[:limit]]
     patterns = extract_viral_patterns(refs)
+    playbook = build_scout_playbook(refs, query=q)
     top_views = max((int(r.get("view_count") or 0) for r in refs), default=0)
 
     if refs:
         lines = []
         for r in refs[:8]:
             tier = "OUTLIER" if r.get("view_count", 0) >= 100_000 else "REF"
-            meta = f"{tier} | {r['platform']} | {r['views']}" if r["views"] else f"{tier} | {r['platform']}"
+            dur_tag = f" | {int(round(r['duration_sec']))}s" if r.get("duration_sec") else ""
+            meta = f"{tier} | {r['platform']} | {r['views']}{dur_tag}" if r["views"] else f"{tier} | {r['platform']}{dur_tag}"
             lines.append(f"- [{meta}] {r['title']}")
         pattern_lines = "\n".join(f"  * {p['label']}" for p in patterns)
+        angles_line = ", ".join(playbook["dominant_angles"]) if playbook["dominant_angles"] else "High-meaning story & original insight"
+        dur_line = ""
+        if playbook.get("duration_band"):
+            db = playbook["duration_band"]
+            dur_line = f"- Winning clip length in this niche: ~{int(round(db['median_sec']))}s median (range {int(round(db['p25_sec']))}–{int(round(db['p75_sec']))}s).\n"
         prompt_block = (
-            f"\nSCOUT v2 VIRAL OUTLIER REFERENCES (ranked by real views for \"{q}\"):\n"
+            f"\nSCOUT v3 VIRAL PLAYBOOK (live viral outliers for \"{q}\"):\n"
             + "\n".join(lines)
-            + "\nWINNING DOPAMINE & RETENTION FORMATS IN THIS NICHE:\n"
+            + f"\nWINNING STORY ANGLES IN THIS NICHE: {angles_line}\n"
+            + dur_line
+            + "OBSERVED FORMAT PATTERNS:\n"
             + pattern_lines
-            + "\nSCOUT v2 ENFORCEMENT:\n"
-            "1. Optimize for 0-2s dopamine scroll-stop: pick moments with an instant visual/comedic spectacle you can flash as a 1.3s Climax Cold-Open right at 0.0s before the setup.\n"
-            "2. NEVER pick a moment/topic that duplicates any reference clip already posted above — choose FRESH, UNIQUE moments.\n"
-            "3. NEVER copy or lightly reword any reference title/caption above — write 100% original hooks & captions.\n"
+            + "\nSCOUT v3 ENFORCEMENT:\n"
+            "1. Match the winning STORYTELLING DEPTH & ANGLE above (meaningful insights, confessions, tension, or sharp reframes — NOT empty buzzwords).\n"
+            "2. NEVER pick a moment/topic that duplicates any reference clip already posted above — find FRESH, UNCLIPPED gems.\n"
+            "3. NEVER copy or lightly reword any reference title above — write 100% original hooks rooted in the clip's true idea.\n"
         )
     else:
         prompt_block = ""
 
     payload = {
         "query": q,
-        "version": 2,
+        "version": 3,
         "items": refs,
         "patterns": patterns,
+        "playbook": playbook,
         "top_views": top_views,
         "prompt_block": prompt_block,
     }
@@ -897,5 +1033,6 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
         oldest = min(_SCOUT_REF_CACHE, key=lambda k: _SCOUT_REF_CACHE[k][0])
         _SCOUT_REF_CACHE.pop(oldest, None)
     return payload
+
 
 

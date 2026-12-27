@@ -150,109 +150,22 @@ def suggest_moments_ai(vault, cues, duration, campaign=None, excluded=None, file
         except Exception:
             scout_refs = {"query": "", "items": [], "prompt_block": ""}
     cfg = get_config(vault)
-    minimum = max(min(15, duration), (campaign or {}).get("min_seconds", 12))
-    maximum = min(duration, (campaign or {}).get("max_seconds", 60))
-    transcript = _format_transcript(cues)
-    campaign_text = ""
-    if campaign:
-        campaign_text = (
-            f"\nCampaign brief: {campaign.get('title', '')}\n"
-            f"Topics: {', '.join(campaign.get('topics', []))}\n"
-            f"Rules: {'; '.join(campaign.get('rules', [])[:10])}\n"
-        )
-    scout_block = (scout_refs or {}).get("prompt_block", "")
-    excluded_text = ""
-    if excluded:
-        ranges = ", ".join(f"{r['start']:.1f}s-{r['end']:.1f}s" for r in excluded[:20])
-        excluded_text = f"\nAvoid overlapping these already-reviewed ranges: {ranges}\n"
+    from story_moments import run_chunked_meaning_finder
 
-    prompt = (
-        "You are an expert viral short-form editor (YouTube Shorts, Instagram Reels, TikTok) optimizing for 0-2s dopamine scroll-stop and >75% completion.\n"
-        f"Analyze the timestamped transcript below (total duration {duration:.1f}s) and pick up to 5 distinct, "
-        f"self-contained moments between {minimum:.0f}s and {maximum:.0f}s long (strongly prefer the punchy 12–24s sweet spot).\n"
-        "Prioritize: instant opening hook in the first 1.0 second (cut out slow narrator lead-ins like 'now that we...', 'first we need to...'), high-dopamine spectacle/comedy/reaction escalation, clean sentence boundaries.\n"
-        "CLIMAX COLD-OPEN PICK (REQUIRED): Inside each chosen clip [start, end], also pick the single wildest, funniest, or highest-spectacle 1.2s–1.5s window (cold_open_start to cold_open_end, at least 3.0s AFTER start) to flash right at 0.0s with a whoosh/boom before snapping back to the setup! Write a cheeky 3-6 word ALL CAPS ASCII teaser for it (cold_open_text, e.g. 'WAIT UNTIL HE TURNS IT ON', 'BRO REALLY ASKED THAT', 'WATCH WHAT HAPPENS NEXT') and pick cold_open_sfx ('whoosh_snap', 'sub_boom', or 'record_scratch').\n"
-        "ENDING RULE (STRICT): NEVER cut a clip on an unfinished cliffhanger or right before a reaction/taste-test/rating/verdict (e.g. never stop on 'Now onto the next dish' or 'Thumbs up or thumbs down?'). Always land on a real reaction, verdict, or punchline — or cut cleanly BEFORE the next setup begins.\n"
-        "HOOK REQUIREMENT: Each hook flashes once at the start on the top banner (3-7 words, ALL CAPS, pure ASCII text, zero emojis). Write it like a top viral Shorts/TikTok clipper talking naturally in 3rd-person (HE / BRO / creator name — NEVER 'WE' / 'OUR' / 'I') "
-        "(e.g. 'BRO CAUGHT A GTA 6 COP SLIPPING', 'HE TOLD THE COP HE WORKS THERE', 'MRBEAST CUTS SALMON WITH A KATANA', 'MRBEAST RATES THE GIANT COOKIE', 'IS THIS ACTUALLY A SUPERCAR?!'). "
-        "NEVER write 1st-person ('WE SPOTTED...'), dry nouns ('MISHAP', 'MIXUP', 'INCIDENT'), stiff comma headlines ('SPOTTED SUPERCAR, INSTANT THEFT'), colons, emojis, broken grammar, or generic filler ('INSANE MOMENT').\n"
-        "Never invent timestamps outside the transcript. Do not overlap chosen moments.\n"
-        f"{campaign_text}{scout_block}{excluded_text}\n"
-        "Return strict JSON matching:\n"
-        '{"moments": [{"start": 12.4, "end": 28.8, "hook": "HE TOLD THE COP HE WORKS THERE", "cold_open_start": 23.1, "cold_open_end": 24.4, "cold_open_text": "WAIT UNTIL HE SAYS THIS", "cold_open_sfx": "record_scratch", "retention_hook_type": "climax_cold_open", "dopamine_score": 93, "reason": "Why this cold-open + complete payoff hooks viewers (max 200 chars)"}]}\n\n'
-        f"TRANSCRIPT:\n{transcript}"
+    chosen = run_chunked_meaning_finder(
+        call_llm_fn=lambda prompt: _call_gemini(cfg["api_key"], cfg["model"], prompt, timeout=65),
+        cues=cues,
+        duration=duration,
+        campaign=campaign,
+        excluded=excluded,
+        filename=filename,
+        scout_refs=scout_refs,
+        provider_label=f"Gemini AI ({cfg['model']})",
+        editing_approach="gemini_ai",
+        max_chunk_chars=26000,
+        max_chunks=4,
+        max_results=5,
     )
-    data = _call_gemini(cfg["api_key"], cfg["model"], prompt, timeout=60)
-    raw_moments = data.get("moments") if isinstance(data, dict) else None
-    if not isinstance(raw_moments, list) or not raw_moments:
-        raise ValueError("Gemini did not return any moments. Try Relay's local suggestions.")
-
-    from studio import trim_cliffhanger_tail
-    scout_count = len((scout_refs or {}).get("items") or [])
-    chosen = []
-    for item in raw_moments:
-        if not isinstance(item, dict):
-            continue
-        try:
-            start = max(0.0, min(float(duration), float(item["start"])))
-            end = max(0.0, min(float(duration), float(item["end"])))
-        except (KeyError, TypeError, ValueError):
-            continue
-        start, end = trim_cliffhanger_tail(cues, start, end, duration, minimum=minimum, maximum=min(maximum + 2.0, 180.0))
-        if end - start < max(3.0, minimum - 2.0) or end - start > min(maximum + 2.0, 180.0):
-            continue
-        # Avoid overlapping already-excluded or already-picked moments
-        if any(
-            max(0, min(end, r["end"]) - max(start, r["start"])) / max(1e-6, min(end - start, r["end"] - r["start"])) >= 0.25
-            for r in (excluded or []) + chosen
-        ):
-            continue
-        hook = str(item.get("hook", "")).strip()[:150] or "AI suggested moment"
-        reason = str(item.get("reason", "")).strip()[:400] or "Selected by Gemini AI"
-        dopamine_score = min(100, max(1, int(float(item.get("dopamine_score") or 86))))
-        retention_type = str(item.get("retention_hook_type") or "climax_cold_open").strip()[:40]
-        cold_open_cfg = None
-        try:
-            co_s_abs = float(item.get("cold_open_start"))
-            co_e_abs = float(item.get("cold_open_end"))
-            co_s_rel = co_s_abs - start
-            co_e_rel = co_e_abs - start
-            clip_len = end - start
-            if co_s_rel >= 2.2 and co_e_rel <= clip_len - 0.15 and 0.9 <= (co_e_rel - co_s_rel) <= 2.0:
-                co_sfx = str(item.get("cold_open_sfx") or "whoosh_snap").strip().lower()
-                if co_sfx not in ("whoosh_snap", "sub_boom", "record_scratch"):
-                    co_sfx = "whoosh_snap"
-                cold_open_cfg = {
-                    "enabled": True,
-                    "cold_open_start": round(co_s_rel, 2),
-                    "cold_open_end": round(co_e_rel, 2),
-                    "teaser_text": str(item.get("cold_open_text") or "").strip()[:44],
-                    "sfx_style": co_sfx,
-                }
-        except (TypeError, ValueError):
-            cold_open_cfg = None
-        chosen.append({
-            "id": uuid.uuid4().hex,
-            "start": round(start, 3),
-            "end": round(end, 3),
-            "hook": hook,
-            "reason": f"Gemini AI ({cfg['model']}): {reason}",
-            "rank": 100 - len(chosen) * 5,
-            "hook_score": max(1, min(10, round(dopamine_score / 10))),
-            "dopamine_score": dopamine_score,
-            "retention_hook_type": retention_type,
-            "cold_open": cold_open_cfg,
-            "ending_review_required": True,
-            "campaign_matches": [],
-            "feedback": "unreviewed",
-            "crop_x": 50,
-            "editing_approach": "gemini_ai",
-            "ai_generated_suggestion": True,
-            "scout_referenced": scout_count,
-            "scout_version": int((scout_refs or {}).get("version") or 2),
-        })
-        if len(chosen) == 5:
-            break
     if not chosen:
         raise ValueError("No valid non-overlapping moments were returned by Gemini AI.")
     return chosen
