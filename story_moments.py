@@ -175,7 +175,7 @@ _BANNED_AI_FILLER_RE = re.compile(
     r"hear\s+me\s+out|here'?s\s+the\s+thing|did\s+you\s+know|"
     r"the\s+truth\s+will\s+shock\s+you|shock\s+you|nobody\s+expected\s+this|"
     r"game\s+changer|unreal\s+moment|must\s+watch|epic\s+moment|viral\s+moment|"
-    r"selected\s+moment|you\s+need\s+to\s+hear\s+this|don'?t\s+miss\s+this|"
+    r"selected\s+moment|manual\s+cut|you\s+need\s+to\s+hear\s+this|don'?t\s+miss\s+this|"
     r"in\s+this\s+video|long\s+story\s+short|that\s+story\s+kind\s+of\s+ends|"
     r"and\s+so\b|so\s+basically\b|moving\s+on\b"
     r")\b",

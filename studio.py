@@ -785,6 +785,20 @@ def render_pair(source, moment, folder, with_captions=True):
                 # Sound-effect, zoom and song timings were set against the untrimmed cut, so they would drift.
                 dropped = [k for k in ('sfx', 'zoom_cuts', 'music') if moment.get(k)]
                 moment = dict(moment, start=0.0, end=round(new_len, 3), sfx=[], zoom_cuts=[], music=None)
+                if isinstance(moment.get('cold_open'), dict) and moment['cold_open'].get('enabled'):
+                    try:
+                        from story_moments import find_payoff_splice_window
+                        remapped_sp = find_payoff_splice_window(remapped, 0.0, round(new_len, 3))
+                        co_upd = dict(moment['cold_open'])
+                        if remapped_sp:
+                            co_upd['cold_open_start'] = remapped_sp['clip_rel_start']
+                            co_upd['cold_open_end'] = remapped_sp['clip_rel_end']
+                        else:
+                            co_upd.pop('cold_open_start', None)
+                            co_upd.pop('cold_open_end', None)
+                        moment['cold_open'] = co_upd
+                    except Exception:
+                        pass
                 silence_note = f"Silence trim removed {orig_len - kept_len:.1f}s of dead air across {len(segments)} speech segment(s)."
                 if dropped:
                     silence_note += " Timed " + ", ".join(dropped) + " were skipped because trimming changes the timeline."
