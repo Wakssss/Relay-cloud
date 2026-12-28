@@ -3653,22 +3653,29 @@
     });
 
     // 8. CutVelo Top 1,000 Leaderboard Modal (#modal-leaderboard)
-    async function openLeaderboardModal() {
+    let _lbPollTimer = null;
+    async function openLeaderboardModal(forceRefresh = false, silent = false) {
       const body = $("leaderboard-modal-body");
-      body.innerHTML = `<div class="muted">Loading Top 1,000 Leaderboard…</div>`;
+      if (_lbPollTimer) { clearTimeout(_lbPollTimer); _lbPollTimer = null; }
+      if (!silent) body.innerHTML = `<div class="muted">Loading Top 1,000 Leaderboard…</div>`;
       if (!$("modal-leaderboard").open) $("modal-leaderboard").showModal();
       try {
-        const d = await apiFetch("/api/leaderboard");
+        const d = await apiFetch(forceRefresh ? "/api/leaderboard?refresh=1" : "/api/leaderboard");
         const me = d.me || {};
         const entries = Array.isArray(d.entries) ? d.entries : [];
         const myRank = me.opted_in ? (me.rank ? `#${me.rank}` : "1,000+") : "Hidden (Opt-in OFF)";
+        if (d.refreshing && $("modal-leaderboard").open) {
+          _lbPollTimer = setTimeout(() => {
+            if ($("modal-leaderboard").open) openLeaderboardModal(false, true);
+          }, 2500);
+        }
 
         body.innerHTML = `
           <div class="lb-card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
               <div>
                 <strong style="font-size:14px">Your Leaderboard Profile</strong>
-                <div class="muted" style="font-size:11.5px;margin-top:2px">Rank: <strong style="color:var(--accent)">${esc(myRank)}</strong> · Total Views: <strong>${fmtNum(me.total_views || 0)}</strong> (YT ${fmtNum(me.youtube_views || 0)} · IG ${fmtNum(me.instagram_views || 0)} · TT ${fmtNum(me.tiktok_views || 0)})</div>
+                <div class="muted" style="font-size:11.5px;margin-top:2px">Rank: <strong style="color:var(--accent)">${esc(myRank)}</strong> · Total Views: <strong>${fmtNum(me.total_views || 0)}</strong> (YT ${fmtNum(me.youtube_views || 0)} · IG ${fmtNum(me.instagram_views || 0)} · TT ${fmtNum(me.tiktok_views || 0)})${d.refreshing ? ` · <span style="color:var(--accent)">Syncing live views…</span>` : ""}</div>
               </div>
               <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:650;cursor:pointer">
                 <input type="checkbox" id="lb-show-views" ${me.opted_in ? "checked" : ""}> Show my views on Top 1,000
@@ -3711,12 +3718,12 @@
             </table>
           </div>`;
       } catch (err) {
-        body.innerHTML = `<p class="error-text">${esc(err.message || "Could not load Leaderboard")}</p>`;
+        if (!silent) body.innerHTML = `<p class="error-text">${esc(err.message || "Could not load Leaderboard")}</p>`;
       }
     }
 
-    $("an-leaderboard-btn")?.addEventListener("click", openLeaderboardModal);
-    $("leaderboard-refresh-btn")?.addEventListener("click", openLeaderboardModal);
+    $("an-leaderboard-btn")?.addEventListener("click", () => openLeaderboardModal(false));
+    $("leaderboard-refresh-btn")?.addEventListener("click", () => openLeaderboardModal(true));
     $("leaderboard-modal-body")?.addEventListener("click", async (e) => {
       if (e.target.id === "lb-save-handle") {
         const handle = ($("lb-handle-input")?.value || "").trim();
