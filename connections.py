@@ -180,12 +180,15 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 "Instagram 1-tap connect isn't configured on the server yet. Add META_APP_ID and META_APP_SECRET in Render Environment."
             )
         body = request.get_json(silent=True) or {}
+        raw_ret = str(body.get("return_url") or "").strip()
+        is_mobile_scheme = bool(re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I))
         is_mobile = bool(
             request.headers.get("X-Relay-Mobile-Token")
+            or request.headers.get("X-User-Token")
             or request.headers.get("Authorization")
+            or is_mobile_scheme
         )
-        raw_ret = str(body.get("return_url") or "").strip()
-        if re.match(r"^(?:exp|exps|relay|cutvelo)://", raw_ret, re.I):
+        if is_mobile_scheme:
             return_url = raw_ret
         elif re.match(r"^/(?:app|deliver|studio|campaigns|analytics)(?:\?[^\s#]*)?$", raw_ret):
             return_url = raw_ret
@@ -279,8 +282,12 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                 400,
             )
         if request.args.get("error") or not request.args.get("code"):
+            err_msg = str(request.args.get("error_description") or request.args.get("error") or "Account permission was not granted. Try again.")
+            if item.get("mobile") and item.get("return_url"):
+                sep = "&" if "?" in item["return_url"] else "?"
+                return redirect(item["return_url"] + sep + urlencode({"oauth_error": err_msg}))
             return (
-                "Account permission was not granted. Return to Relay to try again.",
+                "Account permission was not granted. Return to CutVelo to try again.",
                 400,
             )
         config = vault.get(platform + "_config", {})
@@ -352,7 +359,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                         "refresh_token_expires_at": time.time()+float(tokens["refresh_token_expires_in"]) if tokens.get("refresh_token_expires_in") else 0,
                         "expires_at": time.time() + tokens.get("expires_in", 3600),
                     },
-                    set_active=True,
+                    set_active=(not owner_uid or not vault.get("youtube")),
                 )
             else:
                 base = META + "/" + config.get("version", META_VERSION)
@@ -480,7 +487,11 @@ def install_connections(app, vault, store, publisher_factory, session=None):
                             or "This Instagram account is already connected to another CutVelo account. Disconnect it there first."
                         )
                     pages = allowed_pages
-                vault.set("meta_pages", pages)
+                existing_pages = [p for p in (vault.get("meta_pages") or []) if isinstance(p, dict) and p.get("id")]
+                merged_pages = {str(p["id"]): p for p in existing_pages}
+                for page_acc in pages:
+                    merged_pages[str(page_acc["id"])] = page_acc
+                vault.set("meta_pages", list(merged_pages.values()))
                 for idx, page_acc in enumerate(pages):
                     upsert_platform_account(vault, "instagram", page_acc, set_active=(idx == 0 and not vault.get("instagram")))
             ds = app.config.get("DRIVE_SYNC")
@@ -539,7 +550,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
         current_user = ua.get("resolve_current_user", lambda: None)()
         if current_user and aid:
             owned = ua.get("owned_account_ids", lambda p, u: set())(platform, current_user["id"])
-            if owned and aid not in owned:
+            if aid not in owned:
                 raise ValueError("That account belongs to a different CutVelo user.")
         account = select_platform_account(vault, platform, aid)
         if not account and platform == "instagram":

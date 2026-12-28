@@ -237,6 +237,10 @@ def install_user_auth(app, store):
             cand = auth[7:].strip()
             if cand.startswith("cvu_"):
                 return cand
+        if request.method in ("GET", "HEAD"):
+            q = (request.args.get("token") or "").strip()
+            if q.startswith("cvu_"):
+                return q
         return ""
 
     def _lookup_session_user(token: str):

@@ -229,14 +229,16 @@ def install_leaderboard(app, store, vault):
         )
         return dict(db.execute("SELECT * FROM leaderboard_entries WHERE user_key = ?", (user_key,)).fetchone())
 
-    def _build_response(user_key: str, email: str, user_id: str | None) -> dict:
+    def _build_response(user_key: str, email: str, user_id: str | None, force_refresh: bool = False) -> dict:
         metrics = _compute_verified_metrics(user_id)
         now = _now_iso()
-        if metrics["total_posts"] == 0:
+        refreshing = False
+        if metrics["total_posts"] == 0 or force_refresh:
             try:
                 ref = app.extensions.get("refresh_analytics")
                 if ref:
-                    ref()
+                    triggered = ref()
+                    refreshing = bool(triggered)
             except Exception:
                 pass
         with store.connect() as db:
@@ -312,6 +314,7 @@ def install_leaderboard(app, store, vault):
 
         return {
             "ok": True,
+            "refreshing": refreshing,
             "me": {
                 "display_handle": me["display_handle"],
                 "opted_in": bool(me["opted_in"]),
@@ -340,7 +343,8 @@ def install_leaderboard(app, store, vault):
     @app.get("/api/leaderboard")
     def get_leaderboard():
         user_key, email, user_id = _resolve_actor()
-        return jsonify(_build_response(user_key, email, user_id))
+        force_refresh = str(request.args.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+        return jsonify(_build_response(user_key, email, user_id, force_refresh=force_refresh))
 
     @app.post("/api/leaderboard/profile")
     def update_leaderboard_profile():
@@ -384,7 +388,7 @@ def install_leaderboard(app, store, vault):
                 UPDATE leaderboard_entries
                 SET display_handle = ?, display_handle_lower = ?, opted_in = ?,
                     total_views = ?, total_likes = ?, total_comments = ?, total_posts = ?,
-                    youtube_views = ?, instagram_views = ?, updated_at = ?
+                    youtube_views = ?, instagram_views = ?, tiktok_views = ?, updated_at = ?
                 WHERE user_key = ?
                 """,
                 (
@@ -397,6 +401,7 @@ def install_leaderboard(app, store, vault):
                     metrics["total_posts"] if use_live else me["total_posts"],
                     metrics["youtube_views"] if use_live else me["youtube_views"],
                     metrics["instagram_views"] if use_live else me["instagram_views"],
+                    metrics["tiktok_views"] if use_live else int(me.get("tiktok_views") or 0),
                     now,
                     user_key,
                 ),

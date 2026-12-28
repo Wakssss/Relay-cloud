@@ -532,6 +532,20 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                                 "video_volume": 100,
                             }
                 try:
+                    # Enforce customer social account isolation: never fall back to owner default accounts.
+                    if clip.get("owner_user_id"):
+                        ua_pub = app.extensions.get("user_auth") or {}
+                        owned_fn = ua_pub.get("owned_account_ids")
+                        owned_ids = set(owned_fn(platform, str(clip["owner_user_id"])) or set()) if callable(owned_fn) else set()
+                        if not owned_ids:
+                            raise ProviderError(
+                                f"Connect your own {platform.title()} account in Settings before posting."
+                            )
+                        targets = dict(clip.get("target_accounts") or {})
+                        chosen = str(targets.get(platform) or "").strip()
+                        if chosen not in owned_ids:
+                            targets[platform] = sorted(owned_ids)[0]
+                            clip["target_accounts"] = targets
                     # Apply to manual, automatic and scheduled submissions alike.
                     # Accepted uploads retain their existing receipt/status workflow.
                     if allow_new:
@@ -767,6 +781,35 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             return True
         return False
 
+    _OWNER_ONLY_PREFIXES = (
+        "/api/drive/",
+        "/api/mobile/",
+        "/api/inbox/",
+    )
+    _OWNER_ONLY_EXACT = {
+        "/api/connections/config",
+        "/api/ai/config",
+        "/api/storage",
+    }
+
+    def _is_owner_only_path(path):
+        if path in _OWNER_ONLY_EXACT:
+            return True
+        return any(path.startswith(p) for p in _OWNER_ONLY_PREFIXES)
+
+    def _is_customer_session_authed():
+        if _is_owner_only_path(request.path):
+            return False
+        ua = app.extensions.get("user_auth") or {}
+        resolve_fn = ua.get("resolve_current_user")
+        if not callable(resolve_fn):
+            return False
+        try:
+            user = resolve_fn()
+        except Exception:
+            return False
+        return bool(user and user.get("id"))
+
     def _is_mobile_authed():
         cloud_token = os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
         hdr = request.headers.get("X-Relay-Mobile-Token", "").strip()
@@ -783,7 +826,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         ):
             return True
 
-        # 2. Private LAN / Tailscale auth via Vault-stored mobile_pairing_token
+        # 2. Signed-in CutVelo Customer session (X-User-Token / Bearer cvu_... / media ?token=cvu_...)
+        if _is_customer_session_authed():
+            return True
+
+        # 3. Private LAN / Tailscale auth via Vault-stored mobile_pairing_token
         if not _is_private_lan(request.remote_addr):
             return False
         expected = _mobile_token()
@@ -1270,9 +1317,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 if str(cur.get("id") or "") not in owned:
                     accounts[plat] = scoped[0] if scoped else {"connected": False, "id": "", "name": "", "username": ""}
         meta = vault.get("instagram_config", {})
+        raw_meta_pages = vault.get("meta_pages", []) or []
+        if current_user:
+            owned_ig = ua.get("owned_account_ids", lambda p, u: set())("instagram", str(current_user.get("id") or ""))
+            raw_meta_pages = [a for a in raw_meta_pages if str(a.get("id") or "") in owned_ig]
         choices = [
             {k: a.get(k, "") for k in ("id", "name", "username")}
-            for a in vault.get("meta_pages", [])
+            for a in raw_meta_pages
         ]
         from gemini_ai import public_status as gemini_status
         from groq_ai import get_ai_settings
