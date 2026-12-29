@@ -2461,7 +2461,9 @@ dialog.modal::backdrop {
 .cv-col{flex:1;max-width:240px;display:flex;flex-direction:column;gap:14px;animation:cvColUp linear infinite;will-change:transform}
 .cv-col.down{animation-name:cvColDown}
 .cv-wall-tile{position:relative;width:100%;aspect-ratio:9/16;border-radius:16px;overflow:hidden;border:1px solid rgba(182,232,107,.32);box-shadow:0 0 24px rgba(182,232,107,.14);background:#0c140e;flex:none}
-.cv-wall-tile video{width:100%;height:100%;object-fit:cover;display:block}
+.cv-wall-tile video,.cv-wall-img{width:100%;height:100%;object-fit:cover;display:block}
+.cv-wall-img{animation:cvKenBurns 14s ease-in-out infinite alternate}
+@keyframes cvKenBurns{0%{transform:scale(1)}100%{transform:scale(1.12)}}
 .cv-wall-pill{position:absolute;left:8px;bottom:8px;font-size:10px;font-weight:800;letter-spacing:.04em;padding:3px 8px;border-radius:999px;background:rgba(9,15,11,.76);color:var(--accent);border:1px solid rgba(182,232,107,.35);backdrop-filter:blur(6px)}
 @keyframes cvColUp{from{transform:translateY(0)}to{transform:translateY(-50%)}}
 @keyframes cvColDown{from{transform:translateY(-50%)}to{transform:translateY(0)}}

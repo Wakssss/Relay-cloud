@@ -1115,7 +1115,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.get("/api/public/showcase-clips")
     def public_showcase_clips():
-        """Return up to 12 owner-posted clips (iOS/Desktop) for the CutVelo Desktop login background wall."""
+        """Return up to 12 owner-posted clips & synced Shorts/Reels for the CutVelo Desktop login wall."""
         posted_items = []
         fallback_items = []
         for clip in store.clips():
@@ -1132,11 +1132,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             meta = clip.get("metadata") or {}
             entry = {
                 "id": cid,
+                "type": "video",
                 "title": str(meta.get("youtube_title") or meta.get("title") or clip.get("filename") or "CutVelo Clip")[:80],
                 "posted": is_posted,
                 "platform": _clip_posted_platform(clip),
                 "video_url": f"/api/public/showcase-clips/{cid}/video",
                 "cover_url": f"/api/public/showcase-clips/{cid}/cover",
+                "views": 0,
                 "_ts": ts,
             }
             if is_posted:
@@ -1145,10 +1147,63 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 fallback_items.append(entry)
         posted_items.sort(key=lambda x: x["_ts"], reverse=True)
         fallback_items.sort(key=lambda x: x["_ts"], reverse=True)
-        combined = (posted_items[:12] if len(posted_items) >= 6 else (posted_items + fallback_items)[:12])
+        combined = (posted_items[:8] if len(posted_items) >= 4 else (posted_items + fallback_items)[:8])
+
+        # Also pull owner's live posted YouTube Shorts & Instagram Reels from synced channel_videos
+        # (especially useful when finished clips were cleared from Library after posting on iOS).
+        channel_cards = []
+        try:
+            with store.connect() as db:
+                claimed_pairs = set()
+                try:
+                    for cr in db.execute("SELECT platform, account_id FROM social_account_claims").fetchall():
+                        claimed_pairs.add((str(cr["platform"] or "").lower(), str(cr["account_id"] or "")))
+                except Exception:
+                    pass
+                snaps = {}
+                try:
+                    for sr in db.execute("SELECT id, body FROM analytics_snapshots").fetchall():
+                        try:
+                            m = (json.loads(sr["body"] or "{}")).get("metrics") or {}
+                            snaps[str(sr["id"])] = int(m.get("views") or 0)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                rows = db.execute(
+                    "SELECT identity, platform, account_id, video_id, title, published_at, thumbnail "
+                    "FROM channel_videos WHERE thumbnail != '' ORDER BY published_at DESC LIMIT 24"
+                ).fetchall()
+                for row in rows:
+                    plat = str(row["platform"] or "").lower()
+                    aid = str(row["account_id"] or "")
+                    if (plat, aid) in claimed_pairs:
+                        continue
+                    thumb = str(row["thumbnail"] or "").strip()
+                    if not thumb.startswith(("https://", "http://")):
+                        continue
+                    ident = str(row["identity"] or f"{plat}:{aid}:{row['video_id']}")
+                    channel_cards.append(
+                        {
+                            "id": f"cv_{row['video_id']}",
+                            "type": "channel_card",
+                            "title": str(row["title"] or "Posted Clip")[:80],
+                            "posted": True,
+                            "platform": plat,
+                            "video_url": "",
+                            "cover_url": thumb,
+                            "views": snaps.get(ident, 0),
+                            "_ts": str(row["published_at"] or ""),
+                        }
+                    )
+        except Exception:
+            pass
+
+        if len(combined) < 12 and channel_cards:
+            combined.extend(channel_cards[: (12 - len(combined))])
         for it in combined:
             it.pop("_ts", None)
-        resp = jsonify(ok=True, clips=combined, posted_count=len(posted_items))
+        resp = jsonify(ok=True, clips=combined, posted_count=len(posted_items) + len(channel_cards))
         resp.headers["Cache-Control"] = "public, max-age=120"
         return resp
 
@@ -1159,11 +1214,15 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             abort(404)
         video_path = Path(str(clip.get("video") or ""))
         if (not video_path.is_file()) and clip.get("drive_file_id"):
-            try:
-                clip = drive_sync.ensure_clip_local(clip, need_cover=False)
-                video_path = Path(str(clip.get("video") or ""))
-            except Exception:
-                pass
+            with lock_for(id):
+                fresh = store.get(id) or clip
+                video_path = Path(str(fresh.get("video") or ""))
+                if not video_path.is_file() and fresh.get("drive_file_id"):
+                    try:
+                        fresh = drive_sync.ensure_clip_local(fresh, need_cover=False)
+                        video_path = Path(str(fresh.get("video") or ""))
+                    except Exception:
+                        pass
         if not video_path.is_file():
             abort(404)
         resp = send_file(video_path, mimetype="video/mp4", conditional=True)
@@ -1176,12 +1235,16 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         if not clip or str(clip.get("owner_user_id") or "").strip():
             abort(404)
         cover_path = Path(str(clip.get("cover") or ""))
-        if (not cover_path.is_file()) and clip.get("drive_file_id"):
-            try:
-                clip = drive_sync.ensure_cover_local(clip)
-                cover_path = Path(str(clip.get("cover") or ""))
-            except Exception:
-                pass
+        if (not cover_path.is_file()) and (clip.get("drive_cover_file_id") or clip.get("drive_file_id")):
+            with lock_for(id):
+                fresh = store.get(id) or clip
+                cover_path = Path(str(fresh.get("cover") or ""))
+                if not cover_path.is_file():
+                    try:
+                        fresh = drive_sync.ensure_cover_local(fresh)
+                        cover_path = Path(str(fresh.get("cover") or ""))
+                    except Exception:
+                        pass
         if not cover_path.is_file():
             abort(404)
         resp = send_file(cover_path, mimetype="image/jpeg", conditional=True)

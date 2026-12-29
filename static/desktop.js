@@ -395,6 +395,7 @@
 
   function hideAuthGate() {
     $("auth-gate").hidden = true;
+    window.CutVeloOnboarding?.pauseWall?.($("auth-gate-wall"));
   }
 
   window.addEventListener("cutvelo:session-changed", () => {
@@ -537,6 +538,9 @@
     });
     renderTopbar();
     renderActiveTab();
+    if (nextTab === "campaigns") {
+      setTimeout(() => window.CutVeloMaybeShowCampaignDisclaimer?.(), 140);
+    }
   }
 
   function renderActiveTab() {
@@ -3343,12 +3347,14 @@
       } catch {}
       const tour = $("cv-tour");
       const onboard = $("cv-onboard");
-      if ((tour && !tour.hidden) || (onboard && !onboard.hidden)) return;
+      const gate = $("auth-gate");
+      if ((tour && !tour.hidden) || (onboard && !onboard.hidden) || (gate && !gate.hidden)) return;
       openCampaignDisclaimerModal();
     }
-    $("nav-campaigns")?.addEventListener("click", () => {
-      setTimeout(maybeShowCampaignDisclaimer, 120);
-    });
+    window.CutVeloMaybeShowCampaignDisclaimer = maybeShowCampaignDisclaimer;
+    if (state.tab === "campaigns") {
+      setTimeout(maybeShowCampaignDisclaimer, 240);
+    }
     $("camp-disclaimer-open")?.addEventListener("click", openCampaignDisclaimerModal);
     $("camp-disclaimer-toolbar-btn")?.addEventListener("click", openCampaignDisclaimerModal);
     $("camp-disclaimer-ack")?.addEventListener("click", () => {

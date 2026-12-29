@@ -68,28 +68,75 @@
     return showcasePromise;
   }
 
+  function pauseWall(wallEl) {
+    if (!wallEl) return;
+    wallEl.querySelectorAll("video").forEach((v) => { try { v.pause(); } catch {} });
+  }
+  function resumeWall(wallEl) {
+    if (!wallEl) return;
+    wallEl.querySelectorAll("video").forEach((v) => { try { v.play().catch(() => {}); } catch {} });
+  }
+  function fmtViews(n) {
+    const v = Number(n || 0);
+    if (v >= 1000000) return (v / 1000000).toFixed(1) + "M";
+    if (v >= 1000) return (v / 1000).toFixed(1) + "K";
+    return v > 0 ? String(v) : "";
+  }
+
   function stage(name) {
     show("cv-onboard", !!name);
     ["cv-splash", "cv-auth", "cv-terms"].forEach((s) => show(s, s === "cv-" + name));
     document.body.style.overflow = name ? "hidden" : "";
-    if (name === "splash" || name === "auth") populateWall($("cv-wall"));
+    if (name === "splash" || name === "auth") {
+      pauseWall($("auth-gate-wall"));
+      populateWall($("cv-wall"));
+      resumeWall($("cv-wall"));
+    } else {
+      pauseWall($("cv-wall"));
+    }
     show("cv-skip", name === "auth" && !(session && session.token));
   }
 
   async function populateWall(wallEl) {
     const wall = wallEl || $("cv-wall");
-    if (!wall || wall.dataset.built === "1") return;
+    if (!wall) return;
+    if (wall.id === "auth-gate-wall" && $("cv-onboard") && !$("cv-onboard").hidden) {
+      return;
+    }
+    if (wall.dataset.built === "1") {
+      resumeWall(wall);
+      return;
+    }
     wall.dataset.built = "1";
-    const postedClips = await loadShowcaseClips();
+    const showcase = await loadShowcaseClips();
     const fallbacks = [1, 2, 3, 4, 5, 6].map((n) => ({
+      type: "video",
       video_url: `/static/bgclips/clip${n}.mp4`,
       cover_url: "",
       posted: false,
+      platform: "",
+      views: 0,
       title: "",
     }));
-    const pool = postedClips.length ? postedClips : fallbacks;
-    const COLS = window.innerWidth < 700 ? 2 : 5;
+    const videoClips = showcase.filter((x) => x.video_url);
+    const cardClips = showcase.filter((x) => !x.video_url && x.cover_url);
+    // Keep moving video clips interwoven with any posted iOS Shorts/Reels channel cards
+    let pool = [];
+    if (videoClips.length >= 4) {
+      pool = [...videoClips, ...cardClips];
+    } else if (videoClips.length > 0 || cardClips.length > 0) {
+      const mixed = [...videoClips, ...cardClips];
+      for (let i = 0; i < Math.max(mixed.length, fallbacks.length); i++) {
+        if (mixed[i % mixed.length]) pool.push(mixed[i % mixed.length]);
+        if (videoClips.length < 2) pool.push(fallbacks[i % fallbacks.length]);
+      }
+    } else {
+      pool = fallbacks;
+    }
+
+    const COLS = window.innerWidth < 700 ? 2 : 4;
     wall.innerHTML = "";
+    let videoSeq = 0;
     for (let c = 0; c < COLS; c++) {
       const col = document.createElement("div");
       col.className = "cv-col " + (c % 2 ? "down" : "up");
@@ -101,34 +148,46 @@
       [...track, ...track].forEach((item, k) => {
         const tile = document.createElement("div");
         tile.className = "cv-wall-tile";
-        const v = document.createElement("video");
-        v.src = item.video_url;
-        if (item.cover_url) v.poster = item.cover_url;
-        v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.preload = "metadata";
-        v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
-        const fallbackIdx = ((c * 2 + k) % 6) + 1;
-        v.addEventListener("error", () => {
-          if (!v.dataset.fb) {
-            v.dataset.fb = "1";
-            v.removeAttribute("poster");
-            v.src = `/static/bgclips/clip${fallbackIdx}.mp4`;
-            v.play().catch(() => {});
-          }
-        });
-        const play = () => { v.play().catch(() => {}); };
-        v.addEventListener("loadedmetadata", () => {
-          try {
-            if (v.duration && isFinite(v.duration) && v.duration > 3) {
-              v.currentTime = (k * 1.7 + c * 0.9) % Math.max(1, v.duration - 1);
+        if (item.video_url) {
+          const v = document.createElement("video");
+          if (item.cover_url) v.poster = item.cover_url;
+          v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.preload = "metadata";
+          v.setAttribute("muted", ""); v.setAttribute("playsinline", "");
+          const fallbackIdx = ((c * 2 + k) % 6) + 1;
+          v.addEventListener("error", () => {
+            if (!v.dataset.fb) {
+              v.dataset.fb = "1";
+              v.removeAttribute("poster");
+              v.src = `/static/bgclips/clip${fallbackIdx}.mp4`;
+              v.play().catch(() => {});
             }
-          } catch {}
-          play();
-        }, { once: true });
-        tile.appendChild(v);
+          });
+          v.addEventListener("loadedmetadata", () => {
+            try {
+              if (v.duration && isFinite(v.duration) && v.duration > 3) {
+                v.currentTime = (k * 1.7 + c * 0.9) % Math.max(1, v.duration - 1);
+              }
+            } catch {}
+            v.play().catch(() => {});
+          }, { once: true });
+          const delay = Math.min(1800, (videoSeq++) * 90);
+          setTimeout(() => { v.src = item.video_url; }, delay);
+          tile.appendChild(v);
+        } else if (item.cover_url) {
+          const img = document.createElement("img");
+          img.src = item.cover_url;
+          img.alt = item.title || "Posted CutVelo Clip";
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.className = "cv-wall-img";
+          tile.appendChild(img);
+        }
         if (item.posted) {
           const tag = document.createElement("span");
           tag.className = "cv-wall-pill";
-          tag.textContent = item.platform === "youtube" ? "▶ Shorts" : item.platform === "instagram" ? "◎ Reels" : "⚡ CutVelo";
+          const vStr = fmtViews(item.views);
+          const platLbl = item.platform === "youtube" ? "▶ Shorts" : item.platform === "instagram" ? "◎ Reels" : "⚡ CutVelo";
+          tag.textContent = vStr ? `${platLbl} · ${vStr}` : platLbl;
           tile.appendChild(tag);
         }
         col.appendChild(tile);
@@ -476,6 +535,7 @@
     openTermsReview: () => openTerms(true),
     openAuth: (withSplash = false) => openAuth(withSplash),
     populateWall,
+    pauseWall,
   };
 
   async function boot() {
