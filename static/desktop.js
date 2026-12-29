@@ -382,6 +382,7 @@
   // ---------- Auth Gate & Boot ----------
   function showAuthGate(errMsg = "") {
     $("auth-gate").hidden = false;
+    window.CutVeloOnboarding?.populateWall?.($("auth-gate-wall"));
     const srvIn = $("auth-server-input");
     if (srvIn && !srvIn.value) srvIn.value = state.serverBase || DEFAULT_CLOUD_URL;
     if (errMsg) {
@@ -395,6 +396,11 @@
   function hideAuthGate() {
     $("auth-gate").hidden = true;
   }
+
+  window.addEventListener("cutvelo:session-changed", () => {
+    hideAuthGate();
+    refreshState(true);
+  });
 
   async function refreshState(silent = false) {
     try {
@@ -3325,7 +3331,31 @@
       $("set-auto-dl-campaign").checked = localStorage.getItem("cutvelo_auto_dl_campaign") === "1";
     }
 
-    // 3. Campaigns: CutVelo Exclusive dropdown + 3rd-Party Disclaimer dismiss
+    // 3. Campaigns: CutVelo Exclusive dropdown + iOS-parity 3rd-Party Disclaimer Modal & Banner
+    const CAMP_DISCLAIMER_KEY = "cutvelo_campaigns_disclaimer_ack_v1";
+    function openCampaignDisclaimerModal() {
+      const dlg = $("modal-campaign-disclaimer");
+      if (dlg && !dlg.open) dlg.showModal();
+    }
+    function maybeShowCampaignDisclaimer() {
+      try {
+        if (localStorage.getItem(CAMP_DISCLAIMER_KEY) === "true") return;
+      } catch {}
+      const tour = $("cv-tour");
+      const onboard = $("cv-onboard");
+      if ((tour && !tour.hidden) || (onboard && !onboard.hidden)) return;
+      openCampaignDisclaimerModal();
+    }
+    $("nav-campaigns")?.addEventListener("click", () => {
+      setTimeout(maybeShowCampaignDisclaimer, 120);
+    });
+    $("camp-disclaimer-open")?.addEventListener("click", openCampaignDisclaimerModal);
+    $("camp-disclaimer-toolbar-btn")?.addEventListener("click", openCampaignDisclaimerModal);
+    $("camp-disclaimer-ack")?.addEventListener("click", () => {
+      try { localStorage.setItem(CAMP_DISCLAIMER_KEY, "true"); } catch {}
+      const dlg = $("modal-campaign-disclaimer");
+      if (dlg && dlg.open) dlg.close();
+    });
     $("camp-cutvelo-btn")?.addEventListener("click", () => {
       const dd = $("camp-cutvelo-dropdown");
       if (dd) dd.hidden = !dd.hidden;

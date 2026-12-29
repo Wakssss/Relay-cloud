@@ -6,15 +6,20 @@
   <title>CutVelo — Creator Studio & Publisher</title>
   <meta name="description" content="CutVelo Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
   <link rel="icon" href="/static/cutvelo.ico?v=20261226a">
-  <link rel="stylesheet" href="/static/desktop.css?v=20261227b">
-  <script src="/static/legal_terms.js?v=20261226d" defer></script>
-  <script src="/static/onboarding.js?v=20261226d" defer></script>
-  <script src="/static/desktop.js?v=20261228a" defer></script>
+  <link rel="stylesheet" href="/static/desktop.css?v=20261229a">
+  <script src="/static/legal_terms.js?v=20261229a" defer></script>
+  <script src="/static/onboarding.js?v=20261229a" defer></script>
+  <script src="/static/desktop.js?v=20261229a" defer></script>
 </head>
 <body>
 
-  <!-- Cloud Auth Gate (shown only on remote Render host if token not saved yet) -->
+  <!-- Cloud Auth Gate (shown only on remote Render host if token/session not saved yet) -->
   <div id="auth-gate" class="auth-gate" hidden>
+    <div class="cv-bg" aria-hidden="true">
+      <span class="cv-orb o1"></span><span class="cv-orb o2"></span><span class="cv-orb o3"></span>
+      <div id="auth-gate-wall" class="cv-wall"></div><span class="cv-grid"></span>
+      <span class="cv-spark s1"></span><span class="cv-spark s2"></span><span class="cv-spark s3"></span><span class="cv-spark s4"></span><span class="cv-spark s5"></span><span class="cv-spark s6"></span><span class="cv-spark s7"></span><span class="cv-spark s8"></span>
+    </div>
     <form id="auth-form" class="auth-card">
       <div class="auth-brand">
         <img src="/static/cutvelo-logo.png?v=20261226a" alt="CutVelo logo">
@@ -27,8 +32,13 @@
       <label class="field-label" for="auth-token-input" style="margin-top:10px">Cloud Access Token</label>
       <input id="auth-token-input" class="field-input" type="password" autocomplete="current-password" placeholder="Paste your CutVelo Cloud token…" required>
       <p id="auth-error" class="error-text" role="alert" hidden></p>
-      <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px">
+      <div style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <button id="auth-open-signup-btn" class="btn btn-ghost btn-sm" type="button">Creator Sign Up / Log In</button>
         <button id="auth-submit-btn" class="btn btn-primary" type="submit">Unlock Workspace ↗</button>
+      </div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:center;gap:14px;font-size:12px">
+        <a href="/terms" target="_blank" rel="noopener" style="color:var(--text-muted)">Terms &amp; Services</a>
+        <a href="/privacy" target="_blank" rel="noopener" style="color:var(--text-muted)">Privacy Policy</a>
       </div>
     </form>
   </div>
@@ -83,6 +93,12 @@
         <div id="sidebar-pinned-title" class="pinned-mini-title"></div>
       </div>
 
+      <div class="sidebar-legal-links">
+        <button type="button" id="sidebar-tour-btn" class="sidebar-mini-link">✨ Interactive Tour</button>
+        <button type="button" id="sidebar-terms-btn" class="sidebar-mini-link">📄 Terms &amp; Services</button>
+        <a href="/privacy" target="_blank" rel="noopener" class="sidebar-mini-link">🔒 Privacy Policy ↗</a>
+      </div>
+
       <div class="sidebar-status">
         <span id="conn-dot" class="status-dot"></span>
         <span id="conn-label">Connecting…</span>
@@ -105,6 +121,7 @@
             <span id="topbar-channel-count" class="channel-count" hidden>2</span>
             <span aria-hidden="true">▾</span>
           </button>
+          <button type="button" id="topbar-tour-btn" class="btn btn-ghost btn-sm" title="Start Interactive CutVelo Tutorial">? Tour</button>
           <button type="button" id="topbar-profile-btn" class="btn btn-secondary btn-sm" title="Creator Profile &amp; Per-Handle Content Breakdown">👤 Profile</button>
           <button type="button" id="topbar-music-btn" class="btn-icon" title="Music Library" aria-label="Music Library">♪</button>
           <button type="button" id="topbar-alerts-btn" class="btn-icon" title="New Campaign Alerts" aria-label="Campaign alerts">
@@ -324,11 +341,14 @@
           <!-- 3rd-Party Campaigns Legal & Payout Verification Banner -->
           <div id="camp-disclaimer-banner" class="panel-card" style="padding:10px 14px;margin-bottom:12px;border-color:rgba(245,158,11,0.32);background:rgba(245,158,11,0.06);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div style="font-size:12px;color:var(--text-muted);line-height:1.45;flex:1;min-width:260px">
-              <strong style="color:#F59E0B">3rd-Party Campaigns Notice:</strong> Content Rewards (Whop), Vyro &amp; Noisy campaigns are owned and paid by independent 3rd parties — CutVelo does not own or process payouts. Sign up &amp; verify your own account on
-              <a href="https://whop.com/content-rewards" target="_blank" rel="noopener" style="color:var(--accent)">Whop (Content Rewards) ↗</a> or
-              <a href="https://vyro.com" target="_blank" rel="noopener" style="color:var(--accent)">Vyro ↗</a> to receive payouts.
+              <strong style="color:#F59E0B">3rd-Party Campaigns Notice:</strong> Content Rewards (Whop), Vyro &amp; Noisy campaigns are operated by independent 3rd parties — <strong>CutVelo does not own them or issue their payouts.</strong> Sign up &amp; verify your own account on
+              <a href="https://whop.com/contentrewards/" target="_blank" rel="noopener" style="color:var(--accent)">Whop (Content Rewards) ↗</a> or
+              <a href="https://app.vyro.com/" target="_blank" rel="noopener" style="color:var(--accent)">Vyro ↗</a> to receive payouts.
             </div>
-            <button type="button" id="camp-disclaimer-dismiss" class="btn btn-ghost btn-xs">Got it</button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" id="camp-disclaimer-open" class="btn btn-secondary btn-xs">Full Disclaimer</button>
+              <button type="button" id="camp-disclaimer-dismiss" class="btn btn-ghost btn-xs">Got it</button>
+            </div>
           </div>
 
           <!-- Sub-view A: Discover -->
@@ -340,6 +360,7 @@
                 <button type="button" class="pill-tab vyro" data-camp-source="vyro">Vyro <span class="cnt" data-src-cnt="vyro">0</span></button>
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button type="button" id="camp-disclaimer-toolbar-btn" class="btn btn-ghost btn-xs" title="Read Third-Party Campaigns Payout Disclaimer">ⓘ Payout Notice</button>
                 <select id="camp-status-filter" class="field-select" style="width:auto;padding:7px 11px">
                   <option value="all">All Statuses</option>
                   <option value="open">Open Only</option>
@@ -1344,7 +1365,7 @@
     </div>
     <button type="button" id="cv-skip" class="cv-skip" hidden>Skip ›</button>
     <section id="cv-splash" class="cv-stage" hidden>
-      <div class="cv-splash-logo">CV</div>
+      <div class="cv-splash-logo"><img src="/static/cutvelo-logo.png?v=20261226a" alt="CutVelo" style="width:100%;height:100%;object-fit:cover;border-radius:22px"></div>
       <div class="cv-splash-sub">WELCOME TO</div>
       <div class="cv-splash-title">CutVelo</div>
     </section>
@@ -1352,7 +1373,7 @@
     <section id="cv-auth" class="cv-stage" hidden>
       <div class="cv-neon-card">
         <div class="cv-neon-inner">
-          <div class="cv-brand"><span class="cv-brand-mark">CV</span><span>CutVelo</span></div>
+          <div class="cv-brand"><img src="/static/cutvelo-logo.png?v=20261226a" alt="CutVelo" class="cv-brand-img"><span>Cut<span style="color:var(--accent)">Velo</span></span></div>
           <div id="cv-auth-main">
             <div class="cv-seg">
               <button type="button" id="cv-mode-signup" class="active">Sign up</button>
@@ -1398,14 +1419,17 @@
     <section id="cv-terms" class="cv-stage" hidden>
       <div class="cv-terms-card">
         <header class="cv-terms-head">
-          <div id="cv-terms-badge" class="cv-badge"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+            <div id="cv-terms-badge" class="cv-badge"></div>
+            <button type="button" id="cv-terms-close" class="btn btn-ghost btn-xs" hidden>Close ×</button>
+          </div>
           <h2>Terms &amp; Conditions</h2>
           <p class="cv-muted">Please review what CutVelo is and is not responsible for before starting your tour.</p>
         </header>
         <div class="cv-terms-scroll">
           <div class="cv-summary">
-            <div><b class="cv-ok">WHAT CUTVELO IS</b><p>An independent video clipping, AI editing, captioning, scheduling, and analytics tool for footage you own or have permission to use.</p></div>
-            <div><b class="cv-warn">WHAT CUTVELO IS NOT RESPONSIBLE FOR</b>
+            <div><b class="cv-ok">✓ WHAT CUTVELO IS</b><p>An independent video clipping, AI editing, captioning, scheduling, and analytics tool for footage you own or have permission to use.</p></div>
+            <div><b class="cv-warn">⚠ WHAT CUTVELO IS NOT RESPONSIBLE FOR</b>
               <ul>
                 <li>Third-party campaigns (Whop, Content Rewards, Vyro, Noisy) or their payouts</li>
                 <li>Copyright strikes, Content ID claims, DMCA notices, or unauthorized clips</li>
@@ -1415,9 +1439,9 @@
               </ul></div>
           </div>
           <div id="cv-terms-sections"></div>
-          <p class="cv-muted"><a href="/terms" target="_blank" rel="noopener">Full Web Terms</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></p>
+          <p class="cv-muted"><a href="/terms" target="_blank" rel="noopener">Full Web Terms ↗</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy Policy ↗</a></p>
         </div>
-        <footer class="cv-terms-foot">
+        <footer id="cv-terms-foot" class="cv-terms-foot">
           <label class="cv-check-row"><input type="checkbox" id="cv-agree-terms"><span>I have read and agree to the <b>CutVelo Terms &amp; Conditions</b>, <b>Privacy Policy</b>, Indemnification, and Limitation of Liability.</span></label>
           <label class="cv-check-row"><input type="checkbox" id="cv-agree-rights"><span>I confirm I will only upload/edit content I own or have permission to use, and I understand <b>CutVelo does not own or pay out third-party campaigns</b>.</span></label>
           <div id="cv-terms-hint" class="cv-error" hidden>Please tick both boxes above to accept the Terms and continue.</div>
@@ -1430,21 +1454,88 @@
     </section>
   </div>
 
+  <!-- iOS-Parity Interactive Spotlight Tutorial Overlay -->
   <div id="cv-tour" hidden>
     <div id="cv-tour-spot"></div>
-    <div id="cv-tour-card" role="dialog" aria-label="CutVelo tutorial">
-      <div id="cv-tour-count" class="cv-badge"></div>
+    <div id="cv-tour-ring" aria-hidden="true"></div>
+    <div id="cv-tour-card" role="dialog" aria-label="CutVelo interactive tutorial">
+      <div class="cv-tour-head">
+        <div id="cv-tour-count" class="cv-badge"></div>
+        <button type="button" id="cv-tour-skip" class="cv-link">Skip</button>
+      </div>
       <h3 id="cv-tour-title"></h3>
       <p id="cv-tour-body" class="cv-muted"></p>
       <div id="cv-tour-dots"></div>
       <div class="cv-terms-actions">
-        <button type="button" id="cv-tour-skip" class="cv-link">Skip tour</button>
-        <span style="flex:1"></span>
         <button type="button" id="cv-tour-back" class="cv-btn-ghost">Back</button>
-        <button type="button" id="cv-tour-next" class="cv-btn-primary">Next</button>
+        <button type="button" id="cv-tour-next" class="cv-btn-primary">Next →</button>
       </div>
     </div>
   </div>
+
+  <!-- iOS-Parity Third-Party Campaigns Disclaimer Modal -->
+  <dialog id="modal-campaign-disclaimer" class="modal cd-modal">
+    <div class="cd-scroll">
+      <div class="cv-badge">🛡 THIRD-PARTY CAMPAIGNS NOTICE</div>
+      <h2 class="cd-title">Important Before You Start</h2>
+      <p class="cd-lead">
+        Campaigns listed under <strong>Content Rewards</strong> and <strong>Vyro</strong> are operated by independent third-party platforms — <strong>CutVelo does not own them or issue their payouts.</strong>
+      </p>
+
+      <div class="cd-notice-card">
+        <div class="cd-notice-head">⚠ No CutVelo Ownership or Payout Guarantee</div>
+        <p class="cd-notice-body">
+          CutVelo helps you discover public briefs, edit clips faster, and publish to your connected socials. All campaign eligibility, clip reviews, view verification, and payouts are managed strictly by the third-party platform running that campaign. Only campaigns inside the <strong>CutVelo</strong> tab are exclusive to CutVelo.
+        </p>
+      </div>
+
+      <div class="cd-sec-label">SIGN UP &amp; VERIFY YOURSELF FOR PAYOUTS</div>
+      <p class="cd-sec-sub">To receive payouts from third-party campaigns, you must create your own account and verify your social channels directly on each platform below:</p>
+
+      <div class="cd-platform-grid">
+        <div class="cd-plat-card">
+          <div class="cd-plat-top">
+            <div class="cd-plat-icon">🏆</div>
+            <div>
+              <div class="cd-plat-title">Whop — Content Rewards</div>
+              <div class="cd-plat-sub">Required for all Content Rewards payouts</div>
+            </div>
+          </div>
+          <p class="cd-plat-desc">Sign up on Whop, verify your account and link your YouTube / Instagram / TikTok handles yourself, then submit your posted clips on Content Rewards to get paid.</p>
+          <a class="cd-url-box" href="https://whop.com/contentrewards/" target="_blank" rel="noopener">🔗 https://whop.com/contentrewards/ ↗</a>
+          <div class="cd-btn-row">
+            <a class="btn btn-primary btn-sm" href="https://whop.com/contentrewards/" target="_blank" rel="noopener">Sign Up on Whop →</a>
+            <a class="btn btn-secondary btn-sm" href="https://contentrewards.com/creators" target="_blank" rel="noopener">Content Rewards ↗</a>
+          </div>
+        </div>
+
+        <div class="cd-plat-card vyro">
+          <div class="cd-plat-top">
+            <div class="cd-plat-icon vyro">⚡</div>
+            <div>
+              <div class="cd-plat-title">Vyro</div>
+              <div class="cd-plat-sub vyro">Required for all Vyro campaign payouts</div>
+            </div>
+          </div>
+          <p class="cd-plat-desc">Create your own Vyro creator account and verify your social accounts inside Vyro to join open Vyro campaigns and withdraw earnings directly from Vyro.</p>
+          <a class="cd-url-box vyro" href="https://app.vyro.com/" target="_blank" rel="noopener">🔗 https://app.vyro.com/ ↗</a>
+          <div class="cd-btn-row">
+            <a class="btn cd-vyro-btn btn-sm" href="https://app.vyro.com/" target="_blank" rel="noopener">Sign Up &amp; Verify on Vyro →</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="cd-steps-card">
+        <div class="cd-steps-title">How Third-Party Payouts Work</div>
+        <div class="cd-step-row"><span class="cd-step-num">1</span><span>Sign up &amp; verify your own account on <strong>Whop</strong> and/or <strong>Vyro</strong>.</span></div>
+        <div class="cd-step-row"><span class="cd-step-num">2</span><span>Connect your posting channels inside their platform so they can verify your views.</span></div>
+        <div class="cd-step-row"><span class="cd-step-num">3</span><span>Clip &amp; post with CutVelo, then submit your live video link on Whop or Vyro to receive payouts directly from them.</span></div>
+      </div>
+    </div>
+    <div class="cd-footer">
+      <button type="button" id="camp-disclaimer-ack" class="btn btn-primary" style="width:100%;padding:13px 16px;font-size:14.5px">✓ I Understand — Browse Campaigns</button>
+    </div>
+  </dialog>
 
   <!-- Toast -->
   <div id="toast" role="status" hidden></div>

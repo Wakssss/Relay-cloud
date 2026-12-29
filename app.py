@@ -851,6 +851,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def local_boundary():
         if request.path in ("/api/health", "/health", "/ping") and request.method in ("GET", "HEAD"):
             return None
+        if request.path.startswith("/api/public/showcase-clips") and request.method in ("GET", "HEAD"):
+            return None
         if request.path.startswith("/api/auth/") and request.method in ("GET", "POST", "DELETE", "OPTIONS"):
             if request.method == "OPTIONS":
                 return ("", 204)
@@ -1068,6 +1070,124 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             pool.submit(fn)
         return jsonify(ok=True, service="relay-studio")
 
+    def _is_clip_posted(clip):
+        st = str((clip or {}).get("state") or "").lower()
+        if st in ("published", "complete", "partial"):
+            return True
+        results = (clip or {}).get("results") or {}
+        for r in results.values():
+            if isinstance(r, dict) and str(r.get("state") or "").lower() in (
+                "published",
+                "complete",
+                "uploaded_unlisted",
+                "uploaded_private",
+            ):
+                return True
+        delivery = (clip or {}).get("delivery") or {}
+        for d in delivery.values():
+            if isinstance(d, dict) and str(d.get("status") or "").lower() == "posted":
+                return True
+        return False
+
+    def _clip_posted_platform(clip):
+        results = (clip or {}).get("results") or {}
+        for plat in ("youtube", "instagram", "tiktok"):
+            r = results.get(plat)
+            if isinstance(r, dict) and str(r.get("state") or "").lower() in (
+                "published",
+                "complete",
+                "uploaded_unlisted",
+                "uploaded_private",
+            ):
+                return plat
+        delivery = (clip or {}).get("delivery") or {}
+        for plat in ("youtube", "instagram", "tiktok"):
+            d = delivery.get(plat)
+            if isinstance(d, dict) and str(d.get("status") or "").lower() == "posted":
+                return plat
+        return ""
+
+    def _clip_has_playable_video(clip):
+        v = str((clip or {}).get("video") or "")
+        if v and Path(v).is_file():
+            return True
+        return bool((clip or {}).get("drive_file_id"))
+
+    @app.get("/api/public/showcase-clips")
+    def public_showcase_clips():
+        """Return up to 12 owner-posted clips (iOS/Desktop) for the CutVelo Desktop login background wall."""
+        posted_items = []
+        fallback_items = []
+        for clip in store.clips():
+            # Strictly owner showcase clips only — never expose other customer accounts' uploads
+            if str(clip.get("owner_user_id") or "").strip():
+                continue
+            if not _clip_has_playable_video(clip):
+                continue
+            cid = str(clip.get("id") or "").strip()
+            if not cid:
+                continue
+            ts = str(clip.get("submitted_at") or clip.get("created_at") or "")
+            is_posted = _is_clip_posted(clip)
+            meta = clip.get("metadata") or {}
+            entry = {
+                "id": cid,
+                "title": str(meta.get("youtube_title") or meta.get("title") or clip.get("filename") or "CutVelo Clip")[:80],
+                "posted": is_posted,
+                "platform": _clip_posted_platform(clip),
+                "video_url": f"/api/public/showcase-clips/{cid}/video",
+                "cover_url": f"/api/public/showcase-clips/{cid}/cover",
+                "_ts": ts,
+            }
+            if is_posted:
+                posted_items.append(entry)
+            else:
+                fallback_items.append(entry)
+        posted_items.sort(key=lambda x: x["_ts"], reverse=True)
+        fallback_items.sort(key=lambda x: x["_ts"], reverse=True)
+        combined = (posted_items[:12] if len(posted_items) >= 6 else (posted_items + fallback_items)[:12])
+        for it in combined:
+            it.pop("_ts", None)
+        resp = jsonify(ok=True, clips=combined, posted_count=len(posted_items))
+        resp.headers["Cache-Control"] = "public, max-age=120"
+        return resp
+
+    @app.get("/api/public/showcase-clips/<id>/video")
+    def public_showcase_clip_video(id):
+        clip = store.get(id)
+        if not clip or str(clip.get("owner_user_id") or "").strip():
+            abort(404)
+        video_path = Path(str(clip.get("video") or ""))
+        if (not video_path.is_file()) and clip.get("drive_file_id"):
+            try:
+                clip = drive_sync.ensure_clip_local(clip, need_cover=False)
+                video_path = Path(str(clip.get("video") or ""))
+            except Exception:
+                pass
+        if not video_path.is_file():
+            abort(404)
+        resp = send_file(video_path, mimetype="video/mp4", conditional=True)
+        resp.headers["Cache-Control"] = "public, max-age=3600"
+        return resp
+
+    @app.get("/api/public/showcase-clips/<id>/cover")
+    def public_showcase_clip_cover(id):
+        clip = store.get(id)
+        if not clip or str(clip.get("owner_user_id") or "").strip():
+            abort(404)
+        cover_path = Path(str(clip.get("cover") or ""))
+        if (not cover_path.is_file()) and clip.get("drive_file_id"):
+            try:
+                clip = drive_sync.ensure_cover_local(clip)
+                cover_path = Path(str(clip.get("cover") or ""))
+            except Exception:
+                pass
+        if not cover_path.is_file():
+            abort(404)
+        resp = send_file(cover_path, mimetype="image/jpeg", conditional=True)
+        resp.headers["Cache-Control"] = "public, max-age=3600"
+        return resp
+
     @app.get("/privacy")
     def privacy_policy():
         html = (
@@ -1141,51 +1261,109 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             "<title>Terms of Service — CutVelo</title>"
             "<style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;"
-            "background:#0b1018;color:#e6edf3;max-width:780px;margin:0 auto;padding:40px 20px;line-height:1.65}"
-            "h1,h2{color:#fff}a{color:#c9ff3c}code{background:#161f2e;padding:2px 6px;border-radius:6px}</style></head>"
-            "<body><h1>CutVelo — Terms of Service</h1>"
-            "<p><strong>Last updated:</strong> December 2026</p>"
-            "<h2>1. Acceptance of Terms &amp; YouTube Terms of Service</h2>"
-            "<p>By accessing or using CutVelo, you agree to these Terms of Service. Because CutVelo integrates with "
-            "YouTube API Services, <strong>by using CutVelo you also agree to be bound by the "
-            "<a href='https://www.youtube.com/t/terms' target='_blank' rel='noopener'>YouTube Terms of Service</a></strong>.</p>"
-            "<h2>2. License Grant &amp; Acceptable Use</h2>"
-            "<p>CutVelo grants you a personal, revocable, non-exclusive, non-transferable license to use the CutVelo app and "
-            "services. You agree <strong>not</strong> to reverse-engineer, decompile, scrape CutVelo's API or campaign "
-            "listings, resell accounts, bypass usage limits, or use CutVelo to build a competing service.</p>"
-            "<h2>3. Creator Ownership, Authorized Media &amp; Indemnification</h2>"
-            "<p>You retain full ownership of all original video files, captions, covers, and metadata you create or upload. "
-            "You represent and warrant that you own or hold explicit written creator/campaign authorization for all footage submitted "
-            "through CutVelo, that you will comply with YouTube, Instagram, and TikTok Community Guidelines and applicable "
-            "copyright laws, and that you will defend and indemnify CutVelo against third-party claims arising from your uploads or posts.</p>"
-            "<h2>4. DMCA &amp; South African ECTA Takedown Policy</h2>"
-            "<p>CutVelo respects intellectual property rights and complies with the U.S. Digital Millennium Copyright Act "
+            "background:#090f0b;color:#e6edf3;max-width:820px;margin:0 auto;padding:40px 20px;line-height:1.65}"
+            "h1,h2{color:#fff}a{color:#b6e86b}code{background:#121e16;padding:2px 6px;border-radius:6px}"
+            ".badge{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.08em;color:#b6e86b;"
+            "background:rgba(182,232,107,.12);border:1px solid rgba(182,232,107,.35);padding:5px 11px;border-radius:999px;margin-bottom:10px}"
+            ".summary{display:grid;grid-template-columns:1fr 1fr;gap:16px;background:#0e1711;border:1px solid #1e3124;"
+            "border-radius:16px;padding:18px;margin:20px 0 28px}@media(max-width:640px){.summary{grid-template-columns:1fr}}"
+            ".ok{color:#b6e86b;font-weight:800;font-size:12px;letter-spacing:.06em}"
+            ".warn{color:#fde047;font-weight:800;font-size:12px;letter-spacing:.06em}"
+            ".card{background:#0d1510;border:1px solid #1a291f;border-radius:14px;padding:16px 18px;margin-bottom:14px}"
+            ".card h2{margin:0 0 6px;font-size:16px}.card p{margin:0;color:#cbd5ce;font-size:14px}"
+            ".top-links{display:flex;gap:12px;flex-wrap:wrap;margin-top:24px}"
+            ".btn{display:inline-block;padding:10px 16px;border-radius:10px;background:#b6e86b;color:#0b110d;font-weight:800;text-decoration:none}"
+            ".btn-ghost{background:transparent;color:#b6e86b;border:1px solid rgba(182,232,107,.4)}</style></head>"
+            "<body><div class='badge'>LEGAL AGREEMENT &middot; V2026-12-26</div>"
+            "<h1>CutVelo &mdash; Terms &amp; Conditions</h1>"
+            "<p><strong>Last updated:</strong> December 26, 2026 &middot; Applies to CutVelo iOS, Android, and Desktop.</p>"
+            "<div class='summary'>"
+            "<div><div class='ok'>WHAT CUTVELO IS</div>"
+            "<p style='margin:6px 0 0;color:#cbd5ce;font-size:13.5px'>An independent video clipping, AI editing, captioning, "
+            "scheduling, and analytics tool for footage you own or have permission to use.</p></div>"
+            "<div><div class='warn'>WHAT CUTVELO IS NOT RESPONSIBLE FOR</div>"
+            "<ul style='margin:6px 0 0;padding-left:18px;color:#cbd5ce;font-size:13.5px'>"
+            "<li>Third-party campaigns (Whop, Content Rewards, Vyro, Noisy) or their payouts</li>"
+            "<li>Copyright strikes, Content ID claims, DMCA notices, or unauthorized clips</li>"
+            "<li>Social media bans, shadowbans, API outages, or failed/delayed posts</li>"
+            "<li>Guaranteed views, viral performance, campaign approvals, or income</li>"
+            "<li>AI caption/edit mistakes not reviewed by you prior to publishing</li></ul></div></div>"
+            "<div class='card'><h2>1. What CutVelo Is (Independent Editing &amp; Workflow Software)</h2>"
+            "<p>CutVelo is strictly an independent software tool that helps creators import authorized media, clip, caption, "
+            "build montages, schedule posts, and view analytics for their own social media accounts. CutVelo is NOT a talent "
+            "agency, multi-channel network (MCN), record label, campaign organizer, brand sponsor, escrow agent, payment "
+            "processor, financial advisor, or legal representative. Because CutVelo integrates with YouTube API Services, by "
+            "using CutVelo you also agree to be bound by the <a href='https://www.youtube.com/t/terms' target='_blank' rel='noopener'>YouTube Terms of Service</a>.</p></div>"
+            "<div class='card'><h2>2. Strict Non-Affiliation With External Platforms</h2>"
+            "<p>CutVelo is completely independent and is NOT affiliated with, endorsed by, sponsored by, or partnered with Apple, "
+            "Google, YouTube, Meta, Instagram, TikTok, Whop, Content Rewards, Vyro, Noisy, Twitch, Kick, Frame.io, or any "
+            "third-party brand or creator listed in external campaigns. All third-party names, logos, and trademarks belong "
+            "strictly to their respective owners.</p></div>"
+            "<div class='card'><h2>3. Third-Party Campaigns &amp; Zero Payout Liability</h2>"
+            "<p>CutVelo does NOT own, operate, verify, manage, or fund third-party campaigns (including Whop / Content Rewards, "
+            "Vyro, or Noisy). CutVelo never holds third-party campaign budgets and is NOT responsible for campaign availability, "
+            "brief changes, clip approvals or rejections, view audits, account verification, or unpaid/delayed payouts. To earn "
+            "from any third-party campaign, you must register, verify your identity and social accounts, and submit clips directly "
+            "on that third-party platform (such as Whop or Vyro). Any payout or eligibility dispute is strictly between you and "
+            "that third-party platform.</p></div>"
+            "<div class='card'><h2>4. Your Content, Copyright &amp; Media Rights Responsibility</h2>"
+            "<p>You represent and warrant that you own&mdash;or hold valid written permission, license, or explicit campaign "
+            "authorization for&mdash;every video, clip, audio track, song, image, thumbnail, caption, or link you import, edit, "
+            "store, or publish using CutVelo. CutVelo does NOT verify copyright clearance on user uploads and is NOT responsible "
+            "or liable for copyright strikes, Content ID claims, DMCA/ECTA takedowns, demonetization, shadowbans, account "
+            "suspensions, or intellectual property lawsuits arising from your content.</p></div>"
+            "<div class='card'><h2>5. AI Features, Auto-Captions &amp; Review Obligation</h2>"
+            "<p>AI Director, automated moment detection, transcription, auto-captions, titles, thumbnails, and Scout suggestions "
+            "are automated convenience tools that may produce inaccurate text, misheard words, imperfect cuts, or policy-sensitive "
+            "phrasing. You are 100% responsible for watching, verifying, and approving every video, caption, audio track, and "
+            "disclosure before exporting or posting. CutVelo is not responsible for errors, offensive auto-transcriptions, or "
+            "rejected submissions resulting from AI-assisted outputs.</p></div>"
+            "<div class='card'><h2>6. Social Platform Rules, Auto-Posting &amp; TikTok Read-Only</h2>"
+            "<p>By connecting YouTube, Instagram, or TikTok, you remain solely responsible for following the YouTube Terms of "
+            "Service, <a href='https://policies.google.com/privacy' target='_blank' rel='noopener'>Google Privacy Policy</a>, "
+            "Meta/Instagram Terms, TikTok Terms, and all advertising/sponsored-content disclosure laws (including FTC, ASA, and "
+            "local consumer laws such as #ad or #sponsored disclosures). Direct posting to TikTok is not supported&mdash;TikTok "
+            "integration uses TikTok's read-only Display API solely for analytics. CutVelo is NOT liable for third-party API "
+            "downtime, OAuth revocations, rate limits, failed or delayed scheduled posts, or social account bans.</p></div>"
+            "<div class='card'><h2>7. No Guaranteed Views, Earnings, or Outcomes</h2>"
+            "<p>CutVelo makes NO promises or guarantees regarding views, algorithmic performance, follower growth, monetization "
+            "approval, campaign acceptance, or financial earnings. Any estimated earnings displayed in CutVelo Analytics are "
+            "illustrative calculations only based on your chosen RPM and are NOT guaranteed income or payable balances.</p></div>"
+            "<div class='card'><h2>8. Service Provided &lsquo;As Is&rsquo;, Cloud Storage &amp; Backups</h2>"
+            "<p>CutVelo and its cloud rendering infrastructure are provided strictly &lsquo;AS IS&rsquo; and &lsquo;AS AVAILABLE&rsquo; "
+            "without warranties of any kind, express or implied. Cloud workspaces may be subject to storage limits, maintenance, "
+            "or ephemeral processing. You are solely responsible for keeping your own local backups of source footage and rendered "
+            "videos. CutVelo is NOT liable for lost files, interrupted renders, server restarts, or downtime.</p></div>"
+            "<div class='card'><h2>9. DMCA &amp; South African ECTA Takedown &amp; Repeat Infringers</h2>"
+            "<p>CutVelo respects intellectual property rights and operates under the U.S. Digital Millennium Copyright Act "
             "(17 U.S.C. &sect; 512) and South Africa's Electronic Communications and Transactions Act (ECTA, Chapter XI, "
-            "Sections 75&ndash;77). Rights holders or platform operators may submit takedown or delisting notices to "
-            "<code>team@cutvelo.app</code> identifying the protected work or listing and contact details. CutVelo acts "
-            "expeditiously to remove reported material and terminates repeat-infringer accounts in appropriate circumstances.</p>"
-            "<h2>5. Third-Party Campaigns, Payouts &amp; Non-Affiliation</h2>"
-            "<p>CutVelo is an independent editing and publishing tool and is <strong>not affiliated with, sponsored by, or "
-            "endorsed by</strong> Apple, Google/YouTube, Meta/Instagram, TikTok, Whop, Content Rewards, Vyro, Noisy, Twitch, or Kick. "
-            "Third-party campaigns displayed for discovery are owned and operated solely by those third parties. You must register, "
-            "verify your accounts, and submit clips directly on Whop/Content Rewards or Vyro to receive third-party payouts. "
-            "CutVelo never holds third-party campaign funds and is not responsible for third-party approvals, rejections, or payouts. "
-            "Creators remain solely responsible for complying with FTC, ASA, and platform sponsored-content disclosure rules.</p>"
-            "<h2>6. Subscriptions, Billing &amp; Cancellation</h2>"
-            "<p>Paid CutVelo subscriptions on iOS are billed through your Apple ID via App Store In-App Purchases and auto-renew "
-            "monthly unless cancelled at least 24 hours before the end of the billing period in iOS Settings → Apple ID → "
-            "Subscriptions.</p>"
-            "<h2>7. Limitation of Liability &amp; No Guaranteed Earnings</h2>"
-            "<p>CutVelo is provided &ldquo;as is&rdquo; without warranties or guarantees of views, algorithmic reach, monetization, "
-            "or campaign payouts. Any earnings figures shown in Analytics are illustrative estimates only based on your selected RPM. "
-            "To the maximum extent permitted by law, CutVelo's total aggregate liability is limited to the fees you paid to CutVelo "
-            "in the preceding 12 months.</p>"
-            "<h2>8. Privacy &amp; Data Deletion</h2>"
-            "<p>Your use of CutVelo is governed by our <a href='/privacy'>Privacy Policy</a> and "
-            "<a href='/data-deletion'>Data Deletion Instructions</a>, as well as the "
-            "<a href='https://policies.google.com/privacy' target='_blank' rel='noopener'>Google Privacy Policy</a>.</p>"
-            "<p><a href='/'>← Back to CutVelo</a></p>"
-            "</body></html>"
+            "Sections 75&ndash;77). Rights holders may send takedown or delisting notices to <code>team@cutvelo.app</code>. "
+            "CutVelo reserves the right to remove reported content, disable third-party feeds, or suspend/terminate accounts of "
+            "repeat infringers at any time without prior notice.</p></div>"
+            "<div class='card'><h2>10. Indemnification &amp; Maximum Limitation of Liability</h2>"
+            "<p>You agree to defend, indemnify, and hold harmless CutVelo, its founder, owners, developers, and affiliates from "
+            "and against any claims, demands, damages, losses, penalties, or legal fees arising out of: (a) your uploaded or "
+            "published content; (b) your breach of copyright, trademark, privacy, or platform rules; (c) your participation in "
+            "third-party campaigns; or (d) your misuse of CutVelo. To the fullest extent permitted by applicable law, CutVelo's "
+            "total aggregate liability for any claim shall not exceed the total subscription fees you actually paid to CutVelo "
+            "during the 12 months preceding the claim (or $0 if using a free plan).</p></div>"
+            "<div class='card'><h2>11. Privacy, Data Deletion &amp; Optional Leaderboard</h2>"
+            "<p>Your data is handled under our <a href='/privacy'>Privacy Policy</a> (compliant with POPIA, GDPR, and CCPA "
+            "principles) and <a href='/data-deletion'>Data Deletion Instructions</a>. OAuth tokens are encrypted at rest and "
+            "never sold. You may erase your CutVelo account and connected tokens anytime via Settings &rarr; Delete Account &amp; "
+            "All Data. Participation in the CutVelo Leaderboard is optional and displays only your chosen anonymous handle and "
+            "verified view totals.</p></div>"
+            "<div class='card'><h2>12. Age Eligibility, Subscriptions &amp; General Legal Terms</h2>"
+            "<p>You confirm you are at least 18 years old (or the age of majority in your jurisdiction, or using CutVelo with "
+            "verifiable parent/guardian consent where permitted by law). Paid iOS plans are billed through Apple In-App Purchases "
+            "and managed via your Apple ID subscription settings. If any clause of these Terms is held unenforceable, the "
+            "remaining clauses stay in full force and effect. Continued use of CutVelo constitutes ongoing acceptance of updated "
+            "Terms.</p></div>"
+            "<div class='top-links'>"
+            "<a class='btn' href='/app'>&larr; Open CutVelo Desktop</a>"
+            "<a class='btn btn-ghost' href='/privacy'>Privacy Policy</a>"
+            "<a class='btn btn-ghost' href='/data-deletion'>Data Deletion</a>"
+            "</div></body></html>"
         )
         return app.make_response((html, 200, {"Content-Type": "text/html; charset=utf-8"}))
 
