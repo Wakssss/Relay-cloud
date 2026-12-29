@@ -6,10 +6,10 @@
   <title>CutVelo — Creator Studio & Publisher</title>
   <meta name="description" content="CutVelo Desktop Workspace — clip, caption, schedule, deliver, and track analytics across YouTube Shorts, Instagram Reels, and TikTok.">
   <link rel="icon" href="/static/cutvelo.ico?v=20261226a">
-  <link rel="stylesheet" href="/static/desktop.css?v=20261229c">
-  <script src="/static/legal_terms.js?v=20261229c" defer></script>
-  <script src="/static/onboarding.js?v=20261229c" defer></script>
-  <script src="/static/desktop.js?v=20261229c" defer></script>
+  <link rel="stylesheet" href="/static/desktop.css?v=20261229d">
+  <script src="/static/legal_terms.js?v=20261229d" defer></script>
+  <script src="/static/onboarding.js?v=20261229d" defer></script>
+  <script src="/static/desktop.js?v=20261229d" defer></script>
 </head>
 <body>
 
@@ -481,6 +481,7 @@
                 <option value="comments">Most Comments</option>
               </select>
               <button type="button" id="an-leaderboard-btn" class="btn btn-secondary btn-sm">🏆 Leaderboard</button>
+              <button type="button" id="an-auto-collect-btn" class="btn btn-secondary btn-sm" title="Collect automatic clip metrics across connected channels">⚡ Auto Collect</button>
               <button type="button" id="an-refresh-btn" class="btn btn-primary btn-sm">Refresh Stats</button>
             </div>
           </div>
@@ -706,8 +707,9 @@
                 <a class="btn btn-ghost btn-sm" href="/setup" target="_blank" rel="noopener noreferrer">OAuth Guide ↗</a>
                 <a class="btn btn-ghost btn-sm" href="/terms" target="_blank" rel="noopener noreferrer">Terms ↗</a>
                 <a class="btn btn-ghost btn-sm" href="/privacy" target="_blank" rel="noopener noreferrer">Privacy ↗</a>
-                <a class="btn btn-ghost btn-sm" href="mailto:dmca@cutvelo.app?subject=DMCA%20Takedown%20Request">DMCA ↗</a>
+                <a class="btn btn-ghost btn-sm" href="mailto:team@cutvelo.app?subject=CutVelo%20DMCA%20Takedown%20Notice">DMCA ↗</a>
                 <button type="button" id="set-signout" class="btn btn-danger btn-sm" hidden>Lock / Sign Out</button>
+                <button type="button" id="set-delete-account-btn" class="btn btn-danger btn-sm" title="Permanently delete your CutVelo account &amp; data">Delete Account &amp; Data</button>
               </div>
             </div>
           </div>
@@ -773,9 +775,11 @@
       </div>
       <div class="modal-body">
         <input type="hidden" id="edit-clip-id">
-        <div style="display:grid;grid-template-columns:150px 1fr;gap:18px;align-items:start">
+        <div style="display:grid;grid-template-columns:165px 1fr;gap:18px;align-items:start">
           <div>
-            <img id="edit-cover-img" alt="Clip cover" style="width:150px;aspect-ratio:9/16;object-fit:cover;border-radius:10px;border:1px solid var(--border)">
+            <img id="edit-cover-img" alt="Clip cover" style="width:165px;aspect-ratio:9/16;object-fit:cover;border-radius:10px;border:1px solid var(--border)">
+            <button type="button" id="edit-auto-thumb-btn" class="btn btn-secondary btn-xs" style="width:100%;margin-top:8px">✨ AI Auto-Thumbnail</button>
+            <div id="edit-thumb-options" class="thumb-opt-strip" hidden></div>
             <label class="field-label" for="edit-cover-time">Cover Frame (s)</label>
             <input id="edit-cover-time" class="field-input" type="number" min="0" step="0.1" value="1.5">
             <label style="display:flex;align-items:center;gap:7px;font-size:12px;margin-top:8px;color:var(--text-muted)">
@@ -783,9 +787,13 @@
             </label>
           </div>
           <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
               <span class="muted" style="font-size:12px">Tailor titles &amp; hashtags per platform (IG max 3 hashtags).</span>
-              <button type="button" id="edit-ai-titles-btn" class="btn btn-secondary btn-xs">✨ Generate AI Titles</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" id="edit-ai-titles-btn" class="btn btn-secondary btn-xs">✨ Generate AI Titles</button>
+                <button type="button" id="edit-copy-pack-btn" class="btn btn-ghost btn-xs">📋 Copy Post Pack</button>
+                <button type="button" id="edit-schedule-next-btn" class="btn btn-ghost btn-xs">⏱ Next Slot</button>
+              </div>
             </div>
             <label class="field-label" for="edit-cover-text">Cover Headline</label>
             <input id="edit-cover-text" class="field-input" maxlength="65">
@@ -797,6 +805,20 @@
             <textarea id="edit-ig-title" class="field-textarea" rows="3" maxlength="2200" required></textarea>
             <label class="field-label" for="edit-tt-title">TikTok Caption</label>
             <textarea id="edit-tt-title" class="field-textarea" rows="2" maxlength="2200" required></textarea>
+
+            <div class="mini-edit-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:12.5px">⚡ Pro Mini-Edit Polish</strong>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                  <select id="edit-miniedit-preset" class="field-select" style="width:auto;padding:5px 9px;font-size:12px">
+                    <option value="">Loading presets…</option>
+                  </select>
+                  <button type="button" id="edit-miniedit-analyze-btn" class="btn btn-ghost btn-xs">Analyze</button>
+                  <button type="button" id="edit-miniedit-apply-btn" class="btn btn-secondary btn-xs">Apply Mini-Edit</button>
+                </div>
+              </div>
+              <p id="edit-miniedit-status" class="muted" style="font-size:11.5px;margin:6px 0 0" hidden></p>
+            </div>
           </div>
         </div>
         <p id="edit-error" class="error-text" hidden></p>

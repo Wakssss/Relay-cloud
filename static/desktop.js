@@ -946,11 +946,14 @@
             <button type="button" class="btn btn-primary btn-sm" data-studio-autoprep="${esc(src.id)}">✨ Auto-Find &amp; Keep (AI + Scout)</button>
             <button type="button" class="btn btn-secondary btn-sm" data-studio-suggest-ai="${esc(src.id)}">🧠 Suggest AI</button>
             <button type="button" class="btn btn-secondary btn-sm" data-studio-transcribe="${esc(src.id)}">Transcribe</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-studio-transcript="${esc(src.id)}">📝 Transcript</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-studio-beatsync="${esc(src.id)}">♪ Beat-Sync</button>
             <button type="button" class="btn btn-secondary btn-sm" data-studio-suggest="${esc(src.id)}">Suggest Local</button>
             <button type="button" class="btn btn-danger btn-xs" data-studio-del-src="${esc(src.id)}">Delete Source</button>
           </div>
         </div>
         ${src.error ? `<p class="error-text">${esc(src.error)}</p>` : ""}
+        <div id="studio-transcript-drawer" class="transcript-box" hidden></div>
         <video class="studio-video" controls preload="metadata" src="${esc(videoUrl)}"></video>
 
         <div class="studio-render-bar">
@@ -1176,7 +1179,11 @@
     }
     if (state.campMode === "scout") return;
 
-    const all = state.campaigns;
+    const all = (state.campaigns || []).filter((c) => {
+      if (typeof c.budget_remaining === "number" && c.budget_remaining <= 0) return false;
+      if (typeof c.budget_percent === "number" && c.budget_percent >= 100) return false;
+      return true;
+    });
     const vyroCount = all.filter(isVyro).length;
     const crCount = all.length - vyroCount;
     document.querySelector('[data-src-cnt="all"]').textContent = String(all.length);
@@ -1862,6 +1869,38 @@
     if (vid.readyState >= 1) seekAndPlay();
   }
 
+  function renderEditThumbOptions(clip) {
+    const strip = $("edit-thumb-options");
+    if (!strip) return;
+    const opts = Array.isArray(clip?.thumbnail_options) ? clip.thumbnail_options : [];
+    if (!opts.length) {
+      strip.hidden = true;
+      strip.innerHTML = "";
+      return;
+    }
+    strip.hidden = false;
+    strip.innerHTML = opts.slice(0, 3).map((o, i) => {
+      const oid = o.id || String(i);
+      const tVal = typeof o.time === "number" ? o.time.toFixed(1) : "";
+      const src = mediaUrl(`/api/clips/${clip.id}/thumbnail-options/${encodeURIComponent(oid)}`);
+      return `<button type="button" class="thumb-opt-btn" data-thumb-time="${esc(tVal)}" title="Use frame ${esc(tVal)}s"><img src="${esc(src)}" alt="Option ${i + 1}" loading="lazy"></button>`;
+    }).join("");
+  }
+
+  let _miniEditPresetsLoaded = false;
+  async function loadMiniEditPresets() {
+    const sel = $("edit-miniedit-preset");
+    if (!sel || _miniEditPresetsLoaded) return;
+    try {
+      const res = await apiFetch("/api/mini-edit/presets");
+      const list = Array.isArray(res.presets) ? res.presets : [];
+      if (list.length) {
+        sel.innerHTML = list.map((p) => `<option value="${esc(p.id || p.key || p.name)}">${esc(p.label || p.name || p.id)}</option>`).join("");
+        _miniEditPresetsLoaded = true;
+      }
+    } catch {}
+  }
+
   function openEditModal(clipId) {
     const c = (state.appState?.clips || []).find((x) => x.id === clipId);
     if (!c) return;
@@ -1875,6 +1914,9 @@
     $("edit-ig-title").value = c.metadata?.instagram_title || "";
     $("edit-tt-title").value = c.metadata?.tiktok_title || "";
     $("edit-error").hidden = true;
+    if ($("edit-miniedit-status")) $("edit-miniedit-status").hidden = true;
+    renderEditThumbOptions(c);
+    loadMiniEditPresets();
     $("modal-edit").showModal();
   }
 
@@ -3721,6 +3763,23 @@
               <input id="lb-handle-input" class="field-input" style="flex:1;min-width:200px" value="${esc(me.display_handle || "")}" placeholder="Custom leaderboard handle (cannot match your email)…">
               <button type="button" id="lb-save-handle" class="btn btn-primary btn-sm">Save Handle</button>
               <button type="button" id="lb-random-handle" class="btn btn-secondary btn-sm">🎲 Randomize</button>
+              <button type="button" id="lb-toggle-flex" class="btn btn-secondary btn-sm">🔥 Share Rank Flex Card</button>
+            </div>
+            <div id="lb-flex-wrap" class="lb-flex-card" hidden>
+              <div class="lb-flex-top">
+                <span class="lb-flex-pill">✦ CUTVELO VERIFIED</span>
+                <span class="lb-flex-rank">${esc(me.opted_in && me.rank ? `#${me.rank}` : "CREATOR")}</span>
+              </div>
+              <div class="lb-flex-handle">${esc(me.display_handle || "@CutVeloCreator")}</div>
+              <div class="lb-flex-big">${fmtNum(me.total_views || 0)}</div>
+              <div class="lb-flex-sub">VERIFIED VIEWS</div>
+              <div class="lb-flex-splits">
+                <div class="lb-flex-split">▶ YT ${fmtNum(me.youtube_views || 0)}</div>
+                <div class="lb-flex-split">◎ IG ${fmtNum(me.instagram_views || 0)}</div>
+                ${Number(me.tiktok_views || 0) > 0 ? `<div class="lb-flex-split">♪ TT ${fmtNum(me.tiktok_views || 0)}</div>` : ""}
+                <div class="lb-flex-split">♥ ${fmtNum(me.total_likes || 0)}</div>
+              </div>
+              <button type="button" id="lb-copy-flex" class="btn btn-primary btn-sm" data-flex-rank="${esc(me.opted_in && me.rank ? `#${me.rank}` : "Top Creator")}" data-flex-handle="${esc(me.display_handle || "@CutVeloCreator")}" data-flex-total="${fmtNum(me.total_views || 0)}" data-flex-yt="${fmtNum(me.youtube_views || 0)}" data-flex-ig="${fmtNum(me.instagram_views || 0)}" data-flex-tt="${Number(me.tiktok_views || 0) > 0 ? fmtNum(me.tiktok_views) : ""}">📋 Copy Flex Text</button>
             </div>
             <p id="lb-error" class="error-text" hidden></p>
           </div>
@@ -3780,6 +3839,19 @@
         } catch (err) {
           toast(err.message || "Could not randomize handle", true);
         }
+      } else if (e.target.id === "lb-toggle-flex") {
+        const fw = $("lb-flex-wrap");
+        if (fw) fw.hidden = !fw.hidden;
+      } else if (e.target.id === "lb-copy-flex") {
+        const d = e.target.dataset;
+        const ttPart = d.flexTt ? ` · TT ${d.flexTt}` : "";
+        const msg = `🔥 ${d.flexRank} on CutVelo Leaderboard\n${d.flexHandle} · ${d.flexTotal} Verified Views (YT ${d.flexYt} · IG ${d.flexIg}${ttPart})\n\nBuilt & clipped with CutVelo ⚡`;
+        try {
+          await navigator.clipboard.writeText(msg);
+          toast("Rank Flex text copied!");
+        } catch {
+          toast("Screenshot the card above to share!");
+        }
       }
     });
     $("leaderboard-modal-body")?.addEventListener("change", async (e) => {
@@ -3791,6 +3863,183 @@
         } catch (err) {
           toast(err.message || "Could not update visibility", true);
         }
+      }
+    });
+
+    // 8B. iOS-Parity Power Actions (Analytics Auto Collect, Edit AI Thumb / Post Pack / Mini-Edit / Schedule Next, Studio Transcript / Beat-Sync, Settings Delete Account)
+    $("an-auto-collect-btn")?.addEventListener("click", async () => {
+      const btn = $("an-auto-collect-btn");
+      btn.disabled = true;
+      try {
+        await apiFetch("/api/automatic-analytics/collect", { method: "POST", body: {} });
+        toast("Automatic clip metrics collection triggered!");
+        await loadAndRenderAnalytics();
+      } catch (err) {
+        toast(err.message || "Could not trigger auto collect", true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("edit-auto-thumb-btn")?.addEventListener("click", async () => {
+      const id = $("edit-clip-id")?.value;
+      if (!id) return;
+      const btn = $("edit-auto-thumb-btn");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/clips/${id}/auto-thumbnail`, { method: "POST", body: {} });
+        if (typeof res.cover_time === "number") $("edit-cover-time").value = res.cover_time.toFixed(1);
+        $("edit-cover-img").src = mediaUrl(`/api/clips/${id}/cover?v=${Date.now()}&thumb=1`);
+        await refreshState(true);
+        const updated = (state.appState?.clips || []).find((x) => x.id === id);
+        if (updated) renderEditThumbOptions(updated);
+        toast("AI Auto-Thumbnail generated!");
+      } catch (err) {
+        toast(err.message || "Auto-thumbnail failed", true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("edit-thumb-options")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-thumb-time]");
+      if (!btn) return;
+      const t = btn.dataset.thumbTime;
+      if (t) $("edit-cover-time").value = t;
+      const img = btn.querySelector("img");
+      if (img && img.src) $("edit-cover-img").src = img.src;
+      $("edit-thumb-options").querySelectorAll(".thumb-opt-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      toast(`Selected cover frame at ${t}s — click Save Changes to apply.`);
+    });
+
+    $("edit-copy-pack-btn")?.addEventListener("click", async () => {
+      const id = $("edit-clip-id")?.value;
+      if (!id) return;
+      try {
+        const pack = await apiFetch(`/api/clips/${id}/post-pack`);
+        const text = pack.copy_all || `${pack.title || ""}\n\n${pack.tags_line || ""}`.trim();
+        await navigator.clipboard.writeText(text);
+        toast("Post Pack (title + hashtags) copied!");
+      } catch (err) {
+        toast(err.message || "Could not copy Post Pack", true);
+      }
+    });
+
+    $("edit-schedule-next-btn")?.addEventListener("click", async () => {
+      const id = $("edit-clip-id")?.value;
+      if (!id) return;
+      const btn = $("edit-schedule-next-btn");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/clips/${id}/schedule-next`, { method: "POST", body: {} });
+        toast(res.slot_at ? `Scheduled for next slot (${res.slot_at})` : "Scheduled for next optimal slot!");
+        await refreshState(true);
+      } catch (err) {
+        toast(err.message || "Could not schedule next slot", true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("edit-miniedit-analyze-btn")?.addEventListener("click", async () => {
+      const id = $("edit-clip-id")?.value;
+      const st = $("edit-miniedit-status");
+      if (!id) return;
+      const btn = $("edit-miniedit-analyze-btn");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/clips/${id}/mini-edit/analyze`);
+        if (st) {
+          const rec = res.recommended_preset || res.preset || "";
+          if (rec && $("edit-miniedit-preset")) $("edit-miniedit-preset").value = rec;
+          st.textContent = res.summary || res.reason || (rec ? `Recommended preset: ${rec}` : "Analysis complete.");
+          st.hidden = false;
+        }
+        toast("Mini-Edit analysis ready!");
+      } catch (err) {
+        toast(err.message || "Mini-Edit analysis failed", true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("edit-miniedit-apply-btn")?.addEventListener("click", async () => {
+      const id = $("edit-clip-id")?.value;
+      const preset = $("edit-miniedit-preset")?.value || "";
+      const st = $("edit-miniedit-status");
+      if (!id) return;
+      const btn = $("edit-miniedit-apply-btn");
+      btn.disabled = true;
+      if (st) { st.textContent = "Applying Pro Mini-Edit polish on CutVelo Cloud…"; st.hidden = false; }
+      try {
+        await apiFetch(`/api/clips/${id}/mini-edit`, { method: "POST", body: { preset } });
+        toast("Pro Mini-Edit applied!");
+        if (st) st.textContent = "Pro Mini-Edit complete — video updated!";
+        await refreshState(true);
+      } catch (err) {
+        toast(err.message || "Mini-Edit failed", true);
+        if (st) st.textContent = err.message || "Mini-Edit failed";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("studio-detail-body")?.addEventListener("click", async (e) => {
+      const trBtn = e.target.closest("[data-studio-transcript]");
+      if (trBtn) {
+        const sid = trBtn.dataset.studioTranscript;
+        const box = $("studio-transcript-drawer");
+        if (!box) return;
+        if (!box.hidden && box.dataset.sid === sid) {
+          box.hidden = true;
+          return;
+        }
+        box.dataset.sid = sid;
+        box.hidden = false;
+        box.innerHTML = `<span class="muted">Loading transcript…</span>`;
+        try {
+          const res = await apiFetch(`/api/studio/${sid}/transcript`);
+          const cues = Array.isArray(res.cues) ? res.cues : (Array.isArray(res.segments) ? res.segments : []);
+          if (!cues.length) {
+            box.innerHTML = `<span class="muted">No transcript yet — click <strong>Transcribe</strong> first.</span>`;
+          } else {
+            box.innerHTML = cues.map((c) => `<div><strong style="color:var(--accent)">[${fmtDur(c.start || 0)}]</strong> ${esc(c.text || "")}</div>`).join("");
+          }
+        } catch (err) {
+          box.innerHTML = `<span class="error-text">${esc(err.message || "Could not load transcript")}</span>`;
+        }
+        return;
+      }
+      const bsBtn = e.target.closest("[data-studio-beatsync]");
+      if (bsBtn) {
+        const sid = bsBtn.dataset.studioBeatsync;
+        bsBtn.disabled = true;
+        try {
+          await apiFetch(`/api/studio/${sid}/beat-sync`, { method: "POST", body: {} });
+          toast("Beat-Sync triggered — syncing cuts to audio beats!");
+          await loadAndRenderStudio();
+        } catch (err) {
+          toast(err.message || "Beat-Sync failed", true);
+        } finally {
+          bsBtn.disabled = false;
+        }
+      }
+    });
+
+    $("set-delete-account-btn")?.addEventListener("click", async () => {
+      if (!confirm("Delete your CutVelo account, connected social tokens, and saved clips? This cannot be undone.")) return;
+      if (!confirm("Final confirmation: permanently erase your account and all CutVelo data?")) return;
+      const btn = $("set-delete-account-btn");
+      btn.disabled = true;
+      try {
+        try { await apiFetch("/api/auth/account", { method: "DELETE" }); } catch {}
+        await apiFetch("/api/account/delete", { method: "POST", body: { delete_clips: true } });
+        try { localStorage.clear(); sessionStorage.clear(); } catch {}
+        toast("Account & data deleted.");
+        setTimeout(() => window.location.reload(), 900);
+      } catch (err) {
+        toast(err.message || "Could not delete account", true);
+        btn.disabled = false;
       }
     });
 
