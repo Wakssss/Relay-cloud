@@ -1203,8 +1203,21 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             combined.extend(channel_cards[: (12 - len(combined))])
         for it in combined:
             it.pop("_ts", None)
-        resp = jsonify(ok=True, clips=combined, posted_count=len(posted_items) + len(channel_cards))
-        resp.headers["Cache-Control"] = "public, max-age=120"
+
+        refreshing = False
+        if not combined:
+            now_ts = time.time()
+            last_ref = app.config.get("_LAST_SHOWCASE_REFRESH_TS", 0.0)
+            if now_ts - last_ref >= 180.0:
+                app.config["_LAST_SHOWCASE_REFRESH_TS"] = now_ts
+                try:
+                    ref_fn = app.extensions.get("refresh_analytics")
+                    if ref_fn and ref_fn(["youtube", "instagram"]):
+                        refreshing = True
+                except Exception:
+                    pass
+        resp = jsonify(ok=True, clips=combined, posted_count=len(posted_items) + len(channel_cards), refreshing=refreshing)
+        resp.headers["Cache-Control"] = "public, max-age=120" if combined else "no-store"
         return resp
 
     @app.get("/api/public/showcase-clips/<id>/video")

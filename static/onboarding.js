@@ -58,12 +58,15 @@
   const editionOn = () => ls.get(K.edition) === "1";
   const show = (id, on) => { const el = $(id); if (el) el.hidden = !on; };
   let showcasePromise = null;
-  function loadShowcaseClips() {
-    if (!showcasePromise) {
+  function loadShowcaseClips(forceFresh = false) {
+    if (!showcasePromise || forceFresh) {
       showcasePromise = origFetch("/api/public/showcase-clips")
-        .then((r) => (r.ok ? r.json() : { clips: [] }))
-        .then((d) => (Array.isArray(d && d.clips) ? d.clips : []))
-        .catch(() => []);
+        .then((r) => (r.ok ? r.json() : { clips: [], refreshing: false }))
+        .then((d) => ({
+          clips: Array.isArray(d && d.clips) ? d.clips : [],
+          refreshing: Boolean(d && d.refreshing),
+        }))
+        .catch(() => ({ clips: [], refreshing: false }));
     }
     return showcasePromise;
   }
@@ -93,22 +96,36 @@
       resumeWall($("cv-wall"));
     } else {
       pauseWall($("cv-wall"));
+      if (!name && $("auth-gate") && !$("auth-gate").hidden) {
+        populateWall($("auth-gate-wall"));
+        resumeWall($("auth-gate-wall"));
+      }
     }
     show("cv-skip", name === "auth" && !(session && session.token));
   }
 
-  async function populateWall(wallEl) {
+  async function populateWall(wallEl, forceRebuild = false) {
     const wall = wallEl || $("cv-wall");
     if (!wall) return;
     if (wall.id === "auth-gate-wall" && $("cv-onboard") && !$("cv-onboard").hidden) {
       return;
     }
-    if (wall.dataset.built === "1") {
+    if (wall.dataset.built === "1" && !forceRebuild) {
       resumeWall(wall);
       return;
     }
     wall.dataset.built = "1";
-    const showcase = await loadShowcaseClips();
+    const scRes = await loadShowcaseClips(forceRebuild);
+    const showcase = scRes.clips || [];
+    if (!showcase.length && scRes.refreshing && !wall.dataset.retried) {
+      wall.dataset.retried = "1";
+      setTimeout(() => {
+        const hostHidden = wall.id === "auth-gate-wall"
+          ? ($("auth-gate") && $("auth-gate").hidden)
+          : ($("cv-onboard") && $("cv-onboard").hidden);
+        if (!hostHidden) populateWall(wall, true);
+      }, 3800);
+    }
     const fallbacks = [1, 2, 3, 4, 5, 6].map((n) => ({
       type: "video",
       video_url: `/static/bgclips/clip${n}.mp4`,
@@ -396,7 +413,7 @@
     },
     {
       tab: "studio",
-      targets: ["studio-import-url-form", "studio-upload-dropzone", "nav-studio"],
+      targets: ["studio-import-url-form", "nav-studio"],
       title: "2. Bring in a video",
       body: "Drop in a local video, Drive asset, or paste a YouTube, TikTok, Twitch, or Kick URL to pull footage straight into Studio.",
     },
@@ -494,6 +511,10 @@
     $("cv-skip").onclick = () => {
       skipped = true;
       try { sessionStorage.setItem("cutvelo_onboarding_skipped", "1"); } catch {}
+      if (!(session && session.token) && $("auth-gate") && !$("auth-gate").hidden) {
+        ls.del(K.edition);
+        updateSettings();
+      }
       stage(null);
     };
     $("cv-forgot-open").onclick = openReset;
@@ -507,14 +528,16 @@
     $("cv-tour-back").onclick = () => { if (stepIdx > 0) { stepIdx--; renderStep(); } };
     $("cv-tour-skip").onclick = () => endTour(true);
     window.addEventListener("resize", positionTour);
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("cv-tour").hidden) endTour(true); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (!$("cv-tour").hidden) endTour(true);
+      else if (termsReviewOnly && !$("cv-terms").hidden) stage(null);
+    });
 
     if ($("topbar-tour-btn")) $("topbar-tour-btn").onclick = () => startTour();
     if ($("sidebar-tour-btn")) $("sidebar-tour-btn").onclick = () => startTour();
     if ($("sidebar-terms-btn")) $("sidebar-terms-btn").onclick = () => openTerms(true);
     if ($("auth-open-signup-btn")) $("auth-open-signup-btn").onclick = () => {
-      ls.set(K.edition, "1");
-      updateSettings();
       openAuth(false);
     };
 
