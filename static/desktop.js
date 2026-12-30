@@ -1013,13 +1013,9 @@
 
       <div class="panel-card" style="border-color:rgba(163,255,18,0.32)">
         <div class="panel-head" style="margin-bottom:8px">
-          <div>
-            <span class="tag-pill ready" style="margin-bottom:4px;display:inline-block">✨ GEMINI × GROQ × SCOUT CO-DIRECTOR</span>
-            <h3>Describe the Clips You Want</h3>
-            <span class="muted" style="font-size:12px">Scout researches any creator/keyword you name (e.g. "clip reactions from mrbeast"), Groq hunts the transcript, Gemini Vision verifies frames &amp; builds hooks, and your PC renders 1080p / 4K clips.</span>
-          </div>
+          <h3>✨ Prompt to Clips</h3>
         </div>
-        <textarea id="studio-prompt-input" class="field-input" rows="2" maxlength="500" placeholder="e.g. 'clip reactions from mrbeast', 'funny story with payoff hook', or 'best vlog action moments keeping full bodies in frame'" style="width:100%;margin-bottom:8px">${esc(savedPromptText)}</textarea>
+        <textarea id="studio-prompt-input" class="field-input" rows="2" maxlength="500" placeholder="e.g. 'clip reactions from mrbeast' or 'best vlog action moments'" style="width:100%;margin-bottom:8px">${esc(savedPromptText)}</textarea>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
           ${[
             ["Funny / Reaction", "Funniest reaction or laugh-out-loud story moment with a punchy cold-open hook"],
@@ -1036,37 +1032,30 @@
           </select>
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
             <input type="checkbox" id="studio-prompt-autorender" ${savedPromptAutoRender ? "checked" : ""}>
-            Auto-Render &amp; Send to Library (uncheck for Hooks Only)
+            Auto-Render
           </label>
           <button type="button" class="btn btn-primary btn-sm" data-run-prompt-clips="${esc(src.id)}" ${isBusySrc || !src.info ? "disabled" : ""}>
-            ${isBusySrc ? `⏳ ${esc(src.progress_stage || src.state)}` : "⚡ Run Gemini × Groq Co-Director"}
+            ${isBusySrc ? "⏳ Processing…" : "⚡ Generate Clips"}
           </button>
         </div>
-        ${lpr ? `
-          <div class="muted" style="font-size:12px;margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(163,255,18,0.06);border:1px solid rgba(163,255,18,0.2)">
-            <strong>${esc(lpr.co_director_label || "Gemini × Groq Co-Director")}</strong>
-            ${lpr.scout_query ? ` · Scout: "${esc(lpr.scout_query)}" (${Number(lpr.scout_count || 0)} refs)` : ""}
-            ${lpr.rendered_count !== undefined ? ` · Rendered: ${lpr.rendered_count}` : ""}
-            ${(lpr.sent_clip_ids || []).length ? ` · ${lpr.sent_clip_ids.length} in Library` : ""}
-            <br>${esc(lpr.director_summary || lpr.prompt)}
+        ${!isBusySrc && lpr ? `
+          <div class="muted" style="font-size:12px;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+            “${esc(lpr.prompt)}”${lpr.rendered_count !== undefined ? ` · ${lpr.rendered_count} clip${lpr.rendered_count === 1 ? "" : "s"}` : ""}${(lpr.sent_clip_ids || []).length ? ` · ${lpr.sent_clip_ids.length} in Library` : ""}
           </div>` : ""}
       </div>
 
       <div class="panel-card">
         <div class="panel-head">
-          <div>
-            <h3>Candidate Moments &amp; 3-Angle Hooks (${moments.length})</h3>
-            <span class="muted" style="font-size:12px">Cold-open Scene Picker (dead air &amp; meta-transitions trimmed) · Meaning-first story arcs · Scout v3 Playbook automatic.</span>
-          </div>
+          <h3>Moments (${moments.length})</h3>
         </div>
-        ${scoutRef ? `
-          <div class="scout-playbook-card">
-            <div class="scout-playbook-title">SCOUT v${Number(scoutRef.version || 3)} PLAYBOOK ACTIVE · ${Number(scoutRef.count || 0)} VIRAL REFS (${esc(scoutRef.query || "")})</div>
-            ${scoutSummary ? `<div class="scout-playbook-summary">${esc(scoutSummary)}</div>` : ""}
-            <div class="muted" style="font-size:11.5px">Modeled winning story angles &amp; clip lengths while avoiding duplicate clips:</div>
-            ${(scoutRef.items || []).slice(0, 4).map((ref) => `<div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">• ${ref.views ? `[${esc(ref.views)}] ` : ""}${esc(ref.title || "")}</div>`).join("")}
-          </div>` : ""}
-        ${moments.length === 0 ? `<p class="muted" style="font-size:13px">Click <strong>Auto-Find &amp; Keep</strong> or <strong>Suggest AI</strong> to detect complete story arcs &amp; 3 hook angles automatically.</p>` : moments.map((m) => {
+        ${!isBusySrc && scoutRef ? `
+          <details style="margin-bottom:10px">
+            <summary class="muted" style="font-size:12px;cursor:pointer">Scout · ${Number(scoutRef.count || 0)} refs (${esc(scoutRef.query || "")})</summary>
+            <div style="margin-top:6px;display:grid;gap:3px">
+              ${(scoutRef.items || []).slice(0, 4).map((ref) => `<div class="muted" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">• ${ref.views ? `[${esc(ref.views)}] ` : ""}${esc(ref.title || "")}</div>`).join("")}
+            </div>
+          </details>` : ""}
+        ${moments.length === 0 ? `<p class="muted" style="font-size:13px">Type a prompt above or tap <strong>Auto-Find</strong> to generate clips.</p>` : moments.map((m) => {
           const hookOpts = Array.isArray(m.hook_options) ? m.hook_options : [];
           const activeAngle = m.selected_hook_angle || hookOpts[0]?.angle || "";
           const activeOpt = hookOpts.find((o) => o.angle === activeAngle) || hookOpts[0] || null;
