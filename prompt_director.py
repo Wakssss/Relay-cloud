@@ -510,12 +510,15 @@ def _prompt_needs_visual_subject_check(user_prompt: str, cues: list[dict]) -> tu
 
 
 def _build_scout_research_block(scout_refs: dict | None, scout_query: str) -> str:
-    """Build a compact Scout research block with real viral titles & channels for Groq + Gemini Vision."""
+    """Build a compact Scout research block with real matching viral titles & channels for Groq + Gemini Vision."""
     if not isinstance(scout_refs, dict):
         return ""
-    items = list(scout_refs.get("items") or [])
-    summary = ((scout_refs.get("playbook") or {}).get("summary") or "").strip()
-    if not items and not summary:
+    raw_items = list(scout_refs.get("items") or [])
+    # Never pollute Gemini/Groq with off-topic trending Shorts that matched zero query keywords
+    has_hit_field = any("term_hits" in it for it in raw_items if isinstance(it, dict))
+    items = [it for it in raw_items if isinstance(it, dict) and (not has_hit_field or int(it.get("term_hits") or 0) > 0)]
+    summary = ((scout_refs.get("playbook") or {}).get("summary") or "").strip() if items else ""
+    if not items:
         return ""
     lines = [f"INSPIRATION SCOUT RESEARCH FOR \"{scout_query or scout_refs.get('query', '')}\":"]
     for it in items[:6]:
@@ -715,6 +718,7 @@ def run_prompt_co_director(
                 "hook": "",
                 "on_screen_hook": "",
                 "spoken_hook": "",
+                "_visual_boost": True,
                 "reason": "Visual/audio peak window added for Gemini Vision subject & reaction check",
                 "prompt_match_reason": "Visual check for requested person/reaction in frames",
             })
@@ -963,6 +967,8 @@ def run_prompt_co_director(
         for cand in candidates:
             if len(final_moments) >= clip_count:
                 break
+            if cand.get("_visual_boost"):
+                continue
             c_len = float(cand["end"]) - float(cand["start"])
             if any(
                 max(0.0, min(float(cand["end"]), float(ex["end"])) - max(float(cand["start"]), float(ex["start"])))
@@ -971,6 +977,8 @@ def run_prompt_co_director(
             ):
                 continue
             cand_copy = dict(cand)
+            cand_copy.pop("_visual_boost", None)
+            cand_copy.setdefault("id", uuid.uuid4().hex)
             cand_copy.setdefault("render_recipe", dict(default_recipe))
             _apply_hook_strategy_to_moment(
                 cand_copy,

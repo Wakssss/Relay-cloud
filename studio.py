@@ -2712,6 +2712,8 @@ def install_studio(app, store, data, import_export, vault=None):
                 "models_used": co_result["models_used"],
                 "video_archetype": co_result["video_archetype"],
                 "director_summary": co_result["director_summary"],
+                "scout_query": co_result.get("scout_query") or "",
+                "scout_count": int(co_result.get("scout_count") or 0),
                 "moment_ids": [m["id"] for m in chosen_moments],
                 "export_ids": [],
                 "sent_clip_ids": [],
