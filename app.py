@@ -858,7 +858,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 return ("", 204)
             return None
         if (
-            request.path in ("/", "/app", "/deliver", "/studio", "/campaigns", "/analytics", "/terms", "/privacy", "/favicon.ico")
+            request.path in ("/", "/app", "/deliver", "/studio", "/campaigns", "/analytics", "/terms", "/privacy", "/favicon.ico", "/app-ads.txt")
             or request.path.startswith("/static/")
         ) and request.method in ("GET", "HEAD"):
             return None
@@ -1264,6 +1264,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         resp.headers["Cache-Control"] = "public, max-age=3600"
         return resp
 
+    @app.get("/app-ads.txt")
+    def app_ads_txt():
+        configured = os.environ.get("ADMOB_APP_ADS_TXT", "").strip()
+        if configured:
+            body = configured + "\n"
+        else:
+            body = (
+                "# CutVelo (CUTVELO (Pty) Ltd, Reg. 2026/042124/07)\n"
+                "# Set ADMOB_APP_ADS_TXT in Render environment variables once your Google AdMob publisher ID is issued.\n"
+                "# Example: google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0\n"
+            )
+        return app.make_response((body, 200, {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600"}))
+
     @app.get("/privacy")
     def privacy_policy():
         html = (
@@ -1274,10 +1287,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "background:#0b1018;color:#e6edf3;max-width:780px;margin:0 auto;padding:40px 20px;line-height:1.65}"
             "h1,h2{color:#fff}a{color:#c9ff3c}code{background:#161f2e;padding:2px 6px;border-radius:6px}</style></head>"
             "<body><h1>CutVelo — Privacy Policy</h1>"
-            "<p><strong>Last updated:</strong> December 2026</p>"
-            "<p>CutVelo is a creator video editing and publishing application that allows account owners to prepare, "
-            "schedule, and publish short-form videos to their own authorized YouTube and Instagram accounts. "
-            "CutVelo uses <strong>YouTube API Services</strong> and the <strong>Meta Instagram Graph API</strong>.</p>"
+            "<p><strong>Last updated:</strong> December 2026 &nbsp;·&nbsp; "
+            "<strong>Operator:</strong> CUTVELO (Pty) Ltd (South Africa, Reg. <code>2026/042124/07</code>)</p>"
+            "<p>CutVelo is a creator video editing and publishing application operated by <strong>CUTVELO (Pty) Ltd</strong> "
+            "that allows account owners to prepare, schedule, and publish short-form videos to their own authorized YouTube "
+            "and Instagram accounts. CutVelo uses <strong>YouTube API Services</strong> and the <strong>Meta Instagram Graph API</strong>.</p>"
             "<h2>1. Google &amp; YouTube API Services Notice</h2>"
             "<p>By connecting a YouTube channel in CutVelo, you acknowledge that CutVelo accesses YouTube data via "
             "YouTube API Services, which are governed by the "
@@ -1302,15 +1316,29 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "notification preferences, and schedule slots created or uploaded by the account owner.</li>"
             "</ul>"
             "<h2>3. How Information Is Used</h2>"
-            "<p>Authorized data is used strictly to perform actions explicitly initiated by the account owner: uploading videos "
+            "<p>Authorized social API data is used strictly to perform actions explicitly initiated by the account owner: uploading videos "
             "and thumbnails to their chosen channel, confirming upload status, sending requested alerts, and displaying analytics "
-            "for their own published clips. CutVelo does <strong>not</strong> sell, rent, advertise with, track users across "
-            "third-party apps/websites, train external AI models on, or transfer Google or Meta user data to third parties.</p>"
-            "<h2>4. Storage, Security &amp; Retention</h2>"
+            "for their own published clips. CutVelo <strong>never</strong> sells, rents, serves ads using, trains external AI models on, "
+            "or transfers Google, YouTube, Instagram, or TikTok API user data to advertising networks or third parties.</p>"
+            "<h2>4. Advertising on the Free Plan (Google AdMob)</h2>"
+            "<p>To offer CutVelo's cloud rendering studio on a Free tier, mobile users on the Free plan may view optional "
+            "<strong>Rewarded Video Ads</strong> (to unlock bonus clip renders) and limited <strong>Export Interstitial Ads</strong> "
+            "served by <strong>Google AdMob</strong>. Paid subscribers (<strong>CutVelo Pro</strong> and <strong>CutVelo Agency</strong>) "
+            "receive a 100% ad-free experience.</p>"
+            "<ul>"
+            "<li><strong>Strict Firewall:</strong> Your YouTube, Google OAuth, Instagram, TikTok, and uploaded video data is "
+            "<strong>never</strong> shared with AdMob or used for ad targeting.</li>"
+            "<li><strong>iOS App Tracking Transparency (ATT):</strong> On iOS, CutVelo requests permission before accessing the "
+            "device Advertising Identifier (IDFA). If you choose &ldquo;Ask App Not to Track,&rdquo; AdMob serves non-personalized "
+            "contextual ads only and you can still earn bonus clips via rewarded ads.</li>"
+            "<li><strong>Google Ad Privacy:</strong> Learn how Google handles ad SDK signals at "
+            "<a href='https://policies.google.com/technologies/ads' target='_blank' rel='noopener'>Google Advertising Privacy</a>.</li>"
+            "</ul>"
+            "<h2>5. Storage, Security &amp; Retention</h2>"
             "<p>OAuth access and refresh tokens are encrypted at rest using authenticated symmetric encryption (Fernet/AES). "
             "YouTube and Instagram API data (channel identifiers and cached video metric snapshots) is retained only while your "
             "account remains connected and is refreshed on demand or deleted immediately upon disconnection or account deletion.</p>"
-            "<h2>5. Your Privacy Rights (POPIA, GDPR, CCPA) &amp; Revoking Access</h2>"
+            "<h2>6. Your Privacy Rights (POPIA, GDPR, CCPA) &amp; Revoking Access</h2>"
             "<p>Depending on your jurisdiction (including South Africa POPIA, EU/UK GDPR, and California CCPA/CPRA), you have the "
             "right to access, export, correct, or delete your personal data at any time:</p>"
             "<ul>"
@@ -1324,7 +1352,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "<li><strong>Via Meta/Facebook:</strong> Revoke access in Facebook Settings → Business Integrations.</li>"
             "</ul>"
             "<p>See our <a href='/data-deletion'>Data Deletion Instructions</a> and <a href='/terms'>Terms of Service</a>. "
-            "For privacy, support, or data deletion inquiries, email <code>team@cutvelo.app</code> or contact the maintainer at "
+            "For privacy, support, or data deletion inquiries, email <code>team@cutvelo.app</code> or contact CUTVELO (Pty) Ltd via "
             "<a href='https://github.com/Wakssss/Relay-cloud' target='_blank' rel='noopener'>github.com/Wakssss/Relay-cloud</a>.</p>"
             "</body></html>"
         )
