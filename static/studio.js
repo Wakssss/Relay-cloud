@@ -44,6 +44,7 @@ function render(){
   if($('source-campaign').dataset.sourceId!==source.id){$('source-campaign').value=source.campaign?.id||'';$('source-campaign').dataset.sourceId=source.id;}$('apply-source-campaign').disabled=busy(source);
   $('source-campaign-brief').textContent=campaignSummary(source.campaign);
   renderAutomaticPanel(source);
+  renderPromptDirectorPanel(source);
   $('source-name').textContent=source.filename;$('source-status').textContent=source.state;
   $('source-error').textContent=source.error||'';$('source-info').textContent=source.info?`${clock(source.info.duration)} · ${source.info.width} × ${source.info.height} · original preserved`: 'Inspecting the source…';
   const src=`/api/studio/${source.id}/video`;if($('source-player').getAttribute('src')!==src)$('source-player').src=src;
@@ -60,16 +61,24 @@ function render(){
   if(source.state==='transcribing')$('transcript-status').textContent='Transcribing on this PC. The first run may download and load speech models.';
   const moments=$('moments');moments.replaceChildren();
   const automaticMomentIds=new Set(source.exports.filter(e=>e.automatic).map(e=>e.moment.id));const reviewMoments=source.moments.filter(m=>!(source.library_moment_ids||[]).includes(m.id)&&!automaticMomentIds.has(m.id));
-  if(!reviewMoments.length)moments.append(el('p','hint','No cuts awaiting review. Find more moments or add one manually.'));
+  if(!reviewMoments.length)moments.append(el('p','hint','No cuts awaiting review. Run Gemini × Groq Prompt-to-Clips above, find moments, or add one manually.'));
   for(const moment of reviewMoments){
     const row=el('article','moment-row'+(moment.feedback==='reject'?' rejected':''));
-    row.append(el('span','moment-kicker',`${clock(moment.start)} – ${clock(moment.end)} · ${(moment.end-moment.start).toFixed(1)}s · ${moment.feedback}`),el('h3','',moment.hook));
+    const tags=[];
+    if(moment.prompt_match_score)tags.push(`MATCH ${Math.round(moment.prompt_match_score)}%`);
+    if(moment.hook_strategy)tags.push(moment.hook_strategy==='flash_payoff_splice'?'FLASH PAYOFF':moment.hook_strategy==='climax_visual_tease'?'VISUAL CLIMAX TEASE':'CLEAN COLD OPEN');
+    const fm=moment.render_recipe?.framing_mode;
+    if(fm&&fm!=='auto')tags.push(fm==='vlog_action'?'VLOG & ACTION':fm==='podcast_hybrid'?'PODCAST HYBRID':fm==='fit'?'BLENDED FULL':'9:16 CROP');
+    if(moment.render_recipe?.mini_edit_enabled)tags.push('MINI-EDIT');
+    row.append(el('span','moment-kicker',`${clock(moment.start)} – ${clock(moment.end)} · ${(moment.end-moment.start).toFixed(1)}s · ${moment.feedback}`+(tags.length?' · '+tags.join(' · '):'')),el('h3','',moment.on_screen_hook||moment.hook));
+    if(moment.prompt_match_reason)row.append(el('p','hint','Prompt match: '+moment.prompt_match_reason));
+    if(moment.visual_note)row.append(el('p','hint','Gemini Vision: '+moment.visual_note));
     if(moment.note)row.append(el('p','',moment.note));
     if(moment.pacing_review?.speech_gaps?.length){const gaps=el('details');gaps.append(el('summary','Speech gaps ('+moment.pacing_review.gap_seconds.toFixed(1)+'s total)'));for(const gap of moment.pacing_review.speech_gaps)gaps.append(button('Preview '+clock(gap.start)+' – '+clock(gap.end),()=>preview(Math.max(moment.start,gap.start-.4),Math.min(moment.end,gap.end+.4))));row.append(gaps);}
     const actions=el('div','card-actions');actions.append(button('Preview cut',()=>preview(moment.start,moment.end)));
     for(const [decision,label] of [['keep','Keep'],['reject','Reject']])actions.append(button(label,async()=>{try{await post(`/api/studio/${source.id}/moments`,{...moment,feedback:decision});await load();}catch(e){toast(e.message);}}));
-    actions.append(button('Render both versions',()=>{rendering=moment.id;$('editorial-review').checked=false;const blockZoom=source.zoom_policy?.allowed===false;$('zoom-rule-note').textContent=source.zoom_policy?.reason||'';$('zoom-rule-note').hidden=!source.zoom_policy?.reason;$('use-zoom-cuts').checked=!blockZoom&&source.zoom_policy?.default_on!==false;$('use-zoom-cuts').disabled=blockZoom;$('use-auto-reframe').disabled=source.campaign?.layout==='fit';if($('use-auto-reframe').disabled)$('use-auto-reframe').checked=false;$('use-trim-silence').disabled=!source.transcript_count;if(!source.transcript_count)$('use-trim-silence').checked=false;$('use-sound-effects').checked=!!moment.sfx?.length;$('burn-captions').checked=source.campaign?.captions==='off'?false:!!source.transcript_count;$('burn-captions').disabled=!!source.campaign&&source.campaign.captions!=='optional';$('render-error').textContent=source.campaign?.layout==='fit'?'Campaign preserves the frame: only the full-frame version will render.':'';$('render-dialog').showModal();}));
-    for(const b of actions.children)b.disabled=busy(source)||(b.textContent==='Render both versions'&&moment.feedback!=='keep');
+    actions.append(button('Render clip',()=>{rendering=moment.id;$('editorial-review').checked=false;const blockZoom=source.zoom_policy?.allowed===false;$('zoom-rule-note').textContent=source.zoom_policy?.reason||'';$('zoom-rule-note').hidden=!source.zoom_policy?.reason;$('use-zoom-cuts').checked=!blockZoom&&source.zoom_policy?.default_on!==false;$('use-zoom-cuts').disabled=blockZoom;$('use-auto-reframe').disabled=source.campaign?.layout==='fit';$('use-auto-reframe').checked=!$('use-auto-reframe').disabled;const rec=moment.render_recipe||{};if($('framing-mode'))$('framing-mode').value=(source.campaign?.layout==='fit')?'fit':(['auto','vlog_action','podcast_hybrid','fit','crop'].includes(rec.framing_mode)?rec.framing_mode:($('prompt-framing-mode')?.value||'auto'));if($('caption-density'))$('caption-density').value=(rec.caption_density==='full'||rec.caption_density==='keywords')?rec.caption_density:'keywords';if(rec.caption_style&&$('caption-style')?.querySelector(`option[value="${rec.caption_style}"]`))$('caption-style').value=rec.caption_style;$('use-trim-silence').disabled=!source.transcript_count;if(!source.transcript_count)$('use-trim-silence').checked=false;$('use-sound-effects').checked=!!moment.sfx?.length;$('burn-captions').checked=source.campaign?.captions==='off'?false:!!source.transcript_count;$('burn-captions').disabled=!!source.campaign&&source.campaign.captions!=='optional';$('render-error').textContent=source.campaign?.layout==='fit'?'Campaign preserves the frame: only the full-frame version will render.':'';$('render-dialog').showModal();}));
+    for(const b of actions.children)b.disabled=busy(source)||(b.textContent==='Render clip'&&moment.feedback!=='keep');
     row.append(actions);moments.append(row);
   }
   const exports=$('exports');exports.replaceChildren();
@@ -77,7 +86,9 @@ function render(){
   for(const entry of source.exports.filter(e=>!e.review_archived_at&&e.automatic_decision!=='declined')){
     const row=el('article','export-entry');
     const styleSuffix=entry.captions?' · '+(entry.moment.caption_style||'standard').replaceAll('_',' '):'';
-    row.append(el('h3','',entry.moment.hook),el('p',entry.state==='rendering'?'busy':'hint',(entry.state==='ready'?'Ready':entry.state)+styleSuffix));
+    const coTag=entry.prompt_generated?' · CO-DIRECTOR':'';
+    const stageText=entry.state==='rendering'&&entry.progress_stage?`Rendering (${entry.progress_stage})`:(entry.state==='ready'?'Ready':entry.state);
+    row.append(el('h3','',entry.moment.on_screen_hook||entry.moment.hook),el('p',entry.state==='rendering'?'busy':'hint',stageText+styleSuffix+coTag));
     if(entry.state==='error')row.append(el('p','card-error',entry.error||source.error||'Render failed. Retry rendering this moment.'));
     for(const warning of (entry.warnings||[]).filter(isMissingWarning))row.append(el('p','card-error',warning));
     const manage=el('div','card-actions');
@@ -162,7 +173,39 @@ const suggestRow=el('div','card-actions');suggestRow.append(refreshHooks,refresh
 const approachLabel=el('label','','Clipping approach'),approachSelect=el('select');approachSelect.id='clipping-approach';for(const [value,text] of [['tight','Tight · aim for 15–30 seconds'],['balanced','Balanced · more context'],['loop','Loop-friendly · short tail, complete speech'],['campaign','Campaign-guided · follow attached creative brief']])approachSelect.add(new Option(text,value));approachLabel.append(approachSelect);const campaignHint=el('p','hint');campaignHint.id='campaign-approach-hint';approachLabel.append(campaignHint);$('add-moment').parentElement.after(approachLabel,suggestRow,el('p','hint','Campaign constraints take priority. Hook and pacing checks use transcript evidence; review visual action and context before posting. No preset guarantees reach or retention.'));
 $('preview-moment').addEventListener('click',()=>{const f=$('moment-form');$('moment-dialog').close();preview(f.elements.start.value,f.elements.end.value);});
 $('moment-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{await post(`/api/studio/${selected}/moments`,{...Object.fromEntries(new FormData(e.target)),id:editing});$('moment-dialog').close();await load();}catch(err){$('moment-error').textContent=err.message;}finally{e.submitter.disabled=false;}});
-$('render-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{await post(`/api/studio/${selected}/render`,{moment_id:rendering,editorial_review:$('editorial-review').checked,captions:$('burn-captions').checked,caption_style:$('caption-style').value,zoom_cuts:$('use-zoom-cuts').checked,auto_reframe:$('use-auto-reframe').checked,trim_silence:$('use-trim-silence').checked,sound_effects:$('use-sound-effects').checked,optical_flow:$('use-optical-flow').checked,smart_hdr:$('use-smart-hdr').checked});$('render-dialog').close();toast('Rendering both versions on this PC.');await load();}catch(err){$('render-error').textContent=err.message;}finally{e.submitter.disabled=false;}});
+$('render-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{await post(`/api/studio/${selected}/render`,{moment_id:rendering,editorial_review:$('editorial-review').checked,captions:$('burn-captions').checked,caption_style:$('caption-style').value,caption_density:$('caption-density')?.value||'keywords',framing_mode:$('framing-mode')?.value||'auto',zoom_cuts:$('use-zoom-cuts').checked,auto_reframe:$('use-auto-reframe').checked,trim_silence:$('use-trim-silence').checked,sound_effects:$('use-sound-effects').checked,optical_flow:$('use-optical-flow').checked,smart_hdr:$('use-smart-hdr').checked});$('render-dialog').close();toast('Rendering on this PC (1080p / 4K).');await load();}catch(err){$('render-error').textContent=err.message;}finally{e.submitter.disabled=false;}});
+function renderPromptDirectorPanel(source){
+  const btn=$('run-prompt-clips'),status=$('prompt-director-status'),sum=$('prompt-director-summary');
+  if(!btn)return;
+  const aiReady=!!(connection.setup?.gemini_configured||connection.setup?.groq_configured||connection.ai?.gemini_configured||connection.ai?.groq_configured);
+  btn.disabled=busy(source)||!source?.info||!aiReady;
+  if(!aiReady)status.textContent='Configure Groq or Gemini API keys in Settings to use Prompt Co-Director.';
+  else if(busy(source)&&source.progress_stage)status.textContent=`${source.progress_stage}${source.progress_pct?` (${source.progress_pct}%)`:''}`;
+  else status.textContent='';
+  const lpr=source?.last_prompt_run;
+  if(lpr&&lpr.prompt){
+    const parts=[`${lpr.co_director_label||'Gemini × Groq Co-Director'}`];
+    if(lpr.scout_query)parts.push(`Scout: "${lpr.scout_query}" (${lpr.scout_count||0} refs)`);
+    if(lpr.rendered_count!==undefined)parts.push(`Rendered: ${lpr.rendered_count}`);
+    sum.textContent=`${parts.join(' · ')} — ${lpr.director_summary||lpr.prompt}`;
+    sum.hidden=false;
+  }else if(sum){sum.hidden=true;}
+}
+if($('prompt-preset-chips'))$('prompt-preset-chips').addEventListener('click',e=>{const b=e.target.closest('button[data-prompt]');if(b&&$('prompt-clips-input'))$('prompt-clips-input').value=b.dataset.prompt;});
+if($('run-prompt-clips'))$('run-prompt-clips').addEventListener('click',async()=>{
+  const prompt=($('prompt-clips-input')?.value||'').trim();
+  if(prompt.length<3){toast('Describe the type of clip you want (at least a few words).');return;}
+  const btn=$('run-prompt-clips');btn.disabled=true;
+  try{
+    const fm=$('prompt-framing-mode')?.value||'auto';
+    const autoRender=!!$('prompt-auto-render')?.checked;
+    const payload={prompt,clip_count:Number($('prompt-clip-count')?.value||3),auto_render:autoRender,auto_send_to_library:autoRender,captions:!!$('prompt-burn-captions')?.checked};
+    if(fm!=='auto')payload.framing_mode=fm;
+    await post(`/api/studio/${selected}/prompt-clips`,payload);
+    toast(autoRender?'Gemini × Groq × Scout Co-Director started — finding clips & rendering on this PC!':'Gemini × Groq × Scout Co-Director started — building hooks for review!');
+    await load();
+  }catch(e){toast(e.message);}finally{btn.disabled=false;}
+});
 $('send-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{await post(sending+'/send',{platforms:[...document.querySelectorAll('[name=destination]:checked')].map(b=>b.value)});$('send-dialog').close();toast('Added to your library and removed from Review cuts and exports. Nothing was posted.');await load();}catch(err){$('send-error').textContent=err.message;}finally{e.submitter.disabled=false;}});
 function labChoice(){return {platform:$('lab-platform').value,window_hours:Number($('lab-window').value)};}
 async function loadLab(){
