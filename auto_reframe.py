@@ -413,10 +413,185 @@ def _score_multi_speaker_shot(
     return segments
 
 
-def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide=True):
-    """Sample frames + speech-band audio in [start, end], detect camera cuts & active speakers,
-    and return shot-snapped active-speaker 9:16 crops intertwined with Blended Full-Frame beats."""
+def _body_action_metrics(sample_rgb_skin: np.ndarray, gray: np.ndarray, prev_gray: np.ndarray | None) -> tuple[float, float, float]:
+    """Compute (motion_energy, body_spread, body_cx) across the FULL vertical frame (heads + torsos + arms + action).
+
+    Unlike face-only detection, this catches when a person's body, hands, or physical action spans
+    wider than a 9:16 vertical crop (~31.6% of 16:9 width) so we can pull out to Full-Frame + Blended BG
+    instead of cutting half their body or face off.
+    """
+    h, w = sample_rgb_skin.shape
+    y0 = max(0, int(h * 0.04))
+    y1 = min(h, int(h * 0.94))
+    skin_col = sample_rgb_skin[y0:y1, :].mean(axis=0)
+    if prev_gray is not None:
+        diff_map = np.abs(gray[y0:y1, :] - prev_gray[y0:y1, :]) / 255.0
+        mot_col = diff_map.mean(axis=0)
+        motion_energy = float(diff_map.mean())
+    else:
+        mot_col = np.zeros(w, dtype=np.float32)
+        motion_energy = 0.0
+
+    # Combined person + physical-action horizontal profile
+    combined = skin_col * 2.0 + mot_col * 2.8
+    peak = float(combined.max()) if combined.size else 0.0
+    xs = np.linspace(0.0, 100.0, w, dtype=np.float32)
+    if peak > 0.032:
+        strong = np.where(combined >= peak * 0.36)[0]
+        body_spread = float((strong[-1] - strong[0]) / max(1, w - 1)) if strong.size >= 2 else 0.0
+        c_sum = float(combined[strong].sum())
+        body_cx = float((xs[strong] * combined[strong]).sum() / c_sum) if c_sum > 1e-6 else 50.0
+    else:
+        body_spread = 0.0
+        body_cx = 50.0
+    return motion_energy, body_spread, max(16.0, min(84.0, body_cx))
+
+
+def _score_vlog_action_shot(
+    grp: list[dict],
+    speech_env: np.ndarray,
+    fps: float,
+    t0: float,
+    t1: float,
+    allow_hybrid_wide: bool = True,
+    vlog_mode: bool = True,
+) -> list[dict]:
+    """Master Vlog & Action reframer:
+    - Splits continuous handheld/vlog shots into rolling ~1.1s beats so moving people & camera pans
+      never get frozen at one stale X coordinate.
+    - Prioritizes FULL bodies, faces, and on-screen action: pulls out to Full-Frame + Blended Ambient BG
+      (`mode='wide'`) whenever action/bodies/groups span wider than a 9:16 slice or when active physical
+      movement is happening.
+    - Locks cleanly onto face + upper-body (`mode='tight'`) with generous edge safety margin whenever
+      one person is talking clearly and fits comfortably inside 9:16 without slicing their face/body.
+    """
+    dur = max(0.2, float(t1) - float(t0))
+    n = len(grp)
+    if n == 0:
+        return [{"t0": t0, "t1": t1, "x": 50.0, "mode": "wide" if (allow_hybrid_wide and vlog_mode) else "tight"}]
+
+    # Sub-window size (~1.15s per beat) so moving vloggers stay tracked smoothly without micro-jitter
+    win_frames = max(2, int(round(max(1.0, fps) * 1.15)))
+    raw_beats: list[dict] = []
+
+    # Thresholds tuned slightly more protective of full bodies/action in explicit Vlog & Action mode
+    wide_spread_thr = 0.40 if vlog_mode else 0.49
+    action_mot_thr = 0.052 if vlog_mode else 0.082
+    action_spread_thr = 0.31 if vlog_mode else 0.38
+    multi_span_thr = 25.0 if vlog_mode else 30.0
+
+    for start_i in range(0, n, win_frames):
+        chunk = grp[start_i : min(n, start_i + win_frames)]
+        if not chunk:
+            continue
+        bt0 = t0 if start_i == 0 else round(float(chunk[0]["t"]), 3)
+        bt1 = round(float(grp[min(n - 1, start_i + win_frames)]["t"]), 3) if (start_i + win_frames) < n else t1
+        if bt1 <= bt0:
+            bt1 = t1
+
+        avg_skin = np.mean([s["skin"] for s in chunk], axis=0)
+        avg_gray = np.mean([s["gray"] for s in chunk], axis=0)
+        win_faces = _detect_speaker_faces(avg_skin, avg_gray)
+
+        med_body_spread = float(np.median([s.get("body_spread", s["spread"]) for s in chunk]))
+        p75_body_spread = float(np.percentile([s.get("body_spread", s["spread"]) for s in chunk], 75))
+        med_spread = float(np.median([s["spread"] for s in chunk]))
+        eff_spread = max(med_body_spread, med_spread * 0.95)
+        med_motion = float(np.median([s.get("motion", 0.0) for s in chunk]))
+        p75_motion = float(np.percentile([s.get("motion", 0.0) for s in chunk], 75))
+
+        # Check whether speech is active during this beat
+        env_vals = [float(speech_env[s["idx"]]) for s in chunk if s["idx"] < len(speech_env)]
+        speech_active = (float(np.mean(env_vals)) >= 0.24) if env_vals else False
+
+        # Compute body + action center X for this beat
+        body_cx = float(np.median([s.get("body_cx", s["x"]) for s in chunk]))
+
+        # Decide: Wide (Full-Frame + Blended BG) vs Tracked Tight 9:16
+        use_wide = False
+        target_x = body_cx
+
+        if len(win_faces) >= 2:
+            face_span = max(f["cx"] for f in win_faces) - min(f["cx"] for f in win_faces)
+            # Multiple people on screen: show everyone cleanly unless one person is clearly solo-talking
+            if allow_hybrid_wide and (face_span >= multi_span_thr or eff_spread >= wide_spread_thr or p75_motion >= action_mot_thr):
+                use_wide = True
+                target_x = round(max(25.0, min(75.0, 0.5 * (min(f["cx"] for f in win_faces) + max(f["cx"] for f in win_faces)))), 1)
+            else:
+                # Pick the face closest to the active body/motion center
+                best_f = min(win_faces, key=lambda f: abs(f["cx"] - body_cx))
+                target_x = round(max(18.0, min(82.0, best_f["cx"] * 0.72 + body_cx * 0.28)), 1)
+        elif len(win_faces) == 1:
+            fc = win_faces[0]["cx"]
+            fbox = win_faces[0]["box"]
+            face_w_ratio = (fbox[2] - fbox[0]) / max(1.0, float(avg_skin.shape[1]))
+            # Blend face center + body/action center so hands/props/gestures stay inside the frame
+            target_x = round(max(18.0, min(82.0, fc * 0.68 + body_cx * 0.32)), 1)
+            # Pull out to Full-Frame when the person's body/action is wide or moving fast (don't chop body/arms!)
+            # Note: if they're clearly talking with low body spread, stay tight on their face+torso!
+            wide_action = (p75_motion >= action_mot_thr and eff_spread >= action_spread_thr)
+            wide_body = (p75_body_spread >= wide_spread_thr + (0.05 if speech_active else 0.0))
+            edge_risk = (fc < 19.0 or fc > 81.0) and eff_spread >= 0.34
+            close_wide_person = (vlog_mode and face_w_ratio >= 0.16 and eff_spread >= 0.36)
+            if allow_hybrid_wide and (wide_action or wide_body or edge_risk or close_wide_person):
+                use_wide = True
+                target_x = round(max(25.0, min(75.0, body_cx)), 1)
+        else:
+            # Pure action / b-roll / people facing away or moving fast: prioritize full action frame
+            target_x = round(max(18.0, min(82.0, body_cx)), 1)
+            if allow_hybrid_wide and (
+                eff_spread >= (0.34 if vlog_mode else 0.46)
+                or p75_motion >= (0.045 if vlog_mode else 0.075)
+                or (vlog_mode and med_motion >= 0.032)
+            ):
+                use_wide = True
+                target_x = round(max(25.0, min(75.0, body_cx)), 1)
+
+        raw_beats.append({
+            "t0": bt0,
+            "t1": bt1,
+            "x": round(target_x, 1),
+            "mode": "wide" if use_wide else "tight",
+        })
+
+    if not raw_beats:
+        return [{"t0": t0, "t1": t1, "x": 50.0, "mode": "tight"}]
+
+    # Merge adjacent beats with same mode & close X (< 5.5%)
+    merged = [raw_beats[0]]
+    for b in raw_beats[1:]:
+        if b["mode"] == merged[-1]["mode"] and (b["mode"] == "wide" or abs(b["x"] - merged[-1]["x"]) < 5.5):
+            merged[-1]["t1"] = b["t1"]
+            if b["mode"] == "tight":
+                merged[-1]["x"] = round(0.5 * (merged[-1]["x"] + b["x"]), 1)
+        else:
+            merged.append(b)
+
+    # Anti-flicker: absorb micro-beats shorter than 1.05s into their neighbor
+    min_hold = 1.05
+    changed = True
+    while changed and len(merged) > 1:
+        changed = False
+        for i, b in enumerate(merged):
+            if (b["t1"] - b["t0"]) < min_hold:
+                if i > 0:
+                    merged[i - 1]["t1"] = b["t1"]
+                else:
+                    merged[1]["t0"] = b["t0"]
+                merged.pop(i)
+                changed = True
+                break
+
+    merged[0]["t0"] = t0
+    merged[-1]["t1"] = t1
+    return merged
+
+
+def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide=True, framing_mode="auto"):
+    """Sample frames + speech-band audio in [start, end], detect camera cuts, active speakers,
+    and body/action motion, returning clean 9:16 crops intertwined with Blended Full-Frame beats."""
     duration = max(0.5, float(end) - float(start))
+    f_mode = str(framing_mode or "auto").strip().lower()
     w, h = 224, 126
     cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
     # ~6 fps locally captures lip/jaw syllable movement cleanly; on 0.1-vCPU cloud cap at 2.5 fps & <=90 frames
@@ -454,12 +629,14 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
     frame_bytes = w * h * 3
     count = len(raw) // frame_bytes if raw else 0
     if count == 0:
-        default_shot = {"t0": 0.0, "t1": round(duration, 3), "x": 50.0, "mode": "tight"}
+        default_mode = "wide" if (allow_hybrid_wide and f_mode == "vlog_action") else "tight"
+        default_shot = {"t0": 0.0, "t1": round(duration, 3), "x": 50.0, "mode": default_mode}
         return {
             "crop_x": 50.0,
             "keyframes": [{"t": 0.0, "x": 50.0}],
             "shots": [default_shot],
             "active_speaker_used": False,
+            "vlog_action_used": f_mode == "vlog_action",
             "speakers_detected": 0,
         }
 
@@ -473,6 +650,7 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
         rgb = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3))
         hist = _color_hist(rgb)
         cx, spread, gray, profile, skin = _frame_profile(rgb, prev_gray)
+        mot_e, body_spread, body_cx = _body_action_metrics(skin, gray, prev_gray)
 
         is_cut = False
         if prev_gray is not None and prev_hist is not None:
@@ -487,6 +665,9 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
             "t": t,
             "x": cx,
             "spread": spread,
+            "body_spread": body_spread,
+            "body_cx": body_cx,
+            "motion": mot_e,
             "gray": gray,
             "skin": skin,
             "profile": profile,
@@ -510,6 +691,7 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
     xs_grid = np.linspace(0.0, 100.0, w, dtype=np.float32)
     shots: list[dict] = []
     active_speaker_used = False
+    vlog_action_used = (f_mode == "vlog_action")
     max_speakers = 0
 
     for idx, grp in enumerate(groups):
@@ -521,8 +703,30 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
         faces = _detect_speaker_faces(avg_skin, avg_gray)
         max_speakers = max(max_speakers, len(faces))
 
+        # 1. Explicit Vlog & Action preset: prioritize full bodies, faces & on-screen action across rolling beats
+        if f_mode == "vlog_action":
+            sub_segs = _score_vlog_action_shot(
+                grp, speech_env, fps, t0, t1, allow_hybrid_wide=allow_hybrid_wide, vlog_mode=True
+            )
+            shots.extend(sub_segs)
+            continue
+
+        grp_body_spreads = [s.get("body_spread", s["spread"]) for s in grp]
+        grp_motions = [s.get("motion", 0.0) for s in grp]
+        grp_xs = [s.get("body_cx", s["x"]) for s in grp]
+        p75_body_spread = float(np.percentile(grp_body_spreads, 75)) if grp_body_spreads else 0.0
+        p75_motion = float(np.percentile(grp_motions, 75)) if grp_motions else 0.0
+        x_drift = (float(np.percentile(grp_xs, 90)) - float(np.percentile(grp_xs, 10))) if len(grp_xs) >= 3 else 0.0
+
+        # 2. Multi-speaker shots: use Podcast active-speaker when seated/stable, or Vlog/Action when moving/wide
         if len(faces) >= 2 and (t1 - t0) >= 0.9:
-            # Multi-speaker podcast / interview shot: track active speaker by lip-motion + speech audio!
+            if f_mode == "auto" and allow_hybrid_wide and (p75_motion >= 0.068 or p75_body_spread >= 0.56):
+                vlog_action_used = True
+                sub_segs = _score_vlog_action_shot(
+                    grp, speech_env, fps, t0, t1, allow_hybrid_wide=allow_hybrid_wide, vlog_mode=False
+                )
+                shots.extend(sub_segs)
+                continue
             active_speaker_used = True
             sub_segs = _score_multi_speaker_shot(
                 grp, faces, speech_env, fps, t0, t1, allow_hybrid_wide=allow_hybrid_wide
@@ -530,18 +734,35 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
             shots.extend(sub_segs)
             continue
 
+        # 3. Single-speaker shots: in Auto mode, if the person is moving/doing wide body action,
+        #    track dynamically & pull out to Full-Frame on wide action so half their body/face isn't cut off!
         if len(faces) == 1:
-            # Single-speaker close-up angle: lock cleanly onto their face center
+            if f_mode == "auto" and (t1 - t0) >= 1.1 and (x_drift >= 7.5 or p75_body_spread >= 0.46 or p75_motion >= 0.075):
+                vlog_action_used = True
+                sub_segs = _score_vlog_action_shot(
+                    grp, speech_env, fps, t0, t1, allow_hybrid_wide=allow_hybrid_wide, vlog_mode=False
+                )
+                shots.extend(sub_segs)
+                continue
+            # Seated/still single-speaker close-up angle: lock cleanly onto their face center with safe margin
             shots.append({
                 "t0": t0,
                 "t1": t1,
-                "x": faces[0]["cx"],
+                "x": round(max(18.0, min(82.0, faces[0]["cx"])), 1),
                 "mode": "tight",
                 "speaker": 0,
             })
             continue
 
-        # General non-face / wide-action shot fallback
+        # 4. General non-face / action shot: use dynamic body/action beat tracking in Auto mode
+        if f_mode == "auto" and (t1 - t0) >= 1.1:
+            vlog_action_used = True
+            sub_segs = _score_vlog_action_shot(
+                grp, speech_env, fps, t0, t1, allow_hybrid_wide=allow_hybrid_wide, vlog_mode=False
+            )
+            shots.extend(sub_segs)
+            continue
+
         avg_prof = np.mean([s["profile"] for s in grp], axis=0)
         win = max(5, w // 4)
         smooth = np.convolve(avg_prof, np.ones(win, dtype=np.float32) / win, mode="same")
@@ -552,11 +773,11 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
             shot_x = float((xs_grid[lo:hi] * avg_prof[lo:hi]).sum() / local_sum)
         else:
             shot_x = float(np.median([s["x"] for s in grp]))
-        shot_x = round(max(12.0, min(88.0, shot_x)), 1)
+        shot_x = round(max(16.0, min(84.0, shot_x)), 1)
 
         med_spread = float(np.median([s["spread"] for s in grp]))
         p75_spread = float(np.percentile([s["spread"] for s in grp], 75))
-        is_wide = allow_hybrid_wide and (t1 - t0) >= 0.85 and (med_spread >= 0.56 or p75_spread >= 0.64)
+        is_wide = allow_hybrid_wide and (t1 - t0) >= 0.85 and (med_spread >= 0.48 or p75_spread >= 0.56 or p75_body_spread >= 0.48)
         if is_wide:
             strong = np.where(avg_prof >= float(avg_prof.max()) * 0.45)[0]
             if strong.size >= 2:
@@ -573,7 +794,7 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
     # Merge adjacent shots with the same mode and nearly identical X (< 4.5%)
     merged = [shots[0]]
     for sh in shots[1:]:
-        if sh["mode"] == merged[-1]["mode"] and abs(sh["x"] - merged[-1]["x"]) < 4.5:
+        if sh["mode"] == merged[-1]["mode"] and (sh["mode"] == "wide" or abs(sh["x"] - merged[-1]["x"]) < 4.5):
             merged[-1]["t1"] = sh["t1"]
         else:
             merged.append(sh)
@@ -595,6 +816,7 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
         "keyframes": keyframes,
         "shots": merged,
         "active_speaker_used": active_speaker_used,
+        "vlog_action_used": vlog_action_used,
         "speakers_detected": max_speakers,
     }
 

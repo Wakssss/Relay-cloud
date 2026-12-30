@@ -815,13 +815,13 @@ def render_pair(source, moment, folder, with_captions=True):
         canvas_scale=width/1080
         (folder/'quality.json').write_text(json.dumps(quality,indent=2),encoding='utf-8')
         framing_mode = str(moment.get('framing_mode') or 'auto').strip().lower()
-        if framing_mode not in ('auto', 'podcast_hybrid', 'fit', 'crop'):
+        if framing_mode not in ('auto', 'vlog_action', 'podcast_hybrid', 'fit', 'crop'):
             framing_mode = 'auto'
         edge_text_note = None
         if framing_mode == 'fit' or (plan and plan.get('layout') == 'fit'):
             moment['render_variant'] = 'fit'
             use_split_screen = False
-        elif framing_mode == 'podcast_hybrid':
+        elif framing_mode in ('podcast_hybrid', 'vlog_action'):
             moment['render_variant'] = 'crop'
             use_split_screen = False
         elif framing_mode == 'auto' and src_w > src_h and src_w >= 640 and not use_split_screen:
@@ -835,21 +835,27 @@ def render_pair(source, moment, folder, with_captions=True):
                 pass
         is_fit_render = (moment.get('render_variant') == 'fit') or bool(plan and plan.get('layout') == 'fit')
 
-        # Run Active-Speaker & Hybrid Blended-BG Reframe analysis before building captions so
+        # Run Active-Speaker, Vlog/Action & Hybrid Blended-BG Reframe analysis before building captions so
         # intertwined Blended Full-Frame shots automatically place captions in the clean lower zone.
         crop_x = float(moment.get('crop_x', 50))
         crop = f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}:(iw-ow)*{crop_x/100}:(ih-oh)/2,setsar=1"
         has_wide_shots = False
         reframe_note = None
-        allow_hybrid_wide = (framing_mode in ('auto', 'podcast_hybrid'))
+        allow_hybrid_wide = (framing_mode in ('auto', 'vlog_action', 'podcast_hybrid'))
         auto_reframe_on = (not is_fit_render) and src_w > src_h and src_w >= 640 and not use_split_screen and (
-            framing_mode == 'podcast_hybrid'
+            framing_mode in ('podcast_hybrid', 'vlog_action')
             or moment.get('auto_reframe') is True
             or moment.get('auto_reframe') is not False
         )
         if auto_reframe_on and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
             from auto_reframe import analyze_crop, dynamic_crop_filter
-            reframe = analyze_crop(source['video'], moment['start'], moment['end'], allow_hybrid_wide=allow_hybrid_wide)
+            reframe = analyze_crop(
+                source['video'],
+                moment['start'],
+                moment['end'],
+                allow_hybrid_wide=allow_hybrid_wide,
+                framing_mode=framing_mode,
+            )
             keyframes = reframe.get('keyframes') or []
             shots = reframe.get('shots') or []
             has_wide_shots = allow_hybrid_wide and any(sh.get('mode') == 'wide' for sh in shots)
@@ -864,7 +870,12 @@ def render_pair(source, moment, folder, with_captions=True):
             )
             (folder / 'auto-reframe.json').write_text(json.dumps(reframe, indent=2), encoding='utf-8')
             wide_cnt = sum(1 for sh in shots if sh.get('mode') == 'wide') if allow_hybrid_wide else 0
-            if reframe.get('active_speaker_used'):
+            if reframe.get('vlog_action_used'):
+                reframe_note = (
+                    f"Vlog & Action body-priority reframe applied ({len(shots)} beat(s), "
+                    f"{wide_cnt} full-frame action cut(s), median X={reframe['crop_x']}%)."
+                )
+            elif reframe.get('active_speaker_used'):
                 reframe_note = (
                     f"Active-speaker podcast reframe applied ({reframe.get('speakers_detected', 2)} speakers, "
                     f"{len(shots)} turn(s), {wide_cnt} blended full-frame cut(s))."
@@ -2546,9 +2557,9 @@ def install_studio(app, store, data, import_export, vault=None):
         export["moment"]["sfx"] = validate_events(moment.get("sfx", []), snapped_dur, sound_catalog(), plan)
 
         req_framing = str(body_opts.get("framing_mode") or "").strip().lower()
-        if req_framing not in ("podcast_hybrid", "fit", "crop"):
+        if req_framing not in ("vlog_action", "podcast_hybrid", "fit", "crop"):
             req_framing = str(recipe.get("framing_mode") or "auto").strip().lower()
-        if req_framing not in ("auto", "podcast_hybrid", "fit", "crop"):
+        if req_framing not in ("auto", "vlog_action", "podcast_hybrid", "fit", "crop"):
             req_framing = "auto"
         export["moment"]["framing_mode"] = req_framing
 
@@ -2565,7 +2576,7 @@ def install_studio(app, store, data, import_export, vault=None):
         if req_framing == "fit" or (plan and plan.get("layout") == "fit"):
             export["moment"]["render_variant"] = "fit"
             export["variants"] = ["fit"]
-        elif req_framing in ("crop", "podcast_hybrid") and (not plan or plan.get("layout") != "fit"):
+        elif req_framing in ("crop", "podcast_hybrid", "vlog_action") and (not plan or plan.get("layout") != "fit"):
             export["moment"]["render_variant"] = "crop"
             export["variants"] = ["crop"]
         else:
@@ -3321,7 +3332,7 @@ def install_studio(app, store, data, import_export, vault=None):
             export['moment']['zoom_block_reason']=zoom_block_reason(source.get('campaign'))
             export['moment']['sfx']=validate_events(moment.get('sfx',[]) if body.get('sound_effects') is True else [],snapped_dur,sound_catalog(),source.get('campaign'))
             req_framing = str(body.get('framing_mode') or 'auto').strip().lower()
-            if req_framing not in ('auto', 'podcast_hybrid', 'fit', 'crop'):
+            if req_framing not in ('auto', 'vlog_action', 'podcast_hybrid', 'fit', 'crop'):
                 req_framing = 'auto'
             export['moment']['framing_mode'] = req_framing
             req_cap_density = str(body.get('caption_density') or 'full').strip().lower()
@@ -3336,7 +3347,7 @@ def install_studio(app, store, data, import_export, vault=None):
             if req_framing == 'fit':
                 export['moment']['render_variant'] = 'fit'
                 export['variants'] = ['fit']
-            elif req_framing in ('crop', 'podcast_hybrid') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
+            elif req_framing in ('crop', 'podcast_hybrid', 'vlog_action') and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):
                 export['moment']['render_variant'] = 'crop'
                 export['variants'] = ['crop']
             elif (low_ram or (os.name != 'nt' and (os.environ.get('RENDER') or os.environ.get('RELAY_CLOUD_TOKEN')) and auto_send)) and (not source.get('campaign') or source['campaign'].get('layout') != 'fit'):

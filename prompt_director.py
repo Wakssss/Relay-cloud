@@ -50,7 +50,7 @@ VALID_CAPTION_STYLES = frozenset({
     "standard",
 })
 
-VALID_FRAMING_MODES = frozenset({"auto", "podcast_hybrid", "fit", "crop"})
+VALID_FRAMING_MODES = frozenset({"auto", "vlog_action", "podcast_hybrid", "fit", "crop"})
 VALID_SFX_STYLES = frozenset({"whoosh_snap", "sub_boom", "record_scratch"})
 VALID_HOOK_STRATEGIES = frozenset({"flash_payoff_splice", "climax_visual_tease", "clean_cold_open"})
 
@@ -309,8 +309,15 @@ def _default_recipe_for_video(
     is_landscape = w > h * 1.12
     ctype = profile.get("content_type") or "short_punchy"
 
+    prompt_l = str(intent.get("raw_prompt") or "").lower()
+    wants_vlog = any(
+        kw in prompt_l
+        for kw in ("vlog", "irl", "day in", "lifestyle", "action", "workout", "gym", "travel", "challenge", "prank", "cooking", "full body")
+    )
     if campaign and campaign.get("layout") == "fit":
         framing = "fit"
+    elif wants_vlog and is_landscape:
+        framing = "vlog_action"
     elif ctype == "podcast_interview" and is_landscape:
         framing = "podcast_hybrid"
     else:
@@ -653,7 +660,7 @@ def run_prompt_co_director(
             "     * `spoken_hook`: Under 12 words in the speaker's authentic cadence (or punchy voice/narrator hook line if visual-only).\n"
             "     * `splice_start` / `splice_end`: absolute video timestamps (1.5-2.3s window >= 3s after `start`) when `flash_payoff_splice` fits, else `null`.\n"
             "4. Choose the optimal `render_recipe` per clip based on what you SEE in the frames:\n"
-            "   - `framing_mode`: `podcast_hybrid` (2+ speaker podcast/interview), `fit` (wide anime/cinema/sports OR burned-in edge text that cropping would cut off), or `auto`.\n"
+            "   - `framing_mode`: `vlog_action` (vlogs, IRL, lifestyle, challenges, workouts, or ANY clip where people are moving/doing physical action so full bodies, faces & action stay visible without getting cut off), `podcast_hybrid` (seated 2+ speaker podcast/interview), `fit` (wide anime/cinema/sports OR burned-in edge text that cropping would cut off), or `auto`.\n"
             "   - `caption_style`: `clean_reveal` (podcasts/interviews), `doom_editorial` or `cinema_serif` (deep story/cinema), `bold_pop` or `highlight_reveal` (high-energy/funny/gaming).\n"
             "   - `caption_density`: `keywords` (fast edits/action/high-contrast) or `full` (story/podcast dialogue).\n\n"
             "CANDIDATES:\n"
@@ -729,6 +736,8 @@ def run_prompt_co_director(
                         f_mode = "fit"
                     elif video_archetype == "podcast_multi_speaker" and f_mode == "auto":
                         f_mode = "podcast_hybrid"
+                    elif any(k in video_archetype.lower() for k in ("vlog", "irl", "action", "challenge", "lifestyle")) and f_mode == "auto":
+                        f_mode = "vlog_action"
 
                     c_style = str(raw_rec.get("caption_style") or pk.get("caption_style") or default_recipe["caption_style"]).strip().lower()
                     if c_style not in VALID_CAPTION_STYLES:
