@@ -2929,7 +2929,7 @@ def install_studio(app, store, data, import_export, vault=None):
             except (TypeError, ValueError):
                 credits = 0
             if credits <= 0:
-                return jsonify(ok=False, error="No clip credits left. Watch an ad or upgrade to keep rendering.", code="no_credits"), 402
+                return jsonify(ok=False, error="Free tier usage has reached its limit. Watch an ad to generate more clips.", code="no_credits"), 402
             clip_count = min(clip_count, credits)
 
         with lock:
