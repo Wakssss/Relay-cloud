@@ -1185,18 +1185,62 @@ def _score_chunk_meaning_density(chunk_cues: list[dict]) -> float:
     return ((hits / max(1.0, n_words / 180.0)) + q_cnt * 0.45 + uniq * 14.0) * intro_pen
 
 
+_PROMPT_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "about", "where",
+    "when", "what", "which", "who", "how", "why", "make", "makes", "made", "clip",
+    "clips", "video", "videos", "find", "part", "parts", "section", "sections",
+    "moment", "moments", "hook", "hooks", "good", "best", "some", "few", "like",
+    "want", "give", "show", "talk", "talks", "talking", "said", "says", "please",
+    "short", "shorts", "edit", "edits", "cut", "cuts", "they", "them", "their",
+    "his", "her", "him", "she", "you", "your", "have", "has", "had", "just",
+})
+
+
+def _extract_prompt_keywords(user_prompt: str) -> list[str]:
+    if not user_prompt:
+        return []
+    tokens = re.findall(r"[a-zA-Z0-9]{3,}", user_prompt.casefold())
+    seen: set[str] = set()
+    out: list[str] = []
+    for tok in tokens:
+        if tok in _PROMPT_STOPWORDS or tok.isdigit():
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out[:20]
+
+
+def _score_chunk_prompt_overlap(text: str, prompt_keywords: list[str]) -> float:
+    if not text or not prompt_keywords:
+        return 0.0
+    lower = text.casefold()
+    score = 0.0
+    matched_distinct = 0
+    for kw in prompt_keywords:
+        # Match exact word or 4+ char prefix stem (e.g. "farm" matches "farming"/"farmers")
+        stem = kw[:5] if len(kw) >= 6 else kw
+        hits = len(re.findall(r"\b" + re.escape(stem) + r"[a-z0-9]*", lower))
+        if hits > 0:
+            matched_distinct += 1
+            score += min(hits, 6) * 4.5
+    score += matched_distinct * 12.0
+    return score
+
+
 def build_story_chunks(
     cues: list[dict],
     duration: float,
     max_chunk_chars: int = 11500,
     overlap_sec: float = 40.0,
     max_chunks: int = 5,
+    user_prompt: str = "",
 ) -> list[dict]:
     """Partition the full transcript into contiguous, zero-skipping, overlapping story windows.
 
     Every chunk preserves 100% of spoken lines intact (never drops sentences with [::stride]).
     If an episode is 1-3 hours long (> max_chunks windows), selects up to max_chunks windows
-    covering early / middle / late acts weighted by narrative & insight density.
+    prioritizing strong user_prompt keyword hits first, then covering early / middle / late acts.
     """
     if not cues:
         return []
@@ -1214,6 +1258,7 @@ def build_story_chunks(
     if not lines:
         return []
 
+    prompt_kws = _extract_prompt_keywords(user_prompt)
     full_text = "\n".join(x["line"] for x in lines)
     if len(full_text) <= max_chunk_chars:
         return [{
@@ -1222,6 +1267,7 @@ def build_story_chunks(
             "end": lines[-1]["end"],
             "text": full_text,
             "density": _score_chunk_meaning_density(lines),
+            "prompt_overlap": _score_chunk_prompt_overlap(full_text, prompt_kws),
         }]
 
     windows: list[dict] = []
@@ -1240,12 +1286,14 @@ def build_story_chunks(
             j += 1
         if not cur_lines:
             break
+        win_text = "\n".join(x["line"] for x in cur_lines)
         windows.append({
             "index": len(windows),
             "start": cur_lines[0]["start"],
             "end": cur_lines[-1]["end"],
-            "text": "\n".join(x["line"] for x in cur_lines),
+            "text": win_text,
             "density": _score_chunk_meaning_density(cur_lines),
+            "prompt_overlap": _score_chunk_prompt_overlap(win_text, prompt_kws),
         })
         if j >= n:
             break
@@ -1258,13 +1306,33 @@ def build_story_chunks(
     if len(windows) <= max_chunks:
         return windows
 
+    chosen_indices: set[int] = set()
     selected: list[dict] = []
-    band_size = len(windows) / float(max_chunks)
-    for b in range(max_chunks):
-        lo = int(round(b * band_size))
-        hi = max(lo + 1, min(len(windows), int(round((b + 1) * band_size))))
-        best = max(windows[lo:hi], key=lambda w: w["density"])
-        selected.append(best)
+    if prompt_kws:
+        prompt_ranked = sorted(
+            [w for w in windows if w["prompt_overlap"] > 0],
+            key=lambda w: (-w["prompt_overlap"], -w["density"]),
+        )
+        reserve_for_prompt = max(2, max_chunks - 2)
+        for w in prompt_ranked[:reserve_for_prompt]:
+            chosen_indices.add(w["index"])
+            selected.append(w)
+
+    remaining_slots = max_chunks - len(selected)
+    if remaining_slots > 0:
+        band_size = len(windows) / float(remaining_slots)
+        for b in range(remaining_slots):
+            lo = int(round(b * band_size))
+            hi = max(lo + 1, min(len(windows), int(round((b + 1) * band_size))))
+            pool_w = [w for w in windows[lo:hi] if w["index"] not in chosen_indices]
+            if not pool_w:
+                pool_w = [w for w in windows if w["index"] not in chosen_indices]
+            if pool_w:
+                best = max(pool_w, key=lambda w: (w["prompt_overlap"] * 0.5 + w["density"]))
+                chosen_indices.add(best["index"])
+                selected.append(best)
+
+    selected.sort(key=lambda w: w["start"])
     return selected
 
 
@@ -1280,6 +1348,7 @@ def build_meaning_moment_prompt(
     scout_refs: dict | None = None,
     excluded: list[dict] | None = None,
     baseline_prompt: str = "",
+    user_prompt: str = "",
 ) -> str:
     """Build a meaning-first, cold-open-enforced prompt with 3 hook angles per clip."""
     ctype = profile["content_type"]
@@ -1287,6 +1356,18 @@ def build_meaning_moment_prompt(
     sw_lo = profile["sweet_lo"]
     sw_hi = profile["sweet_hi"]
     max_s = profile["max_sec"]
+
+    clean_user_prompt = " ".join(str(user_prompt or "").split()).strip()[:500]
+    user_prompt_block = ""
+    if clean_user_prompt:
+        user_prompt_block = (
+            "\nUSER CLIP PROMPT (PRIMARY OBJECTIVE — HIGHEST PRIORITY):\n"
+            f"The creator specifically asked for: \"{clean_user_prompt}\"\n"
+            "- Hunt through this transcript window for the EXACT sections, stories, reactions, debates, or ideas that fulfill the user's description (both literal topic matches and strong semantic/emotional matches).\n"
+            "- If this window has NO genuine match for the user's prompt, return `{\"moments\": []}` rather than forcing off-topic filler.\n"
+            "- For every returned clip, include `\"prompt_match_score\"` (0-100) and `\"prompt_match_reason\"` (1 short sentence explaining how this section fulfills the user's prompt).\n"
+            "- Tailor the 3 hook angles directly to the angle/vibe the user asked for while keeping the speaker's authentic voice.\n\n"
+        )
 
     camp_block = ""
     if campaign:
@@ -1348,9 +1429,16 @@ def build_meaning_moment_prompt(
         "Set `recommended_hook_angle` to whichever of the 3 angles hits hardest for this clip.\n\n"
     )
 
+    prompt_fields_example = (
+        '"prompt_match_score": 96, "prompt_match_reason": "Directly covers the exact moment requested in the user prompt", '
+        if clean_user_prompt
+        else ""
+    )
+
     return (
         f"{baseline_prompt}"
         f"{role_block}"
+        f"{user_prompt_block}"
         f"{scene_picker_rules}"
         f"{hook_generation_rules}"
         f"Transcript window: {window_start:.1f}s to {window_end:.1f}s (full video {total_duration:.1f}s). "
@@ -1359,6 +1447,7 @@ def build_meaning_moment_prompt(
         f"{camp_block}{scout_block}{excluded_block}\n"
         "Return STRICT JSON only:\n"
         '{"moments": [{"start": 124.5, "end": 172.0, "idea_type": "contrast_underdog", '
+        f"{prompt_fields_example}"
         '"recommended_hook_angle": "contrast_underdog", '
         '"story_arc": "Setup: grew up on a tractor around loggers -> Tension: walked into AP Bio for med school -> Payoff: realized he was not cut out for pre-med and built his own lane", '
         '"meaning_score": 94, '
@@ -1384,10 +1473,11 @@ def validate_and_rank_ai_moments(
     scout_refs: dict | None = None,
     audio_energy: dict | None = None,
     max_results: int = 5,
+    user_prompt: str = "",
 ) -> list[dict]:
     """Validate timestamps, surgically trim dead air / throat-clearing / meta-transitions at start,
     prevent cliffhanger cut-offs, build 3 validated hook angles per clip, deduplicate across chunks,
-    and rank by meaning_score + cold-open tension/contrast + arc completeness."""
+    and rank by meaning_score + prompt_match_score + cold-open tension/contrast + arc completeness."""
     from studio import trim_cliffhanger_tail
 
     min_s = float(profile["min_sec"])
@@ -1396,6 +1486,8 @@ def validate_and_rank_ai_moments(
     sw_hi = float(profile["sweet_hi"])
     scout_count = len((scout_refs or {}).get("items") or [])
     scout_version = int((scout_refs or {}).get("version") or 3)
+    clean_user_prompt = " ".join(str(user_prompt or "").split()).strip()[:500]
+    prompt_kws = _extract_prompt_keywords(clean_user_prompt)
 
     parsed: list[dict] = []
     for item in raw_moments or []:
@@ -1410,18 +1502,22 @@ def validate_and_rank_ai_moments(
             continue
 
         # 1. Surgically clean the opening (strip dead air, throat-clearing, meta-transitions, mid-sentence lead-ins)
-        s, e, open_meta = refine_clip_opening(
-            cues, s, e, duration,
-            minimum=max(4.0, min_s - 3.0),
-            audio_energy=audio_energy,
-        )
+        if cues:
+            s, e, open_meta = refine_clip_opening(
+                cues, s, e, duration,
+                minimum=max(4.0, min_s - 3.0),
+                audio_energy=audio_energy,
+            )
 
-        # 2. Prevent trailing cliffhangers
-        s, e = trim_cliffhanger_tail(
-            cues, s, e, duration,
-            minimum=max(4.0, min_s - 3.0),
-            maximum=min(max_s + 4.0, 180.0),
-        )
+            # 2. Prevent trailing cliffhangers
+            s, e = trim_cliffhanger_tail(
+                cues, s, e, duration,
+                minimum=max(4.0, min_s - 3.0),
+                maximum=min(max_s + 4.0, 180.0),
+            )
+        else:
+            open_meta = {"opening_line": "", "trimmed_sec": 0.0, "reasons": [], "open_score": {"self_contained": True}}
+
         clip_len = e - s
         if clip_len < max(4.0, min_s - 4.0) or clip_len > min(max_s + 5.0, 180.0):
             continue
@@ -1442,6 +1538,23 @@ def validate_and_rank_ai_moments(
                 int(float(item.get("meaning_score") or item.get("score") or item.get("dopamine_score") or 86)),
             ),
         )
+        prompt_sc = None
+        if clean_user_prompt:
+            raw_ps = item.get("prompt_match_score")
+            if raw_ps is not None:
+                try:
+                    prompt_sc = min(100, max(1, int(float(raw_ps))))
+                except (TypeError, ValueError):
+                    prompt_sc = None
+            if prompt_sc is None:
+                seg_text = " ".join(
+                    str(c.get("text") or "")
+                    for c in (cues or [])
+                    if float(c.get("end") or 0.0) > s and float(c.get("start") or 0.0) < e
+                )
+                kw_bonus = min(18.0, _score_chunk_prompt_overlap(seg_text, prompt_kws) * 0.45)
+                prompt_sc = min(100, int(round(meaning_sc * 0.85 + kw_bonus)))
+
         len_bonus = 4.0 if (sw_lo <= clip_len <= sw_hi) else (0.0 if clip_len >= min_s else -6.0)
 
         # Cold-open quality adjustment: reward strong contrast/tension/self-contained cold opens, penalize residual bad opens
@@ -1454,8 +1567,11 @@ def validate_and_rank_ai_moments(
 
         idea_type = str(item.get("idea_type") or "story_arc").strip()[:40]
         story_arc = str(item.get("story_arc") or "").strip()[:260]
+        prompt_match_reason = str(item.get("prompt_match_reason") or "").strip()[:260]
         raw_fallback_hook = str(item.get("on_screen_hook") or item.get("hook") or item.get("title") or "").strip()
-        raw_reason = str(item.get("reason") or f"{provider_label} pick").strip()[:360]
+        raw_reason = str(item.get("reason") or prompt_match_reason or f"{provider_label} pick").strip()[:360]
+        if prompt_match_reason and prompt_match_reason.lower() not in raw_reason.lower():
+            raw_reason = f"{prompt_match_reason} — {raw_reason}"[:380]
         trim_notes = open_meta.get("reasons") or []
         if trim_notes:
             raw_reason = f"{raw_reason} [{'; '.join(trim_notes[:2])}]"
@@ -1497,8 +1613,12 @@ def validate_and_rank_ai_moments(
             except (TypeError, ValueError):
                 pass
 
-        parsed.append({
-            "_sort_score": meaning_sc + len_bonus + open_bonus,
+        combined_rank_score = (
+            (prompt_sc * 0.62 + meaning_sc * 0.38) if prompt_sc is not None else float(meaning_sc)
+        ) + len_bonus + open_bonus
+
+        entry = {
+            "_sort_score": combined_rank_score,
             "id": uuid.uuid4().hex,
             "start": round(s, 3),
             "end": round(e, 3),
@@ -1516,7 +1636,7 @@ def validate_and_rank_ai_moments(
             "story_arc": story_arc,
             "idea_type": idea_type,
             "content_type": profile["content_type"],
-            "score": meaning_sc,
+            "score": int(round(prompt_sc * 0.5 + meaning_sc * 0.5)) if prompt_sc is not None else meaning_sc,
             "meaning_score": meaning_sc,
             "hook_score": max(1, min(10, round((meaning_sc + max(0.0, open_bonus)) / 10))),
             "dopamine_score": meaning_sc,
@@ -1530,7 +1650,20 @@ def validate_and_rank_ai_moments(
             "ai_generated_suggestion": True,
             "scout_referenced": scout_count,
             "scout_version": scout_version,
-        })
+        }
+        if clean_user_prompt:
+            entry["prompt_query"] = clean_user_prompt
+            entry["prompt_match_score"] = prompt_sc
+            if prompt_match_reason:
+                entry["prompt_match_reason"] = prompt_match_reason
+        if isinstance(item.get("render_recipe"), dict):
+            entry["render_recipe"] = dict(item["render_recipe"])
+        if item.get("visual_note"):
+            entry["visual_note"] = str(item["visual_note"])[:220]
+        if item.get("hook_strategy"):
+            entry["hook_strategy"] = str(item["hook_strategy"])[:60]
+
+        parsed.append(entry)
 
     parsed.sort(key=lambda m: (-m["_sort_score"], m["start"]))
     chosen: list[dict] = []
@@ -1566,10 +1699,21 @@ def run_chunked_meaning_finder(
     max_chunk_chars: int = 11500,
     max_chunks: int = 5,
     max_results: int = 5,
+    user_prompt: str = "",
+    profile_override: dict | None = None,
 ) -> list[dict]:
     """Run zero-striding full-story chunked AI moment discovery across the entire episode."""
-    profile = detect_content_profile(cues, duration, campaign=campaign, filename=filename, scout_refs=scout_refs)
-    chunks = build_story_chunks(cues, duration, max_chunk_chars=max_chunk_chars, overlap_sec=40.0, max_chunks=max_chunks)
+    profile = dict(profile_override) if isinstance(profile_override, dict) else detect_content_profile(
+        cues, duration, campaign=campaign, filename=filename, scout_refs=scout_refs
+    )
+    chunks = build_story_chunks(
+        cues,
+        duration,
+        max_chunk_chars=max_chunk_chars,
+        overlap_sec=40.0,
+        max_chunks=max_chunks,
+        user_prompt=user_prompt,
+    )
     if not chunks:
         return []
 
@@ -1587,6 +1731,7 @@ def run_chunked_meaning_finder(
             scout_refs=scout_refs,
             excluded=excluded,
             baseline_prompt=baseline_prompt,
+            user_prompt=user_prompt,
         )
         res = call_llm_fn(prompt)
         return (res.get("moments") or []) if isinstance(res, dict) else []
@@ -1614,4 +1759,5 @@ def run_chunked_meaning_finder(
         scout_refs=scout_refs,
         audio_energy=audio_energy,
         max_results=max_results,
+        user_prompt=user_prompt,
     )

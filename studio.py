@@ -2225,7 +2225,7 @@ def install_studio(app, store, data, import_export, vault=None):
             save(source)
         return jsonify(ok=True)
 
-    def transcribe_work(id):
+    def transcribe_work(id, allow_local_fallback=True):
         from local_transcription import transcription_command
         from transcript_quality import build_whisper_prompt
         source=get(id)
@@ -2244,8 +2244,13 @@ def install_studio(app, store, data, import_export, vault=None):
                 groq_err = str(exc)
                 used_groq = False
         if not used_groq:
-            cmd=transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'),prompt_hint=prompt_hint)
+            cmd = (
+                None
+                if (not allow_local_fallback or _is_low_ram_cloud())
+                else transcription_command(source['video'],folder,data_dir=data,voyager_path=shutil.which('voyager'),prompt_hint=prompt_hint)
+            )
             if not cmd:
+                shutil.rmtree(folder, ignore_errors=True)
                 if groq_err:
                     raise ValueError(f"Groq Whisper failed: {groq_err}")
                 raise ValueError('No speech detected in audio, or Groq Whisper is unavailable. Check AI Settings or import an SRT.')
@@ -2273,7 +2278,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 latest.update(state="transcribing", progress_pct=55, progress_stage="Transcribing audio via Groq Whisper...")
                 save(latest)
             try:
-                transcribe_work(id)
+                transcribe_work(id, allow_local_fallback=False)
             except Exception as exc:
                 app.logger.warning("Auto-transcribe skipped for %s: %s", id, exc)
 
@@ -2387,6 +2392,556 @@ def install_studio(app, store, data, import_export, vault=None):
             save(source)
         executor.submit(task, id, lambda: auto_find_and_keep_work(id))
         return jsonify(ok=True), 202
+
+    def _prepare_export_for_moment(source, moment, body_opts, send_platforms):
+        """Build a validated export dictionary for a moment using Gemini x Groq render_recipe defaults."""
+        from render_enhancements import settings as enhancement_settings
+        recipe = moment.get("render_recipe") if isinstance(moment.get("render_recipe"), dict) else {}
+        plan = source.get("campaign")
+        has_cues = bool(source.get("cues"))
+
+        raw_me = body_opts.get("mini_edit") if isinstance(body_opts.get("mini_edit"), dict) else None
+        if raw_me is None and recipe.get("mini_edit_enabled") and not music_block_reason(plan):
+            raw_me = {
+                "enabled": True,
+                "style": str(recipe.get("mini_edit_style") or "beat_drop"),
+            }
+        me_enabled = bool(raw_me and raw_me.get("enabled"))
+        with_captions = (
+            False
+            if (me_enabled and raw_me.get("pure_no_captions"))
+            else (has_cues and (body_opts.get("captions", True) is not False))
+        )
+        try:
+            check_campaign(plan, moment, with_captions)
+        except ValueError:
+            # If campaign forbids captions or requires captions, adapt automatically if possible
+            if plan and plan.get("captions") == "forbidden":
+                with_captions = False
+                check_campaign(plan, moment, with_captions)
+            else:
+                raise
+
+        topic_warn = None
+        if plan and plan.get("topics"):
+            speech = " ".join(
+                c["text"] for c in source.get("cues", []) if c["start"] < moment["end"] and c["end"] > moment["start"]
+            )
+            if not topic_match(speech, plan) and not topic_match(source.get("filename", ""), plan):
+                topic_warn = "Speech did not literally mention campaign keywords (allowed — double-check clip fits the brief)."
+
+        editorial_review = {
+            "confirmed_at": datetime.now(timezone.utc).isoformat(),
+            "criteria": "Gemini x Groq Co-Director prompt match, cold-open hook & clean ending",
+            "kind": "co_director_prompt",
+        }
+        export = {
+            "id": uuid.uuid4().hex,
+            "state": "rendering",
+            "moment": dict(moment),
+            "variants": ["crop", "fit"],
+            "captions": with_captions,
+            "editorial_review": editorial_review,
+            "warnings": ([topic_warn] if topic_warn else []),
+            "engagement_features": features(moment, source.get("cues", [])),
+            "engagement_feature_kind": "transcript" if has_cues else "metadata_only",
+            "prompt_generated": True,
+        }
+
+        if has_cues:
+            cues_sorted = sorted(source["cues"], key=lambda c: float(c.get("start", 0.0)))
+            src_dur = float(source["info"].get("duration") or export["moment"]["end"])
+            max_allowed = float((plan or {}).get("max_seconds") or 75.0)
+            s_t = float(export["moment"]["start"])
+            e_t = float(export["moment"]["end"])
+            for idx_c, c in enumerate(cues_sorted):
+                cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
+                if cs < s_t < ce and (s_t - cs) <= 0.65:
+                    prev_end = float(cues_sorted[idx_c - 1].get("end", 0.0)) if idx_c > 0 else 0.0
+                    cand_s = max(prev_end, max(0.0, round(cs - 0.04, 3)))
+                    if e_t - cand_s <= max_allowed:
+                        s_t = cand_s
+                    break
+            for idx_c, c in enumerate(cues_sorted):
+                cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
+                if cs < e_t < ce and (ce - e_t) <= 0.85:
+                    next_start = float(cues_sorted[idx_c + 1].get("start", src_dur)) if idx_c + 1 < len(cues_sorted) else src_dur
+                    cand_e = min(next_start, min(src_dur, round(ce + 0.08, 3)))
+                    if cand_e - s_t <= max_allowed:
+                        e_t = cand_e
+                    break
+            export["moment"]["start"] = s_t
+            export["moment"]["end"] = e_t
+
+        export["moment"]["auto_reframe"] = bool(body_opts.get("auto_reframe", True))
+        export["moment"]["trim_silence"] = bool(body_opts.get("trim_silence", True) and has_cues)
+
+        req_cap_style = str(body_opts.get("caption_style") or "").strip().lower()
+        rec_cap_style = str(recipe.get("caption_style") or "").strip().lower()
+        if req_cap_style in ALL_STYLES and body_opts.get("explicit_caption_style"):
+            chosen_style = req_cap_style
+        elif rec_cap_style in ALL_STYLES:
+            chosen_style = rec_cap_style
+        else:
+            chosen_style = reserve_caption_style(store) if with_captions else "clean_reveal"
+        export["moment"]["caption_style"] = chosen_style
+
+        policy = zoom_policy(source)
+        low_ram = _is_low_ram_cloud()
+        export["fps"] = 30 if (low_ram or int(body_opts.get("fps") or 60) < 60) else 60
+        export["moment"]["fps"] = export["fps"]
+        export["moment"]["finishing"] = enhancement_settings({**body_opts, "fps": export["fps"]}, plan)
+        requested_zooms = body_opts.get("zoom_cuts", policy["default_on"]) is True
+        if not requested_zooms and not policy["default_on"]:
+            export["moment"]["zoom_note"] = policy["reason"]
+
+        snapped_moment = export["moment"]
+        snapped_dur = snapped_moment["end"] - snapped_moment["start"]
+        if me_enabled:
+            from mini_edit import detect_clip_hook_drop, VALID_STYLE_IDS
+            me_style = str(raw_me.get("style") or "beat_drop").strip().lower()
+            if me_style not in VALID_STYLE_IDS:
+                me_style = "beat_drop"
+            me_drop = detect_clip_hook_drop(
+                source["video"],
+                cues=source.get("cues"),
+                clip_start=snapped_moment["start"],
+                clip_duration=snapped_dur,
+            )["drop_time"]
+            me_cfg = {
+                "enabled": True,
+                "style": me_style,
+                "drop_time": round(float(me_drop), 2),
+                "track_id": None,
+                "song_drop_sec": None,
+                "song_mode": "buildup",
+                "edit_music_volume": 85,
+                "edit_clip_volume": 35,
+                "hide_captions_after_drop": True,
+                "pure_no_captions": False,
+                "impact_text": "",
+            }
+            export["moment"]["mini_edit"] = me_cfg
+            export["mini_edit"] = me_cfg
+
+        music = source.get("music")
+        blocked_music = music_block_reason(plan)
+        if music and blocked_music:
+            music = None
+        if music and (music["duration"] - music["offset"] >= snapped_dur):
+            export["moment"]["music"] = dict(music)
+        else:
+            music = None
+        beats = relative_beats(music, snapped_dur) if music else None
+        export["moment"]["zoom_cuts"] = plan_zoom_cuts(source.get("cues", []), snapped_moment, plan, beats=beats) if requested_zooms else []
+        export["moment"]["zoom_blocked"] = not zoom_allowed(plan)
+        export["moment"]["zoom_block_reason"] = zoom_block_reason(plan)
+        export["moment"]["sfx"] = validate_events(moment.get("sfx", []), snapped_dur, sound_catalog(), plan)
+
+        req_framing = str(body_opts.get("framing_mode") or "").strip().lower()
+        if req_framing not in ("podcast_hybrid", "fit", "crop"):
+            req_framing = str(recipe.get("framing_mode") or "auto").strip().lower()
+        if req_framing not in ("auto", "podcast_hybrid", "fit", "crop"):
+            req_framing = "auto"
+        export["moment"]["framing_mode"] = req_framing
+
+        req_cap_density = str(body_opts.get("caption_density") or "").strip().lower()
+        if req_cap_density not in ("full", "keywords"):
+            req_cap_density = str(recipe.get("caption_density") or "full").strip().lower()
+        if req_cap_density not in ("full", "keywords"):
+            req_cap_density = "full"
+        export["moment"]["caption_density"] = req_cap_density
+
+        if plan:
+            export["campaign"] = plan
+            export["variants"] = ["fit"] if plan.get("layout") == "fit" else ["crop", "fit"]
+        if req_framing == "fit" or (plan and plan.get("layout") == "fit"):
+            export["moment"]["render_variant"] = "fit"
+            export["variants"] = ["fit"]
+        elif req_framing in ("crop", "podcast_hybrid") and (not plan or plan.get("layout") != "fit"):
+            export["moment"]["render_variant"] = "crop"
+            export["variants"] = ["crop"]
+        else:
+            export["variants"] = ["crop", "fit"]
+
+        export["progress_pct"] = 10
+        export["progress_stage"] = "Queued by Gemini × Groq Co-Director..."
+        return export
+
+    def prompt_clips_work(id, user_prompt: str, clip_count: int, auto_render: bool, auto_send: bool, body_opts: dict, send_platforms: list):
+        """End-to-end Prompt-to-Clips Co-Director:
+        Groq Whisper (if needed) -> Groq Transcript Hunter -> Gemini Vision Hook & Framing Architect -> Sequential Multi-Clip Render."""
+        from prompt_director import run_prompt_co_director
+
+        source = get(id)
+        if not source or not source.get("info"):
+            raise ValueError("Inspect the video first.")
+        duration = float((source.get("info") or {}).get("duration") or 0.0)
+        has_audio = bool((source.get("info") or {}).get("audio"))
+
+        # 1. Auto-transcribe with Groq Whisper if audio exists and transcript is missing
+        if has_audio and not source.get("cues"):
+            with lock:
+                latest = get(id)
+                latest.update(
+                    state="automatic",
+                    progress_pct=22,
+                    progress_stage="1/4 Groq Whisper transcribing video audio...",
+                )
+                save(latest)
+            try:
+                transcribe_work(id, allow_local_fallback=False)
+            except Exception as exc:
+                app.logger.warning("Prompt Co-Director auto-transcribe skipped for %s: %s", id, exc)
+            with lock:
+                latest = get(id)
+                latest.update(
+                    state="automatic",
+                    progress_pct=38,
+                    progress_stage="2/4 Transcript ready · starting Groq + Gemini Co-Director...",
+                )
+                save(latest)
+
+        # 2. Run Groq x Gemini Multimodal Co-Director
+        with lock:
+            source = get(id)
+            if source.get("campaign"):
+                try:
+                    source["campaign"] = campaign_plan(app.config["CAMPAIGNS"], source["campaign"]["id"])
+                    save(source)
+                except Exception:
+                    pass
+            cues = list(source.get("cues") or [])
+            campaign = source.get("campaign")
+            filename = source.get("source_title") or source.get("filename", "")
+            video_path = source.get("video", "")
+            video_info = dict(source.get("info") or {})
+            owner_uid = str(source.get("owner_user_id") or "").strip()
+            # Only exclude explicitly rejected moments so prompt clips can still explore the whole video cleanly
+            excluded = [m for m in source.get("moments", []) if m.get("feedback") == "reject"] + list(
+                source.get("removed_rejected_moments") or []
+            )
+            try:
+                energy = ensure_energy(source)
+            except Exception:
+                energy = None
+
+        def _on_director_progress(pct: int, stage: str):
+            with lock:
+                cur = get(id)
+                cur.update(state="automatic", progress_pct=int(pct), progress_stage=stage)
+                save(cur)
+
+        co_result = run_prompt_co_director(
+            vault=vault,
+            video_path=video_path,
+            cues=cues,
+            duration=duration,
+            video_info=video_info,
+            user_prompt=user_prompt,
+            clip_count=clip_count,
+            campaign=campaign,
+            excluded=excluded,
+            filename=filename,
+            audio_energy=energy,
+            progress_cb=_on_director_progress,
+        )
+
+        chosen_moments = list(co_result.get("moments") or [])
+        scout_refs = co_result.get("scout_references") or {}
+        playbook = scout_refs.get("playbook") or {}
+        ref_summary = {
+            "version": int(scout_refs.get("version") or 3),
+            "query": scout_refs.get("query", ""),
+            "count": len(scout_refs.get("items") or []),
+            "summary": playbook.get("summary") or "",
+            "playbook": playbook,
+            "items": (scout_refs.get("items") or [])[:8],
+        }
+
+        bank = sound_catalog()
+        for m in chosen_moments:
+            m["sfx"] = suggest_events(cues, m, bank, campaign)
+            m["feedback"] = "keep"
+
+        # 3. Save moments + queue sequential renders if auto_render is enabled
+        queued_exports: list[tuple[dict, dict]] = []
+        with lock:
+            latest = get(id)
+            automatic_ids = {e["moment"]["id"] for e in latest.get("exports", []) if e.get("automatic")}
+            preserved = [
+                m
+                for m in latest.get("moments", [])
+                if (m.get("feedback") in ("keep", "reject") or m["id"] in automatic_ids)
+                and all(
+                    max(0.0, min(float(m["end"]), float(nm["end"])) - max(float(m["start"]), float(nm["start"])))
+                    / max(1e-6, min(float(m["end"]) - float(m["start"]), float(nm["end"]) - float(nm["start"])))
+                    < 0.30
+                    for nm in chosen_moments
+                )
+            ]
+            latest.setdefault("moment_history", []).append(list(latest.get("moments") or []))
+            # Put newly generated prompt moments at the top so they are immediately visible!
+            latest["moments"] = chosen_moments + preserved
+            if ref_summary["count"]:
+                latest["scout_references"] = ref_summary
+
+            prompt_run_meta = {
+                "id": uuid.uuid4().hex,
+                "prompt": co_result["prompt"],
+                "co_director_label": co_result["co_director_label"],
+                "models_used": co_result["models_used"],
+                "video_archetype": co_result["video_archetype"],
+                "director_summary": co_result["director_summary"],
+                "moment_ids": [m["id"] for m in chosen_moments],
+                "export_ids": [],
+                "sent_clip_ids": [],
+                "auto_render": bool(auto_render),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+
+            if auto_render:
+                if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+                    latest["last_prompt_run"] = prompt_run_meta
+                    latest.update(
+                        state="ready",
+                        progress_pct=100,
+                        progress_stage=f"Found {len(chosen_moments)} prompt clip(s) (free 250 MB disk space to render)",
+                    )
+                    save(latest)
+                    return
+
+                for m in chosen_moments:
+                    ex = _prepare_export_for_moment(latest, m, body_opts, send_platforms)
+                    latest.setdefault("exports", []).append(ex)
+                    prompt_run_meta["export_ids"].append(ex["id"])
+                    ctrl = {"cancel": threading.Event(), "future": None}
+                    active_renders[(id, ex["id"])] = ctrl
+                    queued_exports.append((ex, ctrl))
+
+                latest["last_prompt_run"] = prompt_run_meta
+                latest.update(
+                    state="rendering",
+                    error="",
+                    progress_pct=68,
+                    progress_stage=f"Rendering clip 1 of {len(queued_exports)} · {co_result['co_director_label']}...",
+                )
+                save(latest)
+            else:
+                latest["last_prompt_run"] = prompt_run_meta
+                latest.update(
+                    state="ready",
+                    error="",
+                    progress_pct=100,
+                    progress_stage=f"Ready · {len(chosen_moments)} prompt clip(s) & hooks built by {co_result['co_director_label']}",
+                )
+                save(latest)
+                return
+
+        # 4. Sequential 512 MB RAM-Safe Rendering of all prompt clips
+        total_q = len(queued_exports)
+        rendered_ok = 0
+        sent_ids: list[str] = []
+        for idx_q, (export, ctrl) in enumerate(queued_exports, start=1):
+            key = (id, export["id"])
+            render_context.cancel = ctrl["cancel"]
+            base_pct = 68 + int(((idx_q - 1) / max(1, total_q)) * 28)
+            hook_label = (export["moment"].get("on_screen_hook") or export["moment"].get("hook") or f"Clip {idx_q}")[:34]
+            try:
+                check_render_cancelled()
+                with lock:
+                    latest = get(id)
+                    entry = next((e for e in latest["exports"] if e["id"] == export["id"]), None)
+                    if entry:
+                        entry.update(
+                            progress_pct=38,
+                            progress_stage=f"Rendering ({idx_q}/{total_q}) · {hook_label}...",
+                        )
+                    latest.update(
+                        state="rendering",
+                        progress_pct=base_pct + 4,
+                        progress_stage=f"Rendering clip {idx_q} of {total_q} · {hook_label}...",
+                    )
+                    save(latest)
+                    src_snap = dict(latest)
+
+                folder = root / id / export["id"]
+                warnings = render_pair(src_snap, export["moment"], folder, export["captions"])
+                rendered_v = [v for v in (export["moment"].get("rendered_variants") or []) if (folder / f"{v}.mp4").is_file()]
+                if rendered_v:
+                    export["variants"] = rendered_v
+                me_done = export["moment"].get("mini_edit_result")
+                if me_done:
+                    export["mini_edit"] = me_done
+
+                auto_clip_id = None
+                if auto_send:
+                    with lock:
+                        latest = get(id)
+                        entry = next((e for e in latest["exports"] if e["id"] == export["id"]), None)
+                        if entry:
+                            entry.update(progress_pct=88, progress_stage="Sending to Video Library...")
+                        save(latest)
+                    pref_variant = (export.get("variants") or ["crop"])[0]
+                    out_mp4 = folder / f"{pref_variant}.mp4"
+                    if not out_mp4.is_file():
+                        alt = "fit" if pref_variant == "crop" else "crop"
+                        if (folder / f"{alt}.mp4").is_file():
+                            pref_variant = alt
+                            out_mp4 = folder / f"{alt}.mp4"
+                    if out_mp4.is_file():
+                        prov = {
+                            "source_id": id,
+                            "moment_id": export["moment"]["id"],
+                            "export_id": export["id"],
+                            "variant": pref_variant,
+                            "prompt_query": co_result["prompt"],
+                            "co_director_label": co_result["co_director_label"],
+                        }
+                        if owner_uid:
+                            prov["owner_user_id"] = owner_uid
+                        if export.get("campaign"):
+                            prov["campaign"] = export["campaign"]
+                        if export.get("mini_edit"):
+                            prov["mini_edit"] = export["mini_edit"]
+                            pre_me = folder / f"{pref_variant}-pre-miniedit.mp4"
+                            if pre_me.is_file():
+                                prov["pre_miniedit_path"] = str(pre_me)
+                        try:
+                            auto_clip_id = import_export(
+                                out_mp4,
+                                export["moment"].get("hook") or export["moment"].get("title") or src_snap.get("filename", "Clip"),
+                                src_snap.get("filename", "video.mp4"),
+                                send_platforms,
+                                prov,
+                            )
+                            if auto_clip_id:
+                                sent_ids.append(auto_clip_id)
+                        except ValueError:
+                            auto_clip_id = None
+
+                with lock:
+                    check_render_cancelled()
+                    latest = get(id)
+                    entry = next((e for e in latest["exports"] if e["id"] == export["id"]), None)
+                    if src_snap.get("facecam") and not latest.get("facecam"):
+                        latest["facecam"] = src_snap["facecam"]
+                    if entry:
+                        if export.get("mini_edit"):
+                            entry["mini_edit"] = export["mini_edit"]
+                        entry["variants"] = export.get("variants") or entry.get("variants") or ["crop"]
+                        entry.update(state="ready", warnings=warnings, progress_pct=100, progress_stage="Done")
+                        if auto_clip_id:
+                            entry["sent_clip_id"] = auto_clip_id
+                            entry["review_archived_at"] = datetime.now(timezone.utc).isoformat()
+                            entry.setdefault("library_receipts", []).append({
+                                "clip_id": auto_clip_id,
+                                "variant": (export.get("variants") or ["crop"])[0],
+                                "added_at": entry["review_archived_at"],
+                            })
+                    save(latest)
+                rendered_ok += 1
+            except RenderCancelled:
+                with lock:
+                    latest = get(id)
+                    entry = next((e for e in latest["exports"] if e["id"] == export["id"]), None)
+                    if entry:
+                        entry.update(state="cancelled", error="", progress_pct=0, progress_stage="Cancelled")
+                    save(latest)
+            except Exception as exc:
+                with lock:
+                    latest = get(id)
+                    entry = next((e for e in latest["exports"] if e["id"] == export["id"]), None)
+                    if entry:
+                        entry.update(
+                            state="error",
+                            error=str(exc)[:800],
+                            progress_pct=0,
+                            progress_stage="Render failed",
+                        )
+                    save(latest)
+            finally:
+                render_context.cancel = None
+                with lock:
+                    active_renders.pop(key, None)
+
+        with lock:
+            latest = get(id)
+            if isinstance(latest.get("last_prompt_run"), dict):
+                latest["last_prompt_run"]["sent_clip_ids"] = sent_ids
+                latest["last_prompt_run"]["rendered_count"] = rendered_ok
+            lib_note = f" ({len(sent_ids)} sent to Library)" if sent_ids else ""
+            latest.update(
+                state="ready",
+                error="",
+                progress_pct=100,
+                progress_stage=f"Done · {rendered_ok}/{total_q} prompt clip(s) rendered{lib_note}",
+            )
+            save(latest)
+
+    @app.post("/api/studio/<id>/prompt-clips")
+    def prompt_generate_clips(id):
+        """Prompt-to-Clips Co-Director endpoint: Groq + Gemini find matching sections, build video-adapted hooks, and render clips."""
+        if vault is None:
+            raise ValueError("AI is not enabled in this server configuration.")
+        from groq_ai import get_ai_settings
+        ai_st = get_ai_settings(vault)
+        if not ai_st.get("groq_configured") and not ai_st.get("gemini_configured"):
+            raise ValueError("Configure Groq or Gemini API keys in Settings first.")
+
+        body = request.get_json(silent=True) or {}
+        user_prompt = " ".join(str(body.get("prompt") or "").split()).strip()[:500]
+        if len(user_prompt) < 3:
+            raise ValueError("Describe the type of clip you want (at least a few words).")
+        try:
+            clip_count = max(1, min(4, int(body.get("clip_count") or 3)))
+        except (TypeError, ValueError):
+            clip_count = 3
+        auto_render = body.get("auto_render", True) is not False
+        auto_send = body.get("auto_send_to_library", True) is not False
+
+        with lock:
+            source = get(id)
+            require_idle(source)
+            if not source.get("info"):
+                raise ValueError("Inspect the video first.")
+            if auto_render and shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
+                raise ValueError("Free at least 250 MB before rendering clips.")
+            send_platforms = (
+                body.get("platforms")
+                if isinstance(body.get("platforms"), list)
+                else store.settings().get("platforms", ["youtube", "instagram"])
+            )
+            both_active = bool(ai_st.get("groq_configured") and ai_st.get("gemini_configured"))
+            label = "Gemini × Groq Co-Director" if both_active else ai_st.get("active_label", "AI")
+            source.update(
+                state="automatic",
+                error="",
+                progress_pct=14,
+                progress_stage=f"{label} reading your prompt & inspecting video...",
+            )
+            save(source)
+
+        body_opts = dict(body)
+        executor.submit(
+            task,
+            id,
+            lambda: prompt_clips_work(
+                id,
+                user_prompt=user_prompt,
+                clip_count=clip_count,
+                auto_render=auto_render,
+                auto_send=auto_send,
+                body_opts=body_opts,
+                send_platforms=send_platforms,
+            ),
+        )
+        return jsonify(
+            ok=True,
+            clip_count=clip_count,
+            auto_render=auto_render,
+            co_director="gemini_groq" if (ai_st.get("groq_configured") and ai_st.get("gemini_configured")) else "single_ai",
+        ), 202
 
     @app.post("/api/studio/<id>/transcript")
     def import_transcript(id):
@@ -2791,6 +3346,8 @@ def install_studio(app, store, data, import_export, vault=None):
                             out_mp4 = folder / f"{alt}.mp4"
                     if out_mp4.is_file():
                         prov = {'source_id': source['id'], 'moment_id': export['moment']['id'], 'export_id': export['id'], 'variant': pref_variant}
+                        if source.get('owner_user_id'):
+                            prov['owner_user_id'] = source['owner_user_id']
                         if export.get('campaign'):
                             prov['campaign'] = export['campaign']
                         if export.get('mini_edit'):

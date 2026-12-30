@@ -3298,7 +3298,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         pre_me_src = (provenance or {}).get("pre_miniedit_path")
         if pre_me_src and Path(pre_me_src).is_file():
             shutil.copyfile(pre_me_src, folder / "video-pre-miniedit.mp4")
-        clean_prov = {k: v for k, v in (provenance or {}).items() if k != "pre_miniedit_path"} if provenance else None
+        clean_prov = {k: v for k, v in (provenance or {}).items() if k not in ("pre_miniedit_path", "owner_user_id")} if provenance else None
+        prov_uid = str((provenance or {}).get("owner_user_id") or "").strip()
         clip = {
             "id": id, "hash": digest, "backend": "direct", "state": "preparing",
             "filename": "clip-" + source_name, "metadata": clip_metadata,
@@ -3310,6 +3311,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             "own_brand": False, "origin": "clip-studio",
             "studio_provenance": clean_prov,
         }
+        if prov_uid:
+            clip["owner_user_id"] = prov_uid
         if clean_prov and isinstance(clean_prov.get("mini_edit"), dict):
             clip["mini_edit"] = clean_prov["mini_edit"]
         try:
