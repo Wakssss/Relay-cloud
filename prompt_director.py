@@ -419,6 +419,118 @@ def _apply_hook_strategy_to_moment(
         moment["hook_strategy"] = "clean_cold_open"
 
 
+_PROMPT_SCOUT_FILLER = frozenset({
+    "clip", "clips", "make", "create", "find", "get", "give", "show", "want", "need",
+    "please", "from", "with", "about", "into", "onto", "that", "this", "these", "those",
+    "their", "they", "them", "there", "where", "when", "what", "which", "while", "then",
+    "than", "just", "only", "really", "very", "some", "more", "most", "best", "good",
+    "great", "cool", "nice", "video", "videos", "short", "shorts", "moment", "moments",
+    "section", "sections", "part", "parts", "scene", "scenes", "hook", "hooks", "build",
+    "using", "under", "over", "around", "seconds", "second", "secs", "mins", "minute",
+    "minutes", "few", "one", "two", "three", "four", "five", "for", "the", "and", "his",
+    "her", "him", "you", "your", "our", "out", "off", "are", "was", "were", "has", "have",
+    "me", "my", "of", "at", "to", "in", "on", "by", "as", "is", "be", "do", "it", "we", "he", "up", "so", "or",
+})
+
+_JUNK_FILENAME_RE = re.compile(
+    r"^(?:img|vid|mov|dsc|pxl|dcim|rpreplay|screen[-_\s]*recording|screenshot|source|video|clip|download|upload|untitled|export)[-_\s0-9a-z]*$",
+    re.I,
+)
+
+
+def _build_prompt_scout_query(user_prompt: str, filename: str = "", campaign: dict | None = None) -> str:
+    """Turn a user prompt like 'clip reactions from mrbeast' into a clean Scout search query ('mrbeast reactions')
+    so Inspiration Scout researches any creator, person, meme, game, or keyword CutVelo doesn't understand yet."""
+    raw = " ".join(str(user_prompt or "").split()).strip()
+    tokens = re.findall(r"[A-Za-z0-9']+", raw)
+    keep: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        clean_tok = tok.strip("'")
+        low = clean_tok.lower()
+        if len(low) < 2 or low in _PROMPT_SCOUT_FILLER or low.isdigit():
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        keep.append(clean_tok)
+        if len(keep) >= 6:
+            break
+
+    # Put named entities following "from"/"of"/"by"/"featuring" first (e.g. "clip reactions from mrbeast" -> "mrbeast reactions")
+    from_m = re.search(
+        r"\b(?:from|of|by|with|featuring|feat\.?)\s+([A-Za-z0-9][A-Za-z0-9'\-]{1,28}(?:\s+[A-Za-z0-9][A-Za-z0-9'\-]{1,24})?)",
+        raw,
+        re.I,
+    )
+    if from_m:
+        ent_tokens = [
+            t.strip("'")
+            for t in from_m.group(1).split()
+            if t.strip("'").lower() not in _PROMPT_SCOUT_FILLER and len(t.strip("'")) >= 2
+        ]
+        if ent_tokens:
+            ent_low = {t.lower() for t in ent_tokens}
+            rest = [t for t in keep if t.lower() not in ent_low]
+            keep = (ent_tokens + rest)[:6]
+
+    prompt_q = " ".join(keep).strip()
+    if len(keep) >= 2:
+        return prompt_q
+
+    extra = ""
+    if isinstance(campaign, dict) and campaign.get("title"):
+        extra = str(campaign.get("title") or "").strip()
+    elif filename:
+        stem = re.sub(r"\.[a-z0-9]{2,5}$", "", str(filename), flags=re.I).strip()
+        if stem and not _JUNK_FILENAME_RE.match(stem):
+            extra = re.sub(r"[_\-]+", " ", stem).strip()
+    return f"{extra} {prompt_q}".strip()[:90]
+
+
+def _prompt_needs_visual_subject_check(user_prompt: str, cues: list[dict]) -> tuple[bool, list[str]]:
+    """Detect when the user asks for a specific person/creator/reaction or keywords absent from the transcript
+    (e.g. 'reactions from mrbeast' where MrBeast reacts on screen without saying his own name)."""
+    raw = str(user_prompt or "").strip()
+    low = raw.lower()
+    visual_cue = bool(
+        re.search(
+            r"\b(?:reaction|reactions|react|reacting|reacted|face|faces|laugh|laughing|shocked|crying|expression|doing|action|from\s+[a-z0-9]+|of\s+[a-z0-9]+)\b",
+            low,
+        )
+    )
+    transcript_blob = " ".join(str(c.get("text") or "") for c in (cues or [])[:400]).lower()
+    tokens = [
+        t.strip("'").lower()
+        for t in re.findall(r"[A-Za-z0-9']{3,}", raw)
+        if t.strip("'").lower() not in _PROMPT_SCOUT_FILLER and not t.isdigit()
+    ]
+    missing = [t for t in dict.fromkeys(tokens) if t not in transcript_blob]
+    return (visual_cue or bool(missing)), missing[:6]
+
+
+def _build_scout_research_block(scout_refs: dict | None, scout_query: str) -> str:
+    """Build a compact Scout research block with real viral titles & channels for Groq + Gemini Vision."""
+    if not isinstance(scout_refs, dict):
+        return ""
+    items = list(scout_refs.get("items") or [])
+    summary = ((scout_refs.get("playbook") or {}).get("summary") or "").strip()
+    if not items and not summary:
+        return ""
+    lines = [f"INSPIRATION SCOUT RESEARCH FOR \"{scout_query or scout_refs.get('query', '')}\":"]
+    for it in items[:6]:
+        title = str(it.get("title") or "").strip()
+        chan = str(it.get("channel") or "").strip()
+        views = str(it.get("views") or "").strip()
+        if not title:
+            continue
+        meta = " | ".join(p for p in (chan, views) if p)
+        lines.append(f"  - {title}" + (f" ({meta})" if meta else ""))
+    if summary:
+        lines.append(f"  Playbook: {summary}")
+    return "\n".join(lines)
+
+
 def run_prompt_co_director(
     *,
     vault,
@@ -435,8 +547,8 @@ def run_prompt_co_director(
     audio_energy: dict | None = None,
     progress_cb=None,
 ) -> dict:
-    """Co-direct prompt-matched clips using Groq (full-transcript story hunter) + Gemini Vision
-    (visual frame verifier + video-adaptive hook & render recipe architect)."""
+    """Co-direct prompt-matched clips using Inspiration Scout + Groq (full-transcript story hunter) +
+    Gemini Vision (visual frame verifier + video-adaptive hook & render recipe architect)."""
     clean_prompt = " ".join(str(user_prompt or "").split()).strip()[:500]
     if not clean_prompt:
         raise ValueError("Describe the type of clip you want first.")
@@ -450,13 +562,20 @@ def run_prompt_co_director(
     if not has_groq and not has_gemini:
         raise ValueError("Configure Groq or Gemini API keys in Settings first.")
 
+    prompt_scout_q = _build_prompt_scout_query(clean_prompt, filename=filename, campaign=campaign)
     if scout_refs is None:
+        if callable(progress_cb) and prompt_scout_q:
+            progress_cb(41, f"Scout researching '{prompt_scout_q}' viral clips & keywords...")
         try:
             from campaign_scout import scout_viral_references
-            scout_query_name = f"{filename} {clean_prompt[:80]}".strip()
-            scout_refs = scout_viral_references(campaign=campaign, filename=scout_query_name)
+            scout_refs = scout_viral_references(query=prompt_scout_q, campaign=None, filename="", limit=10)
+            if not (scout_refs or {}).get("items") and campaign:
+                scout_refs = scout_viral_references(campaign=campaign, filename=filename, limit=10)
         except Exception:
-            scout_refs = {"query": "", "items": [], "playbook": {}, "prompt_block": ""}
+            scout_refs = {"query": prompt_scout_q, "items": [], "playbook": {}, "prompt_block": ""}
+
+    scout_research_block = _build_scout_research_block(scout_refs, prompt_scout_q)
+    needs_visual_boost, missing_prompt_terms = _prompt_needs_visual_subject_check(clean_prompt, cues or [])
 
     base_profile = detect_content_profile(
         cues or [],
@@ -567,6 +686,9 @@ def run_prompt_co_director(
                 models_used.append(lbl)
 
     # Visual-only / sparse-speech timeline windows (e.g., anime raw, gaming action, B-roll)
+    # ALSO: if the user asked for a named person/creator/reaction or keywords absent from the transcript
+    # (e.g. "clip reactions from mrbeast" where MrBeast reacts on screen without saying his own name),
+    # add up to 3 non-overlapping visual peak windows so Gemini Vision inspects the whole video visually!
     visual_only_windows: list[dict] = []
     if not candidates:
         visual_only_windows = _build_visual_timeline_candidates(
@@ -578,6 +700,24 @@ def run_prompt_co_director(
         )
         if not visual_only_windows:
             raise ValueError("Could not find valid clip sections in this video. Check video length or try a broader prompt.")
+    elif needs_visual_boost and has_gemini and duration >= 18.0 and len(candidates) < 8:
+        extra_wins = _build_visual_timeline_candidates(
+            duration=duration,
+            profile=profile,
+            audio_energy=audio_energy,
+            excluded=list(excluded or []) + list(candidates),
+            target_windows=min(3, 8 - len(candidates)),
+        )
+        for ew in extra_wins:
+            candidates.append({
+                "start": ew["start"],
+                "end": ew["end"],
+                "hook": "",
+                "on_screen_hook": "",
+                "spoken_hook": "",
+                "reason": "Visual/audio peak window added for Gemini Vision subject & reaction check",
+                "prompt_match_reason": "Visual check for requested person/reaction in frames",
+            })
 
     # =========================================================================
     # STAGE 2: GEMINI VISION CO-DIRECTOR (Visual Verification + Adaptive Hooks)
@@ -636,19 +776,29 @@ def run_prompt_co_director(
                 f"Campaign: {campaign.get('title', '')} | Layout: {campaign.get('layout', 'auto')} | "
                 f"Rules: {'; '.join(str(r) for r in (campaign.get('rules') or [])[:8])[:600]}\n"
             )
-        scout_summary = ((scout_refs or {}).get("playbook") or {}).get("summary") or ""
+        missing_note = (
+            f"KEYWORDS NOT LITERALLY IN TRANSCRIPT (VERIFY VISUALLY IN FRAMES + VIA SCOUT): {', '.join(missing_prompt_terms)}\n"
+            if missing_prompt_terms
+            else ""
+        )
 
         gem_prompt = (
-            "You are CutVelo's Gemini Multimodal Co-Director collaborating with Groq.\n"
-            "Groq scanned the audio/timeline and proposed candidate sections below, and we extracted real keyframes from the video.\n\n"
+            "You are CutVelo's Gemini Multimodal Co-Director collaborating with Groq & Inspiration Scout.\n"
+            "Inspiration Scout researched real viral clips for the user's keywords, Groq scanned the audio/timeline, "
+            "and we extracted real keyframes from the video.\n\n"
             f"USER CLIP PROMPT (PRIMARY GOAL): \"{clean_prompt}\"\n"
             f"VIDEO SPECS: {w}x{h}, total={duration:.1f}s, has_dialogue={has_speech}, detected_profile={profile['content_type']} "
             f"(target {profile['min_sec']:.0f}-{profile['max_sec']:.0f}s, sweet spot {profile['sweet_lo']:.0f}-{profile['sweet_hi']:.0f}s).\n"
             f"{camp_note}"
-            f"{('Scout Viral Playbook: ' + scout_summary) if scout_summary else ''}\n\n"
+            f"{missing_note}"
+            f"{(scout_research_block + chr(10)) if scout_research_block else ''}\n"
             "YOUR CO-DIRECTOR TASKS:\n"
             f"1. Visually inspect the keyframes + dialogue and pick the TOP {clip_count} DISTINCT non-overlapping clips that best match the user's prompt.\n"
-            "2. Identify `video_archetype` from the frames: `podcast_multi_speaker` (2+ speakers / interview), `talking_head_solo` (1 speaker), "
+            "   - MANDATORY VISUAL SUBJECT & REACTION CHECK: If the user asks for a specific person, creator, character, or their reactions "
+            "(e.g. 'reactions from MrBeast', 'Kai Cenat laughing', etc.), use the Scout research above + your visual recognition of the frames "
+            "to VERIFY that the requested person/subject is actually on screen and reacting/performing what the user asked for. "
+            "Strongly prefer candidates where the requested person & reaction are clearly visible over unrelated speakers or random clips!\n"
+            "2. Identify `video_archetype` from the frames: `vlog_action` (vlogs/IRL/moving people/challenges/reactions), `podcast_multi_speaker` (2+ speakers / interview), `talking_head_solo` (1 speaker), "
             "`streamer_gameplay` (facecam + game), `anime_cinema_action` (anime/film/action), or `burned_captions_wide` (existing edge text/graphics on video that must not be cropped off).\n"
             "3. BUILD A VIDEO-ADAPTED HOOK FOR EACH CLIP:\n"
             "   - Choose `hook_strategy` depending on the video & clip:\n"
@@ -911,6 +1061,8 @@ def run_prompt_co_director(
         "co_director_label": "Gemini × Groq Co-Director" if len(models_used) >= 2 else co_models_str,
         "video_archetype": video_archetype,
         "director_summary": director_summary,
+        "scout_query": (scout_refs or {}).get("query") or prompt_scout_q,
+        "scout_count": len((scout_refs or {}).get("items") or []),
         "scout_references": scout_refs,
         "moments": final_moments,
     }

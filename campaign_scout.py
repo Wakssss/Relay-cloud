@@ -963,14 +963,23 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
             continue
         seen_titles.add(key)
         blob = (title + " " + str(it.get("channel") or "")).casefold()
-        term_hits = sum(1 for t in q_terms if t in blob)
+        blob_compact = re.sub(r"\s+", "", blob)
+        term_hits = 0
+        for t in q_terms:
+            stem = t[:-1] if len(t) >= 5 and t.endswith("s") else t
+            if t in blob or stem in blob or t in blob_compact:
+                term_hits += 1
         views_txt = str(it.get("views") or "").strip()
         view_count = parse_view_count(views_txt)
         dur_sec = _parse_duration_sec(it.get("duration_sec") or it.get("duration") or it.get("duration_text"))
         is_short = str(it.get("format") or "").lower() == "short" or str(it.get("source") or "").lower() == "tiktok"
         log_views = math.log10(max(10, view_count)) if view_count > 0 else 1.8
         outlier_bonus = 6.0 if view_count >= 1_000_000 else (3.5 if view_count >= 100_000 else (1.5 if view_count >= 10_000 else 0.0))
-        viral_score = round(term_hits * 3.5 + log_views * 3.2 + outlier_bonus + (2.0 if is_short else 0.0), 2)
+        base_score = term_hits * 9.5 + log_views * 3.0 + outlier_bonus + (2.0 if is_short else 0.0)
+        # Heavily penalize off-topic high-view Shorts that matched zero query keywords
+        if q_terms and term_hits == 0:
+            base_score *= 0.20
+        viral_score = round(base_score, 2)
         scored.append((
             viral_score,
             {
@@ -980,6 +989,7 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
                 "view_count": view_count,
                 "duration_sec": dur_sec,
                 "viral_score": viral_score,
+                "term_hits": term_hits,
                 "channel": str(it.get("channel") or "").strip()[:60],
                 "url": str(it.get("url") or "").strip(),
             },
