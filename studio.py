@@ -1364,6 +1364,13 @@ def install_studio(app, store, data, import_export, vault=None):
             source.update(state="interrupted", error="Relay closed during this task. Retry inspection, transcription or rendering; existing files remain.")
             for export in source.get("exports",[]):
                 if export["state"] in ('rendering','cancelling'): export["state"] = "interrupted"
+            lpr = source.get("last_prompt_run")
+            if isinstance(lpr, dict) and "rendered_count" not in lpr:
+                ids = set(lpr.get("export_ids") or [])
+                done = [e for e in source.get("exports", []) if e.get("id") in ids and e.get("state") == "ready"]
+                lpr["rendered_count"] = len(done)
+                lpr["interrupted"] = True
+                lpr["sent_clip_ids"] = [e["sent_clip_id"] for e in done if e.get("sent_clip_id")]
             save(source)
 
     def task(id, action):
