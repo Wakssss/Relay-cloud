@@ -2921,6 +2921,16 @@ def install_studio(app, store, data, import_export, vault=None):
             clip_count = 3
         auto_render = body.get("auto_render", True) is not False
         auto_send = body.get("auto_send_to_library", True) is not False
+        # Credit gate: the app sends its remaining clip credits (omitted for unlimited plans).
+        # Never render more clips than the account can afford.
+        if auto_render and body.get("credits_remaining") is not None:
+            try:
+                credits = int(body.get("credits_remaining"))
+            except (TypeError, ValueError):
+                credits = 0
+            if credits <= 0:
+                return jsonify(ok=False, error="No clip credits left. Watch an ad or upgrade to keep rendering.", code="no_credits"), 402
+            clip_count = min(clip_count, credits)
 
         with lock:
             source = get(id)
