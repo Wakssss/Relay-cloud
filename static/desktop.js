@@ -925,9 +925,15 @@
     const videoUrl = mediaUrl(`/api/studio/${src.id}/video`);
     const savedCapStyle = localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
     const savedCapDensity = localStorage.getItem("cutvelo_studio_caption_density") || "keywords";
-    const savedFraming = localStorage.getItem("cutvelo_studio_framing_mode") || "podcast_hybrid";
+    const savedFraming = localStorage.getItem("cutvelo_studio_framing_mode") || "auto";
+    const normFraming = savedFraming === "blended_full" ? "fit" : savedFraming;
     const savedAutoReframe = localStorage.getItem("cutvelo_studio_auto_reframe") !== "0";
     const savedTrimSilence = localStorage.getItem("cutvelo_studio_trim_silence") === "1";
+    const savedPromptText = $("studio-prompt-input")?.value || localStorage.getItem("cutvelo_studio_prompt") || "";
+    const savedPromptCount = Number($("studio-prompt-count")?.value || localStorage.getItem("cutvelo_studio_prompt_count") || 3);
+    const savedPromptAutoRender = $("studio-prompt-autorender") ? $("studio-prompt-autorender").checked : (localStorage.getItem("cutvelo_studio_prompt_autorender") !== "0");
+    const isBusySrc = ["downloading", "inspecting", "transcribing", "rendering", "cancelling", "analysing_music", "automatic"].includes(src.state);
+    const lpr = src.last_prompt_run && src.last_prompt_run.prompt ? src.last_prompt_run : null;
 
     const scoutRef = src.scout_references && src.scout_references.count > 0 ? src.scout_references : null;
     const scoutSummary = scoutRef ? (scoutRef.summary || scoutRef.playbook?.summary || "") : "";
@@ -958,12 +964,13 @@
 
         <div class="studio-render-bar">
           <div>
-            <label class="field-label" for="studio-framing-mode">Framing Mode</label>
+            <label class="field-label" for="studio-framing-mode">Framing Preset</label>
             <select id="studio-framing-mode" class="field-select">
-              <option value="podcast_hybrid" ${savedFraming === "podcast_hybrid" ? "selected" : ""}>Podcast Hybrid (Active Speaker + Blended)</option>
-              <option value="auto" ${savedFraming === "auto" ? "selected" : ""}>Auto (Edge-Text Safe)</option>
-              <option value="blended_full" ${savedFraming === "blended_full" ? "selected" : ""}>Blended Full-Screen</option>
-              <option value="crop" ${savedFraming === "crop" ? "selected" : ""}>Zoom Crop 9:16</option>
+              <option value="auto" ${normFraming === "auto" ? "selected" : ""}>Auto Smart (Bodies, Action &amp; Speakers)</option>
+              <option value="vlog_action" ${normFraming === "vlog_action" ? "selected" : ""}>Vlog &amp; Action (Full Bodies, Faces &amp; Action)</option>
+              <option value="podcast_hybrid" ${normFraming === "podcast_hybrid" ? "selected" : ""}>Podcast Hybrid (Active Speaker + Blended)</option>
+              <option value="fit" ${normFraming === "fit" ? "selected" : ""}>Full + Blended BG (Entire 16:9 Frame)</option>
+              <option value="crop" ${normFraming === "crop" ? "selected" : ""}>9:16 Active Crop</option>
             </select>
           </div>
           <div>
@@ -988,14 +995,13 @@
             <label class="field-label" for="studio-caption-density">Caption Density</label>
             <select id="studio-caption-density" class="field-select">
               <option value="keywords" ${savedCapDensity === "keywords" ? "selected" : ""}>Keywords (Sparse)</option>
-              <option value="standard" ${savedCapDensity === "standard" ? "selected" : ""}>Standard Phrases</option>
-              <option value="full" ${savedCapDensity === "full" ? "selected" : ""}>Full Word-by-Word</option>
+              <option value="full" ${savedCapDensity === "full" ? "selected" : ""}>Full Transcript</option>
             </select>
           </div>
           <div class="studio-render-checks">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
               <input type="checkbox" id="studio-auto-reframe" ${savedAutoReframe ? "checked" : ""}>
-              Active-Speaker Reframe
+              Body / Speaker Reframe
             </label>
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
               <input type="checkbox" id="studio-trim-silence" ${savedTrimSilence ? "checked" : ""}>
@@ -1003,6 +1009,47 @@
             </label>
           </div>
         </div>
+      </div>
+
+      <div class="panel-card" style="border-color:rgba(163,255,18,0.32)">
+        <div class="panel-head" style="margin-bottom:8px">
+          <div>
+            <span class="tag-pill ready" style="margin-bottom:4px;display:inline-block">✨ GEMINI × GROQ × SCOUT CO-DIRECTOR</span>
+            <h3>Describe the Clips You Want</h3>
+            <span class="muted" style="font-size:12px">Scout researches any creator/keyword you name (e.g. "clip reactions from mrbeast"), Groq hunts the transcript, Gemini Vision verifies frames &amp; builds hooks, and your PC renders 1080p / 4K clips.</span>
+          </div>
+        </div>
+        <textarea id="studio-prompt-input" class="field-input" rows="2" maxlength="500" placeholder="e.g. 'clip reactions from mrbeast', 'funny story with payoff hook', or 'best vlog action moments keeping full bodies in frame'" style="width:100%;margin-bottom:8px">${esc(savedPromptText)}</textarea>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+          ${[
+            ["Funny / Reaction", "Funniest reaction or laugh-out-loud story moment with a punchy cold-open hook"],
+            ["Deep Story / Contrast", "Most emotional underdog or contrast story with a scroll-stopping payoff hook"],
+            ["Hot Take / Debate", "Sharpest controversial take or heated back-and-forth exchange"],
+            ["Peak Action / Climax", "Highest-intensity climax or clutch moment under 25 seconds with visual tease hook"],
+            ["Vlog & Action", "Best vlog or IRL action moment keeping people's full bodies, faces, and what they're doing in frame with a punchy hook"],
+            ["Beat-Drop Edit", "High-energy moment built for a raw hook into beat-drop mini-edit"],
+          ].map(([lbl, pr]) => `<button type="button" class="btn btn-ghost btn-xs" data-prompt-preset="${esc(pr)}">${esc(lbl)}</button>`).join("")}
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <select id="studio-prompt-count" class="field-select" style="width:auto">
+            ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${savedPromptCount === n ? "selected" : ""}>${n} clip${n === 1 ? "" : "s"}</option>`).join("")}
+          </select>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+            <input type="checkbox" id="studio-prompt-autorender" ${savedPromptAutoRender ? "checked" : ""}>
+            Auto-Render &amp; Send to Library (uncheck for Hooks Only)
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" data-run-prompt-clips="${esc(src.id)}" ${isBusySrc || !src.info ? "disabled" : ""}>
+            ${isBusySrc ? `⏳ ${esc(src.progress_stage || src.state)}` : "⚡ Run Gemini × Groq Co-Director"}
+          </button>
+        </div>
+        ${lpr ? `
+          <div class="muted" style="font-size:12px;margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(163,255,18,0.06);border:1px solid rgba(163,255,18,0.2)">
+            <strong>${esc(lpr.co_director_label || "Gemini × Groq Co-Director")}</strong>
+            ${lpr.scout_query ? ` · Scout: "${esc(lpr.scout_query)}" (${Number(lpr.scout_count || 0)} refs)` : ""}
+            ${lpr.rendered_count !== undefined ? ` · Rendered: ${lpr.rendered_count}` : ""}
+            ${(lpr.sent_clip_ids || []).length ? ` · ${lpr.sent_clip_ids.length} in Library` : ""}
+            <br>${esc(lpr.director_summary || lpr.prompt)}
+          </div>` : ""}
       </div>
 
       <div class="panel-card">
@@ -1079,22 +1126,25 @@
           <div class="export-grid">
             ${exportsList.map((ex) => {
               const ready = ex.state === "ready";
-              const cropUrl = mediaUrl(`/api/studio/${src.id}/exports/${ex.id}/crop`);
+              const isErr = ex.state === "error" || ex.state === "failed" || ex.state === "interrupted" || ex.state === "cancelled";
+              const prefVar = (ex.variants && ex.variants[0]) || "crop";
+              const previewUrl = mediaUrl(`/api/studio/${src.id}/exports/${ex.id}/${prefVar}`);
               const fm = ex.moment?.framing_mode || "";
-              const isBlended = fm === "blended_full" || fm === "podcast_hybrid" || Boolean(ex.moment?.burned_text_detected);
+              const fmBadge = fm === "vlog_action" ? "VLOG & ACTION" : fm === "podcast_hybrid" ? "PODCAST HYBRID" : (fm === "fit" || fm === "blended_full" || ex.moment?.burned_text_detected) ? "BLENDED FULL" : "";
               return `
                 <div class="moment-card" style="margin:0;display:flex;flex-direction:column;gap:8px">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-                    <span class="tag-pill ${ready ? "ready" : ex.state === "failed" ? "danger" : "warn"}">${esc(ex.state)}</span>
-                    ${isBlended ? `<span class="tag-pill blended">${fm === "podcast_hybrid" ? "PODCAST HYBRID" : "BLENDED FULL"}</span>` : ""}
+                    <span class="tag-pill ${ready ? "ready" : isErr ? "danger" : "warn"}">${esc(ex.state === "rendering" && ex.progress_stage ? ex.progress_stage : ex.state)}</span>
+                    ${ex.prompt_generated ? `<span class="tag-pill ready">CO-DIRECTOR</span>` : ""}
+                    ${fmBadge ? `<span class="tag-pill blended">${fmBadge}</span>` : ""}
                     <span class="muted" style="font-size:11px">${fmtDur((ex.moment?.end || 0) - (ex.moment?.start || 0))}</span>
                   </div>
                   <div style="font-weight:700;font-size:12.5px">${esc(ex.moment?.on_screen_hook || ex.moment?.hook || "Export")}</div>
-                  ${ready ? `<video controls preload="metadata" src="${esc(cropUrl)}" style="width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705"></video>` : ""}
+                  ${ready ? `<video controls preload="metadata" src="${esc(previewUrl)}" style="width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705"></video>` : ""}
                   ${ex.error ? `<p class="error-text" style="margin:0">${esc(ex.error)}</p>` : ""}
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
                     ${ready ? `<button type="button" class="btn btn-primary btn-xs" data-send-export="${esc(ex.id)}">Send to Library ↗</button>` : ""}
-                    ${ex.state === "failed" ? `<button type="button" class="btn btn-secondary btn-xs" data-retry-export="${esc(ex.id)}">Retry</button>` : ""}
+                    ${isErr ? `<button type="button" class="btn btn-secondary btn-xs" data-retry-export="${esc(ex.id)}">Retry</button>` : ""}
                     <button type="button" class="btn btn-danger btn-xs" data-del-export="${esc(ex.id)}">Delete</button>
                   </div>
                 </div>`;
@@ -2990,6 +3040,55 @@
         return;
       }
 
+      const promptChip = e.target.closest("[data-prompt-preset]");
+      if (promptChip) {
+        const inp = $("studio-prompt-input");
+        if (inp) {
+          inp.value = promptChip.dataset.promptPreset || "";
+          try { localStorage.setItem("cutvelo_studio_prompt", inp.value); } catch {}
+        }
+        return;
+      }
+
+      const runPromptBtn = e.target.closest("[data-run-prompt-clips]");
+      if (runPromptBtn && state.selectedSourceId) {
+        const prompt = ($("studio-prompt-input")?.value || "").trim();
+        if (prompt.length < 3) {
+          toast("Describe the clip you want (at least a few words).", true);
+          return;
+        }
+        const clipCount = Number($("studio-prompt-count")?.value || 3);
+        const autoRender = $("studio-prompt-autorender") ? $("studio-prompt-autorender").checked : true;
+        const chosenFraming = $("studio-framing-mode")?.value || localStorage.getItem("cutvelo_studio_framing_mode") || "auto";
+        const normFm = chosenFraming === "blended_full" ? "fit" : chosenFraming;
+        try {
+          localStorage.setItem("cutvelo_studio_prompt", prompt);
+          localStorage.setItem("cutvelo_studio_prompt_count", String(clipCount));
+          localStorage.setItem("cutvelo_studio_prompt_autorender", autoRender ? "1" : "0");
+        } catch {}
+        runPromptBtn.disabled = true;
+        try {
+          const payload = {
+            prompt,
+            clip_count: clipCount,
+            auto_render: autoRender,
+            auto_send_to_library: autoRender,
+            captions: true,
+            fps: 60,
+          };
+          if (normFm && normFm !== "auto") payload.framing_mode = normFm;
+          await apiFetch(`/api/studio/${state.selectedSourceId}/prompt-clips`, { method: "POST", body: payload });
+          toast(autoRender
+            ? "✨ Gemini × Groq × Scout Co-Director started — finding clips & rendering on this PC!"
+            : "✨ Gemini × Groq × Scout Co-Director started — building hooks for review!");
+          await loadAndRenderStudio();
+        } catch (err) {
+          toast(err.message, true);
+          runPromptBtn.disabled = false;
+        }
+        return;
+      }
+
       const rendBtn = e.target.closest("[data-render-moment]");
       if (rendBtn && state.selectedSourceId) {
         const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
@@ -2997,7 +3096,8 @@
         if (!m) return;
         const chosenStyle = $("studio-caption-style")?.value || localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
         const chosenDensity = $("studio-caption-density")?.value || localStorage.getItem("cutvelo_studio_caption_density") || "keywords";
-        const chosenFraming = $("studio-framing-mode")?.value || localStorage.getItem("cutvelo_studio_framing_mode") || "podcast_hybrid";
+        const rawFraming = $("studio-framing-mode")?.value || localStorage.getItem("cutvelo_studio_framing_mode") || "auto";
+        const chosenFraming = rawFraming === "blended_full" ? "fit" : rawFraming;
         const chosenReframe = $("studio-auto-reframe") ? $("studio-auto-reframe").checked : (localStorage.getItem("cutvelo_studio_auto_reframe") !== "0");
         const chosenTrim = $("studio-trim-silence") ? $("studio-trim-silence").checked : (localStorage.getItem("cutvelo_studio_trim_silence") === "1");
         try {
@@ -3018,7 +3118,7 @@
               auto_reframe: chosenReframe,
               trim_silence: chosenTrim && Boolean(src?.transcript_count || src?.cues?.length),
               auto_send_to_library: true,
-              fps: 30,
+              fps: 60,
             },
           });
           toast("⚡ 1-Tap Render started — auto-sending straight to Library!");
