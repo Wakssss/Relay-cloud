@@ -744,7 +744,8 @@ def render_pair(source, moment, folder, with_captions=True):
     facecam = None
     use_split_screen = False
     fc_override = str(moment.get('facecam_corner') or 'auto').strip().lower()
-    if src_w > src_h and src_w >= 640 and fc_override != 'off' and moment.get('streamer_split', True) is not False and (not plan or plan.get('layout') != 'fit') and not moment.get('auto_reframe'):
+    _req_fm_pre = str(moment.get('framing_mode') or 'auto').strip().lower()
+    if src_w > src_h and src_w >= 640 and fc_override != 'off' and _req_fm_pre not in ('fit', 'podcast_hybrid', 'vlog_action') and moment.get('streamer_split', True) is not False and (not plan or plan.get('layout') != 'fit') and not moment.get('auto_reframe'):
         try:
             from streamer_cover import detect_facecam, is_gaming_source, clip_has_corner_facecam, manual_facecam_box
             if fc_override in ('top-left', 'top-right', 'bottom-left', 'bottom-right'):
@@ -3181,7 +3182,10 @@ def install_studio(app, store, data, import_export, vault=None):
         except (TypeError, ValueError):
             raise ValueError("Provide valid start and end times.") from None
         from auto_reframe import analyze_crop
-        result = analyze_crop(video_path, start, end)
+        fm = str(body.get("framing_mode") or "auto").strip().lower()
+        if fm not in ("auto", "vlog_action", "podcast_hybrid", "fit", "crop"):
+            fm = "auto"
+        result = analyze_crop(video_path, start, end, allow_hybrid_wide=(fm in ("auto", "vlog_action", "podcast_hybrid")), framing_mode=fm)
         return jsonify(ok=True, **result)
 
     @app.get("/api/studio/<id>/mini-edit/analyze")
