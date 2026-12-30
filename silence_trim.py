@@ -92,8 +92,8 @@ def trim_video_to_segments(source_video, clip_start, segments, output_path, has_
                 cmd += ["-c:v", "h264_mf", "-b:v", "20M"]
             elif cloud:
                 cmd += [
-                    "-c:v", "libx264", "-preset", "superfast", "-crf", "22",
-                    "-x264-params", "rc-lookahead=6:sync-lookahead=0:bframes=0:ref=1:threads=1",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                    "-x264-params", "rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1:threads=1",
                     "-threads", "1",
                 ]
             else:
@@ -104,7 +104,7 @@ def trim_video_to_segments(source_video, clip_start, segments, output_path, has_
             else:
                 cmd += ["-an"]
             cmd.append(str(part))
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=flags)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=420 if cloud else 180, creationflags=flags)
             if proc.returncode != 0 or not part.is_file():
                 raise ValueError("Silence trimming failed: " + (proc.stderr.strip()[:200] or "FFmpeg error"))
             part_files.append(part)

@@ -418,10 +418,19 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
     and return shot-snapped active-speaker 9:16 crops intertwined with Blended Full-Frame beats."""
     duration = max(0.5, float(end) - float(start))
     w, h = 224, 126
-    # ~6 fps captures lip/jaw syllable movement cleanly; cap total frames <= 300 to stay Render 512MB safe!
-    fps = max(2.0, min(6.0, 1.0 / max(0.16, float(sample_interval))))
-    if duration * fps > 300:
-        fps = max(2.0, 300.0 / duration)
+    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    # ~6 fps locally captures lip/jaw syllable movement cleanly; on 0.1-vCPU cloud cap at 2.5 fps & <=90 frames
+    # so ffmpeg decode never times out while still catching camera cuts & active speakers cleanly.
+    if cloud:
+        fps = max(1.0, min(2.5, 1.0 / max(0.4, float(sample_interval))))
+        if duration * fps > 90:
+            fps = max(1.0, 90.0 / duration)
+        decode_timeout = 120
+    else:
+        fps = max(2.0, min(6.0, 1.0 / max(0.16, float(sample_interval))))
+        if duration * fps > 300:
+            fps = max(2.0, 300.0 / duration)
+        decode_timeout = 60
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
@@ -430,15 +439,20 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
         "-vf", f"fps={fps:.3f},scale={w}:{h}",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ]
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        timeout=40,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+    raw = b""
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=decode_timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        if proc.returncode == 0:
+            raw = proc.stdout
+    except Exception:
+        raw = b""
     frame_bytes = w * h * 3
-    raw = proc.stdout
-    count = len(raw) // frame_bytes if proc.returncode == 0 else 0
+    count = len(raw) // frame_bytes if raw else 0
     if count == 0:
         default_shot = {"t0": 0.0, "t1": round(duration, 3), "x": 50.0, "mode": "tight"}
         return {
