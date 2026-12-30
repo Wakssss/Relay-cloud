@@ -52,7 +52,7 @@ function render(){
   $('local-transcribe').disabled=busy(source)||!source.info||!source.info.audio||!state.local_transcription;
   $('import-srt').disabled=busy(source)||!source.info;$('add-moment').disabled=busy(source)||!source.info;
   refreshHooks.disabled=busy(source)||!source.transcript_count;
-  refreshAiHooks.hidden=!(connection.setup?.gemini_configured||connection.setup?.groq_configured);
+  refreshAiHooks.hidden=!(connection.setup?.gemini_configured||connection.setup?.groq_configured||connection.ai?.gemini_configured||connection.ai?.groq_configured);
   refreshAiHooks.disabled=busy(source)||!source.transcript_count;
   const rejectedCount=source.moments.filter(m=>m.feedback==='reject').length;
   $('remove-rejected').disabled=busy(source)||!rejectedCount;
@@ -187,6 +187,7 @@ function renderPromptDirectorPanel(source){
     const parts=[`${lpr.co_director_label||'Gemini × Groq Co-Director'}`];
     if(lpr.scout_query)parts.push(`Scout: "${lpr.scout_query}" (${lpr.scout_count||0} refs)`);
     if(lpr.rendered_count!==undefined)parts.push(`Rendered: ${lpr.rendered_count}`);
+    if(lpr.sent_clip_ids?.length)parts.push(`${lpr.sent_clip_ids.length} in Video Library`);
     sum.textContent=`${parts.join(' · ')} — ${lpr.director_summary||lpr.prompt}`;
     sum.hidden=false;
   }else if(sum){sum.hidden=true;}
@@ -204,7 +205,7 @@ if($('run-prompt-clips'))$('run-prompt-clips').addEventListener('click',async()=
     await post(`/api/studio/${selected}/prompt-clips`,payload);
     toast(autoRender?'Gemini × Groq × Scout Co-Director started — finding clips & rendering on this PC!':'Gemini × Groq × Scout Co-Director started — building hooks for review!');
     await load();
-  }catch(e){toast(e.message);}finally{btn.disabled=false;}
+  }catch(e){toast(e.message);}finally{renderPromptDirectorPanel(current());}
 });
 $('send-form').addEventListener('submit',async e=>{e.preventDefault();e.submitter.disabled=true;try{await post(sending+'/send',{platforms:[...document.querySelectorAll('[name=destination]:checked')].map(b=>b.value)});$('send-dialog').close();toast('Added to your library and removed from Review cuts and exports. Nothing was posted.');await load();}catch(err){$('send-error').textContent=err.message;}finally{e.submitter.disabled=false;}});
 function labChoice(){return {platform:$('lab-platform').value,window_hours:Number($('lab-window').value)};}
