@@ -2711,8 +2711,14 @@ def install_studio(app, store, data, import_export, vault=None):
                     save(latest)
                     return
 
+                prep_errors: list[str] = []
                 for m in chosen_moments:
-                    ex = _prepare_export_for_moment(latest, m, body_opts, send_platforms)
+                    try:
+                        ex = _prepare_export_for_moment(latest, m, body_opts, send_platforms)
+                    except Exception as exc:  # one campaign-rule/prep failure must not kill the batch
+                        prep_errors.append(str(exc)[:200])
+                        continue
+                    ex["progress_stage"] = "Queued"
                     latest.setdefault("exports", []).append(ex)
                     prompt_run_meta["export_ids"].append(ex["id"])
                     ctrl = {"cancel": threading.Event(), "future": None}
@@ -2720,6 +2726,15 @@ def install_studio(app, store, data, import_export, vault=None):
                     queued_exports.append((ex, ctrl))
 
                 latest["last_prompt_run"] = prompt_run_meta
+                if not queued_exports:
+                    latest.update(
+                        state="ready",
+                        progress_pct=100,
+                        progress_stage=f"Found {len(chosen_moments)} prompt clip(s) but none could render: "
+                        + (prep_errors[0] if prep_errors else "export setup failed"),
+                    )
+                    save(latest)
+                    return
                 latest.update(
                     state="rendering",
                     error="",
