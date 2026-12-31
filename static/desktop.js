@@ -874,12 +874,12 @@
       renderStudioUI();
       populateCampaignDropdowns();
       const anyBusy = (st.sources || []).some((s) =>
-        ["importing", "inspecting", "transcribing"].includes(s.state) ||
-        (s.exports || []).some((e) => e.state === "rendering")
+        ["importing", "downloading", "inspecting", "transcribing", "rendering", "cancelling", "analysing_music", "automatic"].includes(s.state) ||
+        (s.exports || []).some((e) => e.state === "rendering" || e.state === "cancelling")
       );
       clearTimeout(state.studioPollTimer);
       if (anyBusy && state.tab === "studio") {
-        state.studioPollTimer = setTimeout(() => loadAndRenderStudio(true), 3500);
+        state.studioPollTimer = setTimeout(() => loadAndRenderStudio(true), 2500);
       }
     } catch (err) {
       if (!silent) toast(err.message || "Could not load Studio", true);
