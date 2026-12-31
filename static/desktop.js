@@ -935,6 +935,44 @@
     const isBusySrc = ["downloading", "inspecting", "transcribing", "rendering", "cancelling", "analysing_music", "automatic"].includes(src.state);
     const lpr = src.last_prompt_run && src.last_prompt_run.prompt ? src.last_prompt_run : null;
 
+    function _fmtEta(sec) {
+      const s = Math.max(0, Math.round(sec));
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60), rem = s % 60;
+      return rem ? `${m}m ${rem}s` : `${m}m`;
+    }
+    function _describeStage(stage, st, pct, durSec) {
+      const raw = String(stage || st || "").toLowerCase();
+      const dur = Number(durSec) || 0;
+      let key = "proc", label = "Processing…", est = 18;
+      if (raw.includes("download")) { key = "download"; label = "Downloading…"; est = 25; }
+      else if (raw.includes("inspect")) { key = "inspect"; label = "Preparing…"; est = 6; }
+      else if (raw.includes("transcrib") || raw.includes("whisper")) { key = "transcribe"; label = "Transcribing…"; est = Math.max(10, Math.min(80, Math.round((dur || 180) * 0.07))); }
+      else if (raw.includes("scout")) { key = "scout"; label = "Researching…"; est = 5; }
+      else if (raw.includes("groq") || raw.includes("hunt") || raw.includes("scan")) { key = "groq"; label = "Finding clips…"; est = 14; }
+      else if (raw.includes("gemini") || raw.includes("frame")) { key = "gemini"; label = "Building hooks…"; est = 20; }
+      else {
+        const m = String(stage || "").match(/clip\s+(\d+)\s+of\s+(\d+)/i);
+        if (m) { key = `render-${m[1]}-${m[2]}`; label = `Rendering ${m[1]}/${m[2]}…`; est = 25; }
+        else if (raw.includes("render")) { key = "render"; label = "Rendering…"; est = 25; }
+        else if (raw.includes("library")) { key = "library"; label = "Saving to Library…"; est = 5; }
+      }
+      const fullKey = `${src.id}:${key}`;
+      if (!window._cutveloStageClock || window._cutveloStageClock.key !== fullKey) {
+        window._cutveloStageClock = { key: fullKey, startedAt: Date.now() };
+      }
+      const elapsed = Math.max(0, Math.floor((Date.now() - window._cutveloStageClock.startedAt) / 1000));
+      const p = Number(pct) || 0;
+      if (key === "download" && elapsed >= 4 && p >= 15 && p < 98) {
+        est = Math.max(elapsed + 3, Math.min(240, Math.round((elapsed * 100) / p)));
+      }
+      const left = est - elapsed;
+      const elapsedStr = elapsed > 0 ? `${_fmtEta(elapsed)} · ` : "";
+      const etaStr = left > 3 ? `~${_fmtEta(left)} left` : "almost done";
+      return `${label} · ${elapsedStr}${etaStr}`;
+    }
+    const busyStageLine = isBusySrc ? _describeStage(src.progress_stage, src.state, src.progress_pct, src.info?.duration) : "";
+
     const scoutRef = src.scout_references && src.scout_references.count > 0 ? src.scout_references : null;
     const scoutSummary = scoutRef ? (scoutRef.summary || scoutRef.playbook?.summary || "") : "";
 
@@ -959,6 +997,14 @@
           </div>
         </div>
         ${src.error ? `<p class="error-text">${esc(src.error)}</p>` : ""}
+        ${isBusySrc ? `
+          <div style="margin:8px 0 12px">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
+              <strong style="color:var(--accent)">${esc(busyStageLine)}</strong>
+              <span class="muted">${Math.round(src.progress_pct || 10)}%</span>
+            </div>
+            <div class="budget-bar"><div class="budget-bar-fill" style="width:${Math.max(8, Math.min(100, Math.round(src.progress_pct || 10)))}%"></div></div>
+          </div>` : ""}
         <div id="studio-transcript-drawer" class="transcript-box" hidden></div>
         <video class="studio-video" controls preload="metadata" src="${esc(videoUrl)}"></video>
 
@@ -1035,7 +1081,7 @@
             Auto-Render
           </label>
           <button type="button" class="btn btn-primary btn-sm" data-run-prompt-clips="${esc(src.id)}" ${isBusySrc || !src.info ? "disabled" : ""}>
-            ${isBusySrc ? "⏳ Processing…" : "⚡ Generate Clips"}
+            ${isBusySrc ? `⏳ ${esc(busyStageLine)}` : "⚡ Generate Clips"}
           </button>
         </div>
         ${!isBusySrc && lpr ? `
