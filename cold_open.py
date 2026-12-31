@@ -41,7 +41,11 @@ def _ffmpeg():
 
 
 def _is_cloud():
-    return os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    if os.name == "nt":
+        return False
+    if str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
 
 
 def _write_stereo_wav(path: Path, mono_or_lr, sr: int = SR):
@@ -322,7 +326,19 @@ def apply_cold_open_to_file(
 
     width = max(360, (int(info.get("width") or 1080) // 2) * 2)
     height = max(640, (int(info.get("height") or 1920) // 2) * 2)
+    cloud = _is_cloud()
     fps = 30
+    if not cloud:
+        try:
+            fr_raw = str(info.get("frame_rate") or "60/1")
+            if "/" in fr_raw:
+                num, den = fr_raw.split("/", 1)
+                fr_val = float(num) / max(1.0, float(den))
+            else:
+                fr_val = float(fr_raw)
+            fps = 60 if fr_val >= 50.0 else max(24, min(60, int(round(fr_val))))
+        except Exception:
+            fps = 60
 
     if cold_open_start is None or cold_open_end is None:
         co_start, co_end = auto_detect_climax_window(src_path, clip_duration=dur)
@@ -412,9 +428,8 @@ def apply_cold_open_to_file(
         fc_file.write_text(";\n".join(fc), encoding="utf-8")
 
         temp_out = out_path.parent / f"{out_path.stem}.coldopen.tmp.mp4"
-        cloud = _is_cloud()
-        preset = "ultrafast" if cloud else "superfast"
-        crf = "22" if cloud else "19"
+        preset = "ultrafast" if cloud else "fast"
+        crf = "22" if cloud else "17"
         cloud_in = ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] if cloud else []
         cloud_enc = ["-x264-params", "rc-lookahead=0:sync-lookahead=0:bframes=0:ref=1:threads=1:me=dia:subme=1", "-max_muxing_queue_size", "128", "-threads", "1"] if cloud else []
 
@@ -432,13 +447,16 @@ def apply_cold_open_to_file(
             "-filter_complex_script", str(fc_file),
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", preset, "-crf", crf,
-            "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+            "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             *cloud_enc,
-            "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
+            "-c:a", "aac", "-b:a", "256k" if not cloud else "192k", "-ar", str(SR), "-ac", "2",
             "-movflags", "+faststart",
             str(temp_out),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        co_timeout = 600 if width >= 2160 else 240
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=co_timeout, creationflags=flags)
         if proc.returncode != 0 or not temp_out.is_file():
             temp_out.unlink(missing_ok=True)
             raise ValueError(f"Cold-Open Flash render failed: {(proc.stderr or '')[:260]}")

@@ -82,7 +82,11 @@ def _ffmpeg():
 
 
 def _is_cloud():
-    return os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    if os.name == "nt":
+        return False
+    if str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
 
 
 def _has_audio_stream(video_path):
@@ -661,7 +665,7 @@ def _encode_args(fps):
         ]
         if cloud
         else [
-            "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-profile:v", "high", "-level", "4.2",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-profile:v", "high",
             *bt709,
         ]
     )
@@ -727,6 +731,17 @@ def apply_mini_edit_to_file(
     height = max(640, (src_h // 2) * 2)
     already_sized = (src_w == width and src_h == height)
     fps = 30
+    if not _is_cloud():
+        try:
+            fr_raw = str(info.get("frame_rate") or "60/1")
+            if "/" in fr_raw:
+                num, den = fr_raw.split("/", 1)
+                fr_val = float(num) / max(1.0, float(den))
+            else:
+                fr_val = float(fr_raw)
+            fps = 60 if fr_val >= 50.0 else max(24, min(60, int(round(fr_val))))
+        except Exception:
+            fps = 60
 
     # Resolve drop_time (auto-detect if omitted)
     if drop_time is None or str(drop_time).strip() == "":
@@ -847,7 +862,9 @@ def apply_mini_edit_to_file(
             "-r", str(fps), "-video_track_timescale", "30000",
             "-threads", threads, "-an", str(hook_part),
         ]
-        p0 = subprocess.run(hook_cmd, capture_output=True, text=True, timeout=180)
+        me_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        me_timeout = 600 if width >= 2160 else 240
+        p0 = subprocess.run(hook_cmd, capture_output=True, text=True, timeout=me_timeout, creationflags=me_flags)
         if p0.returncode != 0 or not hook_part.is_file():
             raise ValueError(f"Mini-Edit hook render failed: {(p0.stderr or '')[:220]}")
         part_files.append(hook_part)
@@ -904,7 +921,7 @@ def apply_mini_edit_to_file(
                 "-r", str(fps), "-video_track_timescale", "30000",
                 "-threads", threads, "-an", str(seg_file),
             ]
-            pr = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            pr = subprocess.run(cmd, capture_output=True, text=True, timeout=me_timeout, creationflags=me_flags)
             if pr.returncode != 0 or not seg_file.is_file():
                 raise ValueError(f"Mini-Edit beat segment {idx + 1} failed: {(pr.stderr or '')[:220]}")
             part_files.append(seg_file)
@@ -1044,7 +1061,7 @@ def apply_mini_edit_to_file(
         else:
             mux_cmd += ["-map", "0:v:0", "-c:v", "copy", "-an", "-movflags", "+faststart", str(temp_out)]
 
-        pm = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=180)
+        pm = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=me_timeout, creationflags=me_flags)
         if pm.returncode != 0 or not temp_out.is_file():
             temp_out.unlink(missing_ok=True)
             raise ValueError(f"Mini-Edit audio mux failed: {(pm.stderr or '')[:260]}")
