@@ -1798,6 +1798,47 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         except ValueError as exc:
             return jsonify(ok=False, error=str(exc)), 400
 
+    @app.post("/api/desktop/update")
+    def desktop_self_update_route():
+        if os.environ.get("RENDER"):
+            return jsonify(ok=False, error="Cloud server updates automatically via GitHub."), 400
+        remote = (request.remote_addr or "").strip()
+        if remote not in ("127.0.0.1", "::1", "localhost"):
+            return jsonify(ok=False, error="Desktop update is only available on Local PC."), 403
+        import io
+        import zipfile
+        import requests as _req
+        app_root = Path(__file__).resolve().parent
+        url = "https://github.com/Wakssss/Relay-cloud/archive/refs/heads/main.zip"
+        try:
+            resp = _req.get(url, timeout=60)
+            resp.raise_for_status()
+            updated = 0
+            with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    parts = Path(info.filename).parts
+                    if len(parts) < 2:
+                        continue
+                    rel = Path(*parts[1:])
+                    top = rel.parts[0] if rel.parts else ""
+                    if top in ("data", ".git", "__pycache__"):
+                        continue
+                    dest = (app_root / rel).resolve()
+                    if not dest.is_relative_to(app_root):
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(info))
+                    updated += 1
+            return jsonify(
+                ok=True,
+                updated_files=updated,
+                message=f"Updated {updated} files! Reloading — restart start.cmd to apply backend updates.",
+            )
+        except Exception as exc:
+            return jsonify(ok=False, error=f"Update failed: {exc}"), 500
+
     @app.post("/api/ai/test")
     def ai_test():
         from groq_ai import verify_and_save_atomic, get_ai_settings

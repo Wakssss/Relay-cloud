@@ -417,6 +417,9 @@
       if ($("set-use-local-pc")) {
         $("set-use-local-pc").hidden = !state.isLocal || !isRemoteBase();
       }
+      if ($("set-update-desktop-btn")) {
+        $("set-update-desktop-btn").hidden = !state.isLocal || isRemoteBase();
+      }
       syncPinnedFromServer();
       renderTopbar();
       renderBadges();
@@ -2586,6 +2589,24 @@
         await refreshState();
       } catch (err) { toast(err.message, true); }
     });
+    if ($("set-update-desktop-btn")) {
+      $("set-update-desktop-btn").addEventListener("click", async () => {
+        const btn = $("set-update-desktop-btn");
+        const prev = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Updating…";
+        try {
+          const res = await apiFetch("/api/desktop/update", { method: "POST", body: {} });
+          toast(res.message || `Updated ${res.updated_files ?? 0} files! Reloading…`);
+          setTimeout(() => window.location.reload(), 1600);
+        } catch (err) {
+          toast(err.message || "Update failed", true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prev;
+        }
+      });
+    }
     if ($("set-use-local-pc")) {
       $("set-use-local-pc").addEventListener("click", async () => {
         const localOrigin = normalizeServerUrl(window.location.origin);
