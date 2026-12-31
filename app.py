@@ -3815,10 +3815,31 @@ if __name__ == "__main__":
 
     threading.Thread(target=scheduler_loop, daemon=True, name="relay-scheduler").start()
     if args.open:
+        def _open_desktop_window(url: str):
+            if os.name == "nt":
+                import shutil
+                import subprocess as _sp
+                candidates = [
+                    shutil.which("msedge"),
+                    shutil.which("chrome"),
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                ]
+                for exe in candidates:
+                    if exe and Path(exe).is_file():
+                        try:
+                            _sp.Popen([exe, f"--app={url}"])
+                            return
+                        except Exception:
+                            pass
+            webbrowser.open(url)
+
         threading.Timer(
-            1, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")
+            1, lambda: _open_desktop_window(f"http://127.0.0.1:{args.port}")
         ).start()
-    print(f"Relay Studio: http://127.0.0.1:{args.port} (mobile pairing info: http://127.0.0.1:{args.port}/api/mobile/pair)")
+    print(f"CutVelo Local PC (Own RAM): http://127.0.0.1:{args.port} (mobile pairing info: http://127.0.0.1:{args.port}/api/mobile/pair)")
     from werkzeug.serving import WSGIRequestHandler
 
     class PrivateRequestHandler(WSGIRequestHandler):
