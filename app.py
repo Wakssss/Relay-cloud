@@ -69,6 +69,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         ai_safety.configure_ledger(data)
     except Exception:
         pass
+    try:
+        import gift_codes
+        gift_codes.configure_store(data)
+    except Exception:
+        pass
     if store.settings().get("backend") != "direct":
         old = store.settings()
         selected = [p for p in old.get("platforms", PLATFORMS) if p in PLATFORMS]
@@ -866,6 +871,10 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             request.path in ("/", "/app", "/deliver", "/studio", "/campaigns", "/analytics", "/terms", "/privacy", "/favicon.ico", "/app-ads.txt")
             or request.path.startswith("/static/")
         ) and request.method in ("GET", "HEAD"):
+            return None
+        if request.path == "/api/gift-codes/redeem" and request.method in ("POST", "OPTIONS"):
+            if request.method == "OPTIONS":
+                return ("", 204)
             return None
         if request.path == "/data-deletion" and request.method in ("GET", "HEAD", "POST"):
             return None
@@ -1713,6 +1722,81 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
     def get_ai_budget():
         import ai_safety
         return jsonify(ok=True, **ai_safety.get_budget_status())
+
+    def _require_admin_gift_access():
+        authority = urlsplit("http://" + request.host)
+        is_local = (
+            authority.hostname in ("127.0.0.1", "localhost")
+            and request.remote_addr in ("127.0.0.1", "::1")
+        )
+        if is_local:
+            return
+        cloud_token = os.environ.get("RELAY_CLOUD_TOKEN", "").strip()
+        hdr = request.headers.get("X-Relay-Mobile-Token", "").strip()
+        auth = request.headers.get("Authorization", "").strip()
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        expected_mobile = _mobile_token()
+        ok = False
+        if cloud_token and (
+            (hdr and secrets.compare_digest(hdr, cloud_token))
+            or (bearer and secrets.compare_digest(bearer, cloud_token))
+        ):
+            ok = True
+        elif expected_mobile and (
+            (hdr and secrets.compare_digest(hdr, expected_mobile))
+            or (bearer and secrets.compare_digest(bearer, expected_mobile))
+        ):
+            ok = True
+        if not ok:
+            abort(403)
+
+    @app.post("/api/gift-codes/redeem")
+    def redeem_gift_code_route():
+        import gift_codes
+        body = request.get_json(silent=True) or {}
+        code = str(body.get("code") or "").strip()
+        user_tok = str(request.headers.get("X-User-Token") or "").strip()[:32]
+        redeemer_id = str(body.get("device_id") or user_tok or request.remote_addr or "").strip()
+        try:
+            res = gift_codes.redeem_code(code, redeemer_id=redeemer_id)
+            return jsonify(res)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.get("/api/gift-codes")
+    def list_gift_codes_route():
+        _require_admin_gift_access()
+        import gift_codes
+        return jsonify(ok=True, codes=gift_codes.list_codes())
+
+    @app.post("/api/gift-codes/create")
+    def create_gift_codes_route():
+        _require_admin_gift_access()
+        import gift_codes
+        body = request.get_json(silent=True) or {}
+        try:
+            created = gift_codes.create_codes(
+                plan_id=str(body.get("plan_id") or "pro"),
+                duration_days=body.get("duration_days", 30),
+                max_uses=body.get("max_uses", 1),
+                count=body.get("count", 1),
+                custom_code=str(body.get("custom_code") or ""),
+                note=str(body.get("note") or ""),
+            )
+            return jsonify(ok=True, created=created, codes=[c["code"] for c in created]), 201
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+
+    @app.post("/api/gift-codes/revoke")
+    def revoke_gift_code_route():
+        _require_admin_gift_access()
+        import gift_codes
+        body = request.get_json(silent=True) or {}
+        try:
+            rec = gift_codes.revoke_code(str(body.get("code") or ""))
+            return jsonify(ok=True, code=rec)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
 
     @app.post("/api/ai/test")
     def ai_test():
