@@ -46,9 +46,9 @@ _encoder_lock = threading.Lock()
 
 
 def _render_threads():
-    if os.name != "nt" and (os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN")):
+    if _is_low_ram_cloud():
         return "1"
-    return str(min(6, max(2, (os.cpu_count() or 4) // 2)))
+    return str(min(8, max(2, (os.cpu_count() or 4) // 2)))
 
 
 def detect_video_encoder():
@@ -194,6 +194,15 @@ def _is_low_ram_cloud() -> bool:
     return bool(os.environ.get("RENDER"))
 
 
+def _high_quality_4k_enabled() -> bool:
+    """Enable 4K UHD (2160x3840) @ 60fps + Lifelike HDR on Local PC and upgraded High-RAM servers."""
+    if _is_low_ram_cloud():
+        return False
+    if str(os.environ.get("CUTVELO_4K") or "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
 def export_quality(info):
     try:
         rate=Fraction(str(info.get('frame_rate','30/1')))
@@ -203,13 +212,15 @@ def export_quality(info):
     if _is_low_ram_cloud():
         rate=max(Fraction(23),min(Fraction(30),rate))
         return {'width':720,'height':1280,'video_bitrate':'6M','audio_bitrate':'192k','frame_rate':str(rate)}
+    if _high_quality_4k_enabled():
+        return {'width':2160,'height':3840,'video_bitrate':'48M','audio_bitrate':'256k','frame_rate':'60'}
     rate=max(Fraction(23),min(Fraction(60),rate))
     is_4k=(
         min(info.get('width',0),info.get('height',0))>=2160
         and max(info.get('width',0),info.get('height',0))>=3840
         and not os.environ.get('RENDER')
     )
-    return {'width':2160 if is_4k else 1080,'height':3840 if is_4k else 1920,'video_bitrate':'65M' if is_4k else '24M','audio_bitrate':'256k','frame_rate':str(rate)}
+    return {'width':2160 if is_4k else 1080,'height':3840 if is_4k else 1920,'video_bitrate':'48M' if is_4k else '24M','audio_bitrate':'256k','frame_rate':str(rate)}
 
 
 def parse_srt(text, duration):
@@ -810,7 +821,7 @@ def render_pair(source, moment, folder, with_captions=True):
         fin_in = {**(moment.get('finishing') or {}), 'fps': req_fps}
         if low_ram_cloud:
             fin_in['optical_flow'] = False
-        finishing=enhancement_settings(fin_in,source.get('campaign'))
+        finishing=enhancement_settings(fin_in,source.get('campaign'),default_smart_hdr=not low_ram_cloud)
         quality.update(frame_rate=str(req_fps),finishing=finishing)
         width,height=quality['width'],quality['height']
         canvas_scale=width/1080
@@ -940,7 +951,7 @@ def render_pair(source, moment, folder, with_captions=True):
             if not font:
                 raise ValueError("Caption font is missing. Install fonts-dejavu-core/fonts-liberation or render without captions.")
             shutil.copyfile(font, folder / "caption-font.ttf")
-            if low_ram_cloud or is_fit_render or has_wide_shots:
+            if low_ram_cloud or is_fit_render or has_wide_shots or width >= 2160:
                 # Single libass filter (~12 MB RAM) instead of 60-130 chained drawtext filters (~200-300 MB RAM)
                 from caption_styles import build_ass_captions
                 ass_text = build_ass_captions(
@@ -1009,9 +1020,9 @@ def render_pair(source, moment, folder, with_captions=True):
             f"vignette=PI/6:eval=init[front];"
             f"[blur][front]overlay=(W-w)/2:(H-h)/2,setsar=1"
         )
-        if width==2160:warnings.append("4K source detected: 2160 × 3840 export. Cropping and zooming may still enlarge source pixels; platforms may transcode the upload.")
+        if width==2160:warnings.append("4K UHD 60fps (2160 × 3840) master export active.")
         if finishing.get("optical_flow"):warnings.append("Optical flow generates intermediate frames; review faces, fast motion and cuts for warping. CPU rendering can be slow.")
-        if finishing.get("smart_hdr"):warnings.append("Adaptive HDR-style enhancement is SDR colour/contrast processing, not true HDR. Review highlights and skin tones.")
+        if finishing.get("smart_hdr"):warnings.append("Lifelike HDR color & saturation enhancement applied (skin-safe vibrance + 4K Contrast Adaptive Sharpening).")
         if finishing.get("campaign_skipped"):warnings.append("Optical flow/HDR-style processing skipped because campaign rules restrict visual alterations.")
         if moment.get('music_note'):warnings.append(moment['music_note'])
         if music:warnings.append('Song mixed under original audio. Zoom changes use detected beat positions; review timing and song clearance before posting.')
@@ -1133,12 +1144,18 @@ def render_pair(source, moment, folder, with_captions=True):
         if moment.get('render_variant'):variants=tuple((name,graph) for name,graph in variants if name==moment['render_variant'])
         orig_moment['render_variant'] = moment.get('render_variant')
         orig_moment['rendered_variants'] = [name for name, _ in variants]
-        cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+        cloud = low_ram_cloud
         for variant, graph in variants:
             if events or music:graph+=';'+audio_graph(events,moment['end']-moment['start'],source['info']['audio'],music)
             graph_file = folder / f"{variant}-filter.txt"
             graph_file.write_text(graph, encoding="utf-8")
             encoder, encoder_extra = detect_video_encoder()
+            if width >= 2160 and not cloud:
+                # Windows Media Foundation (h264_mf) often rejects 3840px vertical height; use fast high-quality libx264 for 4K.
+                if encoder == "h264_mf":
+                    encoder, encoder_extra = ("libx264", ["-preset", "fast", "-crf", "17", "-profile:v", "high"])
+                elif encoder == "libx264":
+                    encoder_extra = ["-preset", "fast", "-crf", "17", "-profile:v", "high"]
             threads = _render_threads()
             def build_command(codec, extra, fps_override=None):
                 eff_extra = list(extra)
@@ -1169,7 +1186,7 @@ def render_pair(source, moment, folder, with_captions=True):
                     n=cmd.index('-t');del cmd[n:n+2]
                     cmd+=['-t',str(moment['end']-moment['start'])]
                 return cmd
-            render_timeout = 900 if cloud else 600
+            render_timeout = 900 if (cloud or width >= 2160) else 600
             try:
                 from streamer_cover import release_memory
                 release_memory()
@@ -1182,7 +1199,7 @@ def render_pair(source, moment, folder, with_captions=True):
                     run(build_command(encoder, encoder_extra, fps_override="30")+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
                     warnings.append(f"{variant}: fell back to 30fps on cloud render.")
                 elif not cloud:
-                    fb_codec, fb_extra = ("h264_mf", []) if os.name == "nt" else ("libx264", ["-preset", "veryfast", "-crf", "21"])
+                    fb_codec, fb_extra = ("libx264", ["-preset", "fast", "-crf", "18", "-profile:v", "high"])
                     if encoder != fb_codec or encoder_extra != fb_extra:
                         run(build_command(fb_codec, fb_extra)+[f"{variant}.mp4"], cwd=folder, timeout=render_timeout)
                     else:
@@ -2509,7 +2526,7 @@ def install_studio(app, store, data, import_export, vault=None):
         low_ram = _is_low_ram_cloud()
         export["fps"] = 30 if (low_ram or int(body_opts.get("fps") or 60) < 60) else 60
         export["moment"]["fps"] = export["fps"]
-        export["moment"]["finishing"] = enhancement_settings({**body_opts, "fps": export["fps"]}, plan)
+        export["moment"]["finishing"] = enhancement_settings({**body_opts, "fps": export["fps"]}, plan, default_smart_hdr=not low_ram)
         requested_zooms = body_opts.get("zoom_cuts", policy["default_on"]) is True
         if not requested_zooms and not policy["default_on"]:
             export["moment"]["zoom_note"] = policy["reason"]
@@ -3292,7 +3309,7 @@ def install_studio(app, store, data, import_export, vault=None):
             low_ram = _is_low_ram_cloud()
             export['fps'] = 30 if (low_ram or int(body.get('fps') or 60) < 60) else 60
             export['moment']['fps'] = export['fps']
-            export['moment']['finishing']=enhancement_settings({**body, 'fps': export['fps']},source.get('campaign'))
+            export['moment']['finishing']=enhancement_settings({**body, 'fps': export['fps']},source.get('campaign'),default_smart_hdr=not low_ram)
             requested_zooms=body.get('zoom_cuts',policy['default_on']) is True
             if not requested_zooms and not policy['default_on']:export['moment']['zoom_note']=policy['reason']
             snapped_moment = export['moment']

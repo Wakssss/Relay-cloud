@@ -412,7 +412,7 @@
       hideAuthGate();
       $("conn-dot").classList.remove("offline");
       const usingCloud = !state.isLocal || isRemoteBase();
-      $("conn-label").textContent = usingCloud ? "Cloud Server · Synced" : "Local PC · Own RAM";
+      $("conn-label").textContent = usingCloud ? "Cloud Server · Synced" : "Local PC · 4K 60fps HDR";
       $("set-signout").hidden = !usingCloud;
       if ($("set-use-local-pc")) {
         $("set-use-local-pc").hidden = !state.isLocal || !isRemoteBase();
