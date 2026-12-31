@@ -4872,6 +4872,7 @@
         toast(`${connectedPlat.charAt(0).toUpperCase() + connectedPlat.slice(1)} account connected!`);
       }
       loadCampaignAlerts(true);
+      loadGiftCodes(true);
       // Light background sync every 45s to stay live with iOS & Hands-Free posts
       state.pollTimer = setInterval(() => {
         if (!document.hidden && (state.tab === "library" || state.tab === "deliver")) {
@@ -4880,6 +4881,88 @@
       }, 45000);
     }
   }
+
+  async function loadGiftCodes(silent = false) {
+    const list = $("gift-codes-list");
+    if (!list) return;
+    try {
+      const res = await apiFetch("/api/gift-codes");
+      const items = res.codes || [];
+      if (!items.length) {
+        list.innerHTML = `<span class="muted" style="font-size:12px">No gift codes yet. Pick a plan and click Generate Codes.</span>`;
+        return;
+      }
+      list.innerHTML = items.slice(0, 30).map((c) => {
+        const active = c.active !== false && Number(c.uses || 0) < Number(c.max_uses || 1);
+        const dur = Number(c.duration_days || 0) > 0 ? `${c.duration_days}d` : "Lifetime";
+        return `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:var(--surface-alt);border:1px solid var(--border);font-size:12px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong style="font-family:monospace;letter-spacing:0.5px;color:${active ? "var(--accent)" : "var(--text-muted)"}">${esc(c.code)}</strong>
+              <span class="tag-pill ${c.plan_id === "agency" ? "ready" : "warn"}">${esc(String(c.plan_id || "pro").toUpperCase())}</span>
+              <span class="muted">${dur} · ${Number(c.uses || 0)}/${Number(c.max_uses || 1)} used${c.active === false ? " · revoked" : ""}</span>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn btn-ghost btn-xs" data-copy-gift="${esc(c.code)}">Copy</button>
+              ${active ? `<button type="button" class="btn btn-danger btn-xs" data-revoke-gift="${esc(c.code)}">Revoke</button>` : ""}
+            </div>
+          </div>`;
+      }).join("");
+    } catch (err) {
+      if (!silent) toast(err.message || "Could not load gift codes", true);
+    }
+  }
+
+  document.addEventListener("click", async (e) => {
+    if (e.target.closest("#gift-refresh-btn")) {
+      loadGiftCodes(false);
+      return;
+    }
+    if (e.target.closest("#gift-create-btn")) {
+      const btn = $("gift-create-btn");
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const res = await apiFetch("/api/gift-codes/create", {
+          method: "POST",
+          body: {
+            plan_id: $("gift-plan-select")?.value || "pro",
+            duration_days: Number($("gift-days-select")?.value || 30),
+            count: Number($("gift-count-select")?.value || 1),
+            max_uses: Number($("gift-uses-select")?.value || 1),
+          },
+        });
+        const created = res.codes || [];
+        if (created.length && navigator.clipboard) {
+          navigator.clipboard.writeText(created.join("\n")).catch(() => {});
+        }
+        toast(`Generated ${created.length} code${created.length === 1 ? "" : "s"} (copied to clipboard)!`);
+        await loadGiftCodes(true);
+      } catch (err) {
+        toast(err.message || "Could not generate codes", true);
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    const copyBtn = e.target.closest("[data-copy-gift]");
+    if (copyBtn) {
+      const code = copyBtn.dataset.copyGift || "";
+      if (navigator.clipboard) navigator.clipboard.writeText(code).catch(() => {});
+      toast(`Copied ${code}`);
+      return;
+    }
+    const revBtn = e.target.closest("[data-revoke-gift]");
+    if (revBtn) {
+      try {
+        await apiFetch("/api/gift-codes/revoke", { method: "POST", body: { code: revBtn.dataset.revokeGift } });
+        toast(`Revoked ${revBtn.dataset.revokeGift}`);
+        await loadGiftCodes(true);
+      } catch (err) {
+        toast(err.message || "Could not revoke code", true);
+      }
+    }
+  });
 
   document.addEventListener("DOMContentLoaded", init);
 })();

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/desktop.css?v=20261229d">
   <script src="/static/legal_terms.js?v=20261229d" defer></script>
   <script src="/static/onboarding.js?v=20261229d" defer></script>
-  <script src="/static/desktop.js?v=20261230c" defer></script>
+  <script src="/static/desktop.js?v=20261230d" defer></script>
 </head>
 <body>
 
@@ -710,6 +710,40 @@
                 <a class="btn btn-ghost btn-sm" href="mailto:team@cutvelo.app?subject=CutVelo%20DMCA%20Takedown%20Notice">DMCA ↗</a>
                 <button type="button" id="set-signout" class="btn btn-danger btn-sm" hidden>Lock / Sign Out</button>
                 <button type="button" id="set-delete-account-btn" class="btn btn-danger btn-sm" title="Permanently delete your CutVelo account &amp; data">Delete Account &amp; Data</button>
+              </div>
+            </div>
+
+            <!-- Gift Code Generator (Owner Giveaways) -->
+            <div class="panel-card" id="gift-codes-card">
+              <div class="panel-head">
+                <h3>🎁 Gift Codes (Pro &amp; Agency Giveaways)</h3>
+                <button type="button" id="gift-refresh-btn" class="btn btn-ghost btn-xs">Refresh</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+                <select id="gift-plan-select" class="field-select" style="width:auto">
+                  <option value="pro">Pro Plan (40 clips/mo)</option>
+                  <option value="agency">Agency Plan (150 clips/mo)</option>
+                </select>
+                <select id="gift-days-select" class="field-select" style="width:auto">
+                  <option value="7">7 days</option>
+                  <option value="30" selected>30 days</option>
+                  <option value="90">90 days</option>
+                  <option value="0">Lifetime</option>
+                </select>
+                <select id="gift-count-select" class="field-select" style="width:auto">
+                  <option value="1" selected>1 code</option>
+                  <option value="5">5 codes</option>
+                  <option value="10">10 codes</option>
+                </select>
+                <select id="gift-uses-select" class="field-select" style="width:auto">
+                  <option value="1" selected>1 use each</option>
+                  <option value="5">5 uses</option>
+                  <option value="25">25 uses</option>
+                </select>
+                <button type="button" id="gift-create-btn" class="btn btn-primary btn-sm">Generate Codes</button>
+              </div>
+              <div id="gift-codes-list" style="display:grid;gap:6px;max-height:240px;overflow:auto">
+                <span class="muted" style="font-size:12px">Click Refresh or Generate Codes to create Pro / Agency giveaway codes.</span>
               </div>
             </div>
           </div>
