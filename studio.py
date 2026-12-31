@@ -2969,19 +2969,22 @@ def install_studio(app, store, data, import_export, vault=None):
             save(source)
 
         body_opts = dict(body)
-        executor.submit(
-            task,
-            id,
-            lambda: prompt_clips_work(
-                id,
-                user_prompt=user_prompt,
-                clip_count=clip_count,
-                auto_render=auto_render,
-                auto_send=auto_send,
-                body_opts=body_opts,
-                send_platforms=send_platforms,
-            ),
-        )
+        plan_tier = str(body.get("plan_id") or request.headers.get("X-Cutvelo-Plan") or "").strip().lower()
+
+        def _run_with_plan():
+            import ai_safety
+            with ai_safety.plan_context(plan_tier):
+                prompt_clips_work(
+                    id,
+                    user_prompt=user_prompt,
+                    clip_count=clip_count,
+                    auto_render=auto_render,
+                    auto_send=auto_send,
+                    body_opts=body_opts,
+                    send_platforms=send_platforms,
+                )
+
+        executor.submit(task, id, _run_with_plan)
         return jsonify(
             ok=True,
             clip_count=clip_count,

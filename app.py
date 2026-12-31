@@ -64,6 +64,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         bootstrap_oauth_from_env(vault)
     except Exception:
         pass
+    try:
+        import ai_safety
+        ai_safety.configure_ledger(data)
+    except Exception:
+        pass
     if store.settings().get("backend") != "direct":
         old = store.settings()
         selected = [p for p in old.get("platforms", PLATFORMS) if p in PLATFORMS]
@@ -1703,6 +1708,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             clear=clear,
         )
         return jsonify(res)
+
+    @app.get("/api/ai/budget")
+    def get_ai_budget():
+        import ai_safety
+        return jsonify(ok=True, **ai_safety.get_budget_status())
 
     @app.post("/api/ai/test")
     def ai_test():

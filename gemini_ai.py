@@ -50,11 +50,17 @@ def _call_gemini(api_key, model, prompt, timeout=45):
 
 def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
     """Call Gemini with text prompt + optional labeled JPEG inline_data images (clip contact sheets & Scout thumbs)."""
-    if not api_key:
+    import ai_safety
+
+    keys = ai_safety.candidate_keys(api_key, "GEMINI_API_KEY")
+    if not keys:
         raise ValueError("Save a Gemini API key in Connections & defaults first.")
+    ai_safety.check_ai_guard("gemini")
+    model = ai_safety.select_tiered_model("gemini", model)
     if model not in ALLOWED_MODELS:
         model = DEFAULT_MODEL
     parts = [{"text": prompt}]
+    img_count = 0
     for img in (image_parts or [])[:6]:
         if not isinstance(img, dict) or not img.get("b64"):
             continue
@@ -67,6 +73,7 @@ def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
                 "data": str(img["b64"]),
             }
         })
+        img_count += 1
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
@@ -79,41 +86,53 @@ def _call_gemini_vision(api_key, model, prompt, image_parts=None, timeout=60):
         if fb not in candidates:
             candidates.append(fb)
     resp = None
-    for idx, cand in enumerate(candidates):
-        url = f"{API_BASE}/{cand}:generateContent"
-        try:
-            # Key goes in a header, never the URL, so it cannot leak through error text or logs.
-            resp = requests.post(
-                url,
-                headers={"x-goog-api-key": api_key},
-                json=payload,
-                timeout=timeout,
-            )
-        except requests.RequestException:
-            if idx + 1 < len(candidates):
+    used_model = candidates[0]
+    for k_idx, active_key in enumerate(keys):
+        for idx, cand in enumerate(candidates):
+            used_model = cand
+            url = f"{API_BASE}/{cand}:generateContent"
+            try:
+                # Key goes in a header, never the URL, so it cannot leak through error text or logs.
+                resp = requests.post(
+                    url,
+                    headers={"x-goog-api-key": active_key},
+                    json=payload,
+                    timeout=timeout,
+                )
+            except requests.RequestException:
+                if idx + 1 < len(candidates):
+                    continue
+                if k_idx + 1 < len(keys):
+                    break
+                raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.") from None
+            if resp.status_code in (404, 503, 429) and idx + 1 < len(candidates):
                 continue
-            raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.") from None
-        if resp.status_code in (404, 503, 429) and idx + 1 < len(candidates):
-            continue
-        break
+            break
+        if resp is not None and resp.ok:
+            break
+        if resp is not None and resp.status_code not in (429, 503, 400, 403):
+            break
+    if resp is None:
+        raise ValueError("Could not reach the Gemini API. Check your internet connection and try again.")
     if resp.status_code == 400 or resp.status_code == 403:
         raise ValueError("Gemini API rejected the key or request. Check your API key in Connections & defaults.")
     if resp.status_code == 429:
-        raise ValueError("Gemini API rate limit or quota reached. Try again later or use Relay's local mode.")
+        raise ValueError("Gemini API rate limit or quota reached. Try again later or use CutVelo's local mode.")
     if not resp.ok:
         raise ValueError(f"Gemini API error ({resp.status_code}).")
     data = resp.json()
     try:
         text = data["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError, TypeError):
-        raise ValueError("Gemini returned an empty response. Try again or use Relay's local mode.") from None
+        raise ValueError("Gemini returned an empty response. Try again or use CutVelo's local mode.") from None
+    ai_safety.record_llm_spend("gemini", used_model, len(str(prompt or "")), len(text), image_count=img_count)
     text = text.strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
     try:
         return json.loads(text)
     except ValueError:
-        raise ValueError("Gemini returned unreadable JSON. Try again or use Relay's local mode.") from None
+        raise ValueError("Gemini returned unreadable JSON. Try again or use CutVelo's local mode.") from None
 
 
 def test_key(vault):
