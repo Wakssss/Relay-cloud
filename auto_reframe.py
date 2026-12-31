@@ -593,7 +593,8 @@ def analyze_crop(video_path, start, end, sample_interval=0.17, allow_hybrid_wide
     duration = max(0.5, float(end) - float(start))
     f_mode = str(framing_mode or "auto").strip().lower()
     w, h = 224, 126
-    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    high_ram = str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes")
+    cloud = os.name != "nt" and not high_ram and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
     # ~6 fps locally captures lip/jaw syllable movement cleanly; on 0.1-vCPU cloud cap at 2.5 fps & <=90 frames
     # so ffmpeg decode never times out while still catching camera cuts & active speakers cleanly.
     if cloud:

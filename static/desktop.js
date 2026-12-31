@@ -4,6 +4,7 @@
 
   const TOKEN_KEY = "relay_cloud_token_v1";
   const SERVER_URL_KEY = "relay_cloud_server_url_v1";
+  const LOCAL_EXPLICIT_REMOTE_KEY = "cutvelo_local_explicit_remote_v1";
   const PINNED_KEY = "relay_pinned_campaign_v1";
   const DEFAULT_CLOUD_URL = "https://relay-cloud-lcl2.onrender.com";
   const RETIRED_CLOUD_HOSTS = ["relay-studio-cloud.onrender.com"];
@@ -411,8 +412,11 @@
       hideAuthGate();
       $("conn-dot").classList.remove("offline");
       const usingCloud = !state.isLocal || isRemoteBase();
-      $("conn-label").textContent = usingCloud ? "iOS Cloud · Synced" : "Local PC · Live";
+      $("conn-label").textContent = usingCloud ? "Cloud Server · Synced" : "Local PC · Own RAM";
       $("set-signout").hidden = !usingCloud;
+      if ($("set-use-local-pc")) {
+        $("set-use-local-pc").hidden = !state.isLocal || !isRemoteBase();
+      }
       syncPinnedFromServer();
       renderTopbar();
       renderBadges();
@@ -2185,7 +2189,7 @@
       const tok = $("auth-token-input").value.trim();
       if (!tok) return;
       const srvRaw = $("auth-server-input") ? $("auth-server-input").value : "";
-      const srv = normalizeServerUrl(srvRaw) || (state.isLocal ? DEFAULT_CLOUD_URL : window.location.origin);
+      const srv = normalizeServerUrl(srvRaw) || normalizeServerUrl(window.location.origin);
       $("auth-submit-btn").disabled = true;
       state.serverBase = srv;
       state.token = tok;
@@ -2582,16 +2586,43 @@
         await refreshState();
       } catch (err) { toast(err.message, true); }
     });
-    if ($("set-save-server")) {
-      $("set-save-server").addEventListener("click", async () => {
-        const srv = normalizeServerUrl($("set-server-url").value) || DEFAULT_CLOUD_URL;
-        $("set-server-url").value = srv;
-        state.serverBase = srv;
-        try { localStorage.setItem(SERVER_URL_KEY, srv); } catch {}
-        toast(`Linked Desktop to ${srv.replace(/^https?:\/\//, "")}`);
+    if ($("set-use-local-pc")) {
+      $("set-use-local-pc").addEventListener("click", async () => {
+        const localOrigin = normalizeServerUrl(window.location.origin);
+        if ($("set-server-url")) $("set-server-url").value = localOrigin;
+        state.serverBase = localOrigin;
+        try {
+          localStorage.setItem(SERVER_URL_KEY, localOrigin);
+          localStorage.removeItem(LOCAL_EXPLICIT_REMOTE_KEY);
+        } catch {}
+        toast("Switched to Local PC (Own RAM · 1080p/4K 60fps)");
         const ok = await refreshState();
         if (ok) {
           loadCampaignAlerts(true);
+          loadGiftCodes(true);
+        }
+      });
+    }
+    if ($("set-save-server")) {
+      $("set-save-server").addEventListener("click", async () => {
+        const fallback = state.isLocal ? normalizeServerUrl(window.location.origin) : DEFAULT_CLOUD_URL;
+        const srv = normalizeServerUrl($("set-server-url").value) || fallback;
+        $("set-server-url").value = srv;
+        state.serverBase = srv;
+        try {
+          localStorage.setItem(SERVER_URL_KEY, srv);
+          if (state.isLocal) {
+            if (isRemoteBase()) localStorage.setItem(LOCAL_EXPLICIT_REMOTE_KEY, "1");
+            else localStorage.removeItem(LOCAL_EXPLICIT_REMOTE_KEY);
+          }
+        } catch {}
+        toast(isRemoteBase()
+          ? `Linked Desktop to ${srv.replace(/^https?:\/\//, "")}`
+          : "Using Local PC (Own RAM · 1080p/4K 60fps)");
+        const ok = await refreshState();
+        if (ok) {
+          loadCampaignAlerts(true);
+          loadGiftCodes(true);
         }
       });
     }
@@ -4956,18 +4987,23 @@
       try { state.token = localStorage.getItem(TOKEN_KEY) || ""; } catch {}
     }
 
-    // Link Desktop to the same Relay Cloud server as iOS (auto-migrating off retired Render URL)
+    // When running Desktop locally (127.0.0.1 / localhost), always use the Local PC backend (own RAM, 1080p/4K 60fps)
+    // instead of routing to Render's 512MB cloud tier, unless the user explicitly passed ?server= or opted in.
     const params = new URLSearchParams(window.location.search);
     const paramServer = normalizeServerUrl(params.get("server") || "");
     if (!state.serverBase) {
       let savedSrv = "";
-      try { savedSrv = normalizeServerUrl(localStorage.getItem(SERVER_URL_KEY) || ""); } catch {}
+      let explicitRemote = false;
+      try {
+        savedSrv = normalizeServerUrl(localStorage.getItem(SERVER_URL_KEY) || "");
+        explicitRemote = localStorage.getItem(LOCAL_EXPLICIT_REMOTE_KEY) === "1";
+      } catch {}
       if (paramServer) {
         state.serverBase = paramServer;
+      } else if (state.isLocal) {
+        state.serverBase = (explicitRemote && savedSrv) ? savedSrv : normalizeServerUrl(window.location.origin);
       } else if (savedSrv) {
         state.serverBase = savedSrv;
-      } else if (state.isLocal) {
-        state.serverBase = DEFAULT_CLOUD_URL;
       } else {
         state.serverBase = normalizeServerUrl(window.location.origin);
       }

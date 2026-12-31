@@ -47,6 +47,8 @@ _JUNK_FILENAME_TOKENS = {
 
 def low_ram_environment() -> bool:
     """Detect constrained cloud containers (e.g. Render 512MB-2GB instances)."""
+    if os.name == "nt" or str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes"):
+        return False
     if os.environ.get("RENDER"):
         return True
     try:

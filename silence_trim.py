@@ -73,7 +73,8 @@ def trim_video_to_segments(source_video, clip_start, segments, output_path, has_
     from pathlib import Path
     import tempfile
 
-    cloud = os.name != "nt" and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
+    high_ram = str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes")
+    cloud = os.name != "nt" and not high_ram and bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN"))
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)

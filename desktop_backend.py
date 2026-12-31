@@ -1,11 +1,14 @@
 """Hidden desktop service using the canonical source/data and existing scheduler."""
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
 if __name__=='__main__':
+    os.environ.setdefault('RELAY_HIGH_RAM', '1')
+    os.environ.setdefault('CUTVELO_HIGH_FPS', '1')
     folder=Path(__file__).resolve().parent/'data'
     if not (folder/'publisher.sqlite3').is_file():raise SystemExit('Existing Relay data missing; refusing to create an empty installation.')
     log=(folder/'desktop-server.log').open('a',encoding='utf-8',buffering=1)

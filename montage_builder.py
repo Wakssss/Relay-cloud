@@ -140,11 +140,17 @@ VALID_MONTAGE_STYLES = {s["id"] for s in MONTAGE_STYLES}
 
 
 def _is_render_constrained() -> bool:
+    if os.name == "nt":
+        return False
+    if str(os.environ.get("RELAY_HIGH_RAM") or "").strip().lower() in ("1", "true", "yes"):
+        return False
     return bool(os.environ.get("RENDER") or os.environ.get("RELAY_CLOUD_TOKEN")) and not os.environ.get("CUTVELO_HIGH_FPS")
 
 
 def _target_fps() -> int:
-    return 60 if os.environ.get("CUTVELO_HIGH_FPS") == "1" else 30
+    if os.environ.get("CUTVELO_HIGH_FPS") == "1" or not _is_render_constrained():
+        return 60
+    return 30
 
 
 def _studio_rows(store) -> list[dict]:

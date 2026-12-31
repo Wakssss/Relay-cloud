@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/desktop.css?v=20261229d">
   <script src="/static/legal_terms.js?v=20261229d" defer></script>
   <script src="/static/onboarding.js?v=20261229d" defer></script>
-  <script src="/static/desktop.js?v=20261231b" defer></script>
+  <script src="/static/desktop.js?v=20261231c" defer></script>
 </head>
 <body>
 
@@ -695,9 +695,10 @@
                 <h3>CutVelo iOS Cloud Sync, Backup &amp; Legal</h3>
                 <button type="button" id="set-drive-sync" class="btn btn-secondary btn-sm">Sync Google Drive</button>
               </div>
-              <label class="field-label" for="set-server-url">Linked CutVelo Cloud Server (Same as CutVelo iOS)</label>
-              <div style="display:flex;gap:8px;margin-bottom:12px">
-                <input id="set-server-url" class="field-input" type="url" placeholder="https://relay-cloud-lcl2.onrender.com" style="flex:1">
+              <label class="field-label" for="set-server-url">Active Render Engine / Server URL (Local PC uses your own RAM &amp; 1080p/4K 60fps)</label>
+              <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+                <input id="set-server-url" class="field-input" type="url" placeholder="http://127.0.0.1:8767" style="flex:1;min-width:200px">
+                <button type="button" id="set-use-local-pc" class="btn btn-secondary btn-sm" hidden>Use Local PC (Own RAM)</button>
                 <button type="button" id="set-save-server" class="btn btn-primary btn-sm">Link Server</button>
               </div>
               <p id="set-storage-text" class="muted" style="font-size:13px;margin:0 0 14px">Checking server storage…</p>
