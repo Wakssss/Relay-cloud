@@ -1358,6 +1358,23 @@
     }).join("");
   }
 
+  function mergeCampaignFiles(savedFiles, crawledFiles) {
+    const out = [];
+    const seen = new Set();
+    for (const f of [...(crawledFiles || []), ...(savedFiles || [])]) {
+      const url = String(f?.url || "").trim();
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      out.push({
+        url,
+        kind: f.kind || "link",
+        label: f.label || f.title || url,
+        importable: f.importable !== false,
+      });
+    }
+    return out;
+  }
+
   async function renderPinnedView() {
     const box = $("pinned-detail-box");
     if (!state.pinnedCampaign?.id) {
@@ -1366,18 +1383,22 @@
     }
     box.innerHTML = `<div class="panel-card"><p class="muted">Loading pinned campaign brief…</p></div>`;
     try {
-      const detail = await apiFetch(`/api/campaigns/${encodeURIComponent(state.pinnedCampaign.id)}`);
-      box.innerHTML = `<div class="panel-card">${renderCampaignDetailHtml(detail)}</div>`;
+      const cid = encodeURIComponent(state.pinnedCampaign.id);
+      const [detail, filesRes] = await Promise.all([
+        apiFetch(`/api/campaigns/${cid}`),
+        apiFetch(`/api/campaigns/${cid}/files`).catch(() => ({ files: [] })),
+      ]);
+      box.innerHTML = `<div class="panel-card">${renderCampaignDetailHtml(detail, filesRes?.files || [])}</div>`;
     } catch (err) {
       box.innerHTML = `<div class="panel-card"><p class="error-text">${esc(err.message)}</p></div>`;
     }
   }
 
-  function renderCampaignDetailHtml(detail) {
+  function renderCampaignDetailHtml(detail, crawledFiles = []) {
     const d = detail.data || detail;
     const saved = detail.saved_instructions || {};
     const rulesText = saved.text || "";
-    const files = saved.files || [];
+    const files = mergeCampaignFiles(saved.files || [], crawledFiles);
     const mediaLinks = (d.instructions || []).flatMap((sec) => sec.lines || []);
     return `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">
@@ -1396,18 +1417,26 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
           <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
             <input type="checkbox" data-toggle-auto-dl ${localStorage.getItem("cutvelo_auto_dl_campaign") === "1" ? "checked" : ""}>
-            <span><strong>Auto-Download Campaign Footage</strong> <span class="muted">(auto-pull Frame.io / Drive links when opening campaigns)</span></span>
+            <span><strong>Auto-Grab Campaign Footage</strong> <span class="muted">(Frame.io / Drive / MP4)</span></span>
           </label>
           <div style="display:flex;gap:8px">
-            <button type="button" class="btn btn-primary btn-xs" data-pull-camp-footage="${esc(d.id)}" data-camp-title="${esc(d.title || "")}">⬇ Pull Footage to Studio</button>
+            <button type="button" class="btn btn-primary btn-xs" data-pull-camp-footage="${esc(d.id)}" data-camp-title="${esc(d.title || "")}">⬇ Grab Footage to Studio</button>
             <button type="button" class="btn btn-secondary btn-xs" data-go-studio>Open Studio</button>
           </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <input type="url" class="field-input" id="camp-brief-url-${esc(d.id)}" placeholder="Paste campaign Google Doc, Drive folder, Notion, or Frame.io link…" style="flex:1;min-width:220px">
+          <button type="button" class="btn btn-primary btn-xs" data-grab-brief-url="${esc(d.id)}">Grab Files &amp; Rules</button>
+          <label class="btn btn-secondary btn-xs" style="cursor:pointer;display:inline-flex;align-items:center">
+            Upload PDF/TXT
+            <input type="file" accept=".pdf,.txt,.md,text/plain,application/pdf" data-upload-camp-doc="${esc(d.id)}" hidden>
+          </label>
         </div>
         <div id="camp-pull-status-${esc(d.id)}" class="muted" style="font-size:12px;margin-top:6px" hidden></div>
       </div>
       ${d.description ? `<p style="font-size:13px;color:var(--text-muted);white-space:pre-wrap">${esc(d.description)}</p>` : ""}
       ${mediaLinks.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Public Requirements</h3><ul style="margin:6px 0 0 18px;color:var(--text-muted);font-size:12.5px">${mediaLinks.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>` : ""}
-      ${files.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Campaign Assets &amp; Footage</h3><div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">${files.map((f) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${esc(f.label || f.url)} ↗</a><button type="button" class="btn btn-secondary btn-xs" data-import-footage="${esc(f.url)}" data-camp-id="${esc(d.id)}">Import to Studio</button></div>`).join("")}</div></div>` : ""}
+      ${files.length ? `<div class="panel-card" style="background:var(--surface-alt)"><h3>Campaign Assets &amp; Footage (${files.length})</h3><div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">${files.map((f) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:70%">${esc(f.label || f.url)} ↗</a><button type="button" class="btn btn-primary btn-xs" data-import-footage="${esc(f.url)}" data-camp-id="${esc(d.id)}">Grab to Studio</button></div>`).join("")}</div></div>` : ""}
       <form data-save-camp-rules="${esc(d.id)}" style="margin-top:14px">
         <label class="field-label">Saved Campaign Rules &amp; Mandatory Hashtags / @Handles</label>
         <textarea class="field-textarea" name="rules_text" rows="5" placeholder="Paste full campaign rules, mandatory hashtags (#mrbeastpartner), @handles (@tastebuds), forbidden words…">${esc(rulesText)}</textarea>
@@ -3207,6 +3236,40 @@
         return;
       }
 
+      const grabBriefBtn = e.target.closest("[data-grab-brief-url]");
+      if (grabBriefBtn) {
+        const cid = grabBriefBtn.dataset.grabBriefUrl;
+        const inp = $(`camp-brief-url-${cid}`);
+        const url = (inp?.value || "").trim();
+        if (!url) { toast("Paste a Google Doc, Drive folder, Notion, or Frame.io link first.", true); return; }
+        grabBriefBtn.disabled = true;
+        const stEl = $(`camp-pull-status-${cid}`);
+        if (stEl) { stEl.textContent = "Grabbing files & rules from link…"; stEl.style.color = "var(--accent)"; stEl.hidden = false; }
+        try {
+          const res = await apiFetch(`/api/campaigns/${encodeURIComponent(cid)}/import-brief`, {
+            method: "POST",
+            body: { url, replace: false },
+          });
+          const [detail, filesRes] = await Promise.all([
+            apiFetch(`/api/campaigns/${encodeURIComponent(cid)}`),
+            apiFetch(`/api/campaigns/${encodeURIComponent(cid)}/files`).catch(() => ({ files: res.files || [] })),
+          ]);
+          const merged = mergeCampaignFiles(res.files || [], filesRes?.files || []);
+          if ($("modal-campaign")?.open) {
+            $("camp-modal-body").innerHTML = renderCampaignDetailHtml(detail, merged);
+          } else if (state.campMode === "pinned") {
+            $("pinned-detail-box").innerHTML = `<div class="panel-card">${renderCampaignDetailHtml(detail, merged)}</div>`;
+          }
+          toast(`Grabbed ${merged.length} file(s) & rules!`);
+        } catch (err) {
+          if (stEl) { stEl.textContent = err.message || "Could not grab link"; stEl.style.color = "var(--danger)"; stEl.hidden = false; }
+          toast(err.message || "Could not grab link", true);
+        } finally {
+          grabBriefBtn.disabled = false;
+        }
+        return;
+      }
+
       // Campaigns interactions
       const openCamp = e.target.closest("[data-open-camp]");
       if (openCamp) {
@@ -3214,13 +3277,16 @@
         if (!cid) return;
         $("modal-alerts").close();
         $("camp-modal-title").textContent = "Loading brief…";
-        $("camp-modal-body").innerHTML = `<p class="muted">Fetching campaign details…</p>`;
+        $("camp-modal-body").innerHTML = `<p class="muted">Fetching campaign details &amp; files…</p>`;
         $("modal-campaign").showModal();
         try {
-          const detail = await apiFetch(`/api/campaigns/${encodeURIComponent(cid)}`);
+          const [detail, filesRes] = await Promise.all([
+            apiFetch(`/api/campaigns/${encodeURIComponent(cid)}`),
+            apiFetch(`/api/campaigns/${encodeURIComponent(cid)}/files`).catch(() => ({ files: [] })),
+          ]);
           const title = detail.data?.title || "Campaign Details";
           $("camp-modal-title").textContent = title;
-          $("camp-modal-body").innerHTML = renderCampaignDetailHtml(detail);
+          $("camp-modal-body").innerHTML = renderCampaignDetailHtml(detail, filesRes?.files || []);
           if (localStorage.getItem("cutvelo_auto_dl_campaign") === "1") {
             pullCampaignFootage(cid, title, true);
           }
@@ -3393,6 +3459,36 @@
   }
 
   // ---------- Init ----------
+  document.addEventListener("change", async (e) => {
+    const docInp = e.target.closest("[data-upload-camp-doc]");
+    if (!docInp || !docInp.files?.[0]) return;
+    const cid = docInp.dataset.uploadCampDoc;
+    const file = docInp.files[0];
+    const stEl = $(`camp-pull-status-${cid}`);
+    if (stEl) { stEl.textContent = `Extracting rules & files from ${file.name}…`; stEl.style.color = "var(--accent)"; stEl.hidden = false; }
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await apiFetch(`/api/campaigns/${encodeURIComponent(cid)}/document`, { method: "POST", body: fd });
+      const [detail, filesRes] = await Promise.all([
+        apiFetch(`/api/campaigns/${encodeURIComponent(cid)}`),
+        apiFetch(`/api/campaigns/${encodeURIComponent(cid)}/files`).catch(() => ({ files: res.files || [] })),
+      ]);
+      const merged = mergeCampaignFiles(res.files || [], filesRes?.files || []);
+      if ($("modal-campaign")?.open) {
+        $("camp-modal-body").innerHTML = renderCampaignDetailHtml(detail, merged);
+      } else if (state.campMode === "pinned") {
+        $("pinned-detail-box").innerHTML = `<div class="panel-card">${renderCampaignDetailHtml(detail, merged)}</div>`;
+      }
+      toast(`Extracted ${merged.length} file(s) & rules from ${file.name}!`);
+    } catch (err) {
+      if (stEl) { stEl.textContent = err.message || "Could not read file"; stEl.style.color = "var(--danger)"; stEl.hidden = false; }
+      toast(err.message || "Could not read file", true);
+    } finally {
+      docInp.value = "";
+    }
+  });
+
   const _autoPulledCampaigns = new Set();
   async function pullCampaignFootage(campId, campTitle, isAuto = false) {
     if (!campId) return;
@@ -3407,30 +3503,49 @@
     };
     showSt("Discovering Frame.io / Drive / YouTube campaign footage…");
     try {
-      const res = await apiFetch(`/api/campaigns/${encodeURIComponent(campId)}/sources`);
-      const list = (res.sources || []).filter((s) => s.downloadable && s.url);
-      if (!list.length) {
-        if (!isAuto) showSt("No direct footage link found in this campaign brief yet.", true);
+      // Check live crawled /files first (matches iOS), then fall back to saved /sources
+      const filesRes = await apiFetch(`/api/campaigns/${encodeURIComponent(campId)}/files`).catch(() => ({ files: [] }));
+      const crawled = (filesRes.files || []).filter((f) => f && f.url && f.importable !== false);
+      let bestUrl = "";
+      let bestTitle = campTitle || "campaign footage";
+      if (crawled.length) {
+        const pick =
+          crawled.find((f) => f.kind === "frameio") ||
+          crawled.find((f) => f.kind === "drive") ||
+          crawled.find((f) => f.kind === "youtube") ||
+          crawled[0];
+        bestUrl = pick.url;
+        bestTitle = pick.label || bestTitle;
+      } else {
+        const res = await apiFetch(`/api/campaigns/${encodeURIComponent(campId)}/sources`).catch(() => ({ sources: [] }));
+        const list = (res.sources || []).filter((s) => s.downloadable && s.url);
+        if (list.length) {
+          const best = list.find((s) => s.kind === "frameio_share") || list[0];
+          bestUrl = best.url;
+          bestTitle = best.title || bestTitle;
+        }
+      }
+      if (!bestUrl) {
+        if (!isAuto) showSt("No direct footage link yet — paste the campaign's Drive/Doc/Frame.io link above and click Grab Files & Rules.", true);
         else if (stEl) stEl.hidden = true;
         return;
       }
-      const best = list.find((s) => s.kind === "frameio_share") || list[0];
       _autoPulledCampaigns.add(campId);
-      showSt(`Downloading "${best.title || campTitle || "campaign footage"}" into Studio…`);
+      showSt(`Downloading "${bestTitle}" into Studio…`);
       const imp = await apiFetch("/api/studio/sources/import-url", {
         method: "POST",
-        body: { url: best.url, campaign_id: campId, auto_find: true },
+        body: { url: bestUrl, campaign_id: campId, auto_find: true },
       });
       state.selectedSourceId = imp.id || imp.source_id || state.selectedSourceId;
-      showSt("✓ Pulled into Studio! Transcribing & finding hooks in the background.");
-      toast(`Pulled "${campTitle || "campaign"}" footage into Studio!`);
+      showSt("✓ Grabbed into Studio! Transcribing & finding clips in the background.");
+      toast(`Grabbed "${bestTitle}" into Studio!`);
       loadAndRenderStudio(true);
     } catch (err) {
       if (String(err.message || "").toLowerCase().includes("already in clip studio")) {
         showSt("✓ Footage is already loaded in Studio.");
       } else if (!isAuto) {
-        showSt(err.message || "Could not pull campaign footage", true);
-        toast(err.message || "Could not pull campaign footage", true);
+        showSt(err.message || "Could not grab campaign footage", true);
+        toast(err.message || "Could not grab campaign footage", true);
       }
     }
   }
