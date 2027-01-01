@@ -713,17 +713,53 @@ def _scan_full_timeline_for_subject(
         return empty
 
     low_ram = _is_low_ram_scan()
-    max_scan = 16 if low_ram else 24
-    min_scan = 8 if low_ram else 10
-    n_frames = min(max_scan, max(min_scan, int(duration // (8.0 if low_ram else 5.0))))
+    max_scan = 18 if low_ram else 36
+    min_scan = 8 if low_ram else 12
+    total_budget = min(max_scan, max(min_scan, int(duration // (7.0 if low_ram else 4.0))))
+
+    # Hybrid Peak-Anchored Sampling:
+    # ~75% uniform timeline coverage + up to ~25% top audio/reaction peaks sitting in gaps between uniform ticks,
+    # so even on 40-60 min videos a quick 3-second laugh/reaction/twist between uniform intervals gets caught!
+    raw_peaks = list((audio_energy or {}).get("peaks") or []) if isinstance(audio_energy, dict) else []
+    peak_budget = min(4 if low_ram else 9, max(0, total_budget // 4)) if (raw_peaks and duration >= 30.0) else 0
+    uniform_n = max(min_scan, total_budget - peak_budget)
+
     pad = min(2.0, duration * 0.03)
     usable = max(1.0, duration - 2.0 * pad)
-    step = usable / max(1, n_frames - 1) if n_frames > 1 else usable
+    step = usable / max(1, uniform_n - 1) if uniform_n > 1 else usable
+
+    chosen_times: list[float] = [
+        round(min(duration - 0.4, max(0.2, pad + i * step)), 2)
+        for i in range(uniform_n)
+    ]
+
+    if peak_budget > 0:
+        min_gap = max(2.5, step * 0.30)
+        sorted_peaks = sorted(
+            (
+                (float(p.get("energy") or p.get("score") or p.get("level") or 1.0), float(p.get("time") or 0.0))
+                for p in raw_peaks
+                if isinstance(p, dict) and p.get("time") is not None
+            ),
+            key=lambda x: x[0],
+            reverse=True,
+        )
+        added_peaks = 0
+        for _, pt in sorted_peaks:
+            if added_peaks >= peak_budget:
+                break
+            if pt < pad or pt > duration - pad:
+                continue
+            if all(abs(pt - ct) >= min_gap for ct in chosen_times):
+                chosen_times.append(round(pt, 2))
+                added_peaks += 1
+
+    chosen_times = sorted(dict.fromkeys(chosen_times))[:max_scan]
+    n_frames = len(chosen_times)
 
     scan_specs: list[dict] = []
     frame_map: dict[str, dict] = {}
-    for i in range(n_frames):
-        t = round(min(duration - 0.4, max(0.2, pad + i * step)), 2)
+    for i, t in enumerate(chosen_times):
         fid = f"S{i + 1}"
         spec = {"time": t, "tag": f"{fid} {_fmt_mmss(t)}", "frame_id": fid}
         scan_specs.append(spec)
@@ -735,7 +771,7 @@ def _scan_full_timeline_for_subject(
     sheets = _build_candidate_contact_sheets(
         video_path,
         scan_specs,
-        per_sheet=16 if low_ram else 12,
+        per_sheet=12,
         max_frames=max_scan,
     )
     if not sheets:
@@ -1172,21 +1208,38 @@ def run_prompt_co_director(
 
         if candidates:
             low_ram_s2 = _is_low_ram_scan()
-            use_3_frames = (strict_person_focus or bool(person_scan.get("windows"))) and not low_ram_s2
+            s2_max_frames = 20 if low_ram_s2 else 36
             for idx, cand in enumerate(candidates[:8], start=1):
                 cs, ce = float(cand["start"]), float(cand["end"])
                 cdur = max(2.0, ce - cs)
-                t_open = min(ce - 0.3, cs + min(1.0, cdur * 0.15))
-                t_mid = min(ce - 0.3, cs + cdur * 0.50)
-                t_peak = min(ce - 0.3, cs + cdur * (0.85 if use_3_frames else 0.65))
-                frame_specs.append({"time": t_open, "tag": f"C{idx}A {_fmt_mmss(t_open)}"})
-                if use_3_frames and len(frame_specs) + 2 <= 24:
-                    frame_specs.append({"time": t_mid, "tag": f"C{idx}M {_fmt_mmss(t_mid)}"})
-                    frame_specs.append({"time": t_peak, "tag": f"C{idx}B {_fmt_mmss(t_peak)}"})
-                    frame_lbl = f"C{idx}A (open), C{idx}M (mid), C{idx}B (close)"
+                rem = s2_max_frames - len(frame_specs)
+                if not low_ram_s2 and idx <= 6 and rem >= 5:
+                    # 5-frame dense micro-zoom (10%, 30%, 50%, 70%, 90%) catches 3s middle reactions, twists & cutaways!
+                    pts = [
+                        (f"C{idx}A", min(ce - 0.25, cs + min(1.0, cdur * 0.10)), "open"),
+                        (f"C{idx}_2", min(ce - 0.25, cs + cdur * 0.30), "30%"),
+                        (f"C{idx}M", min(ce - 0.25, cs + cdur * 0.50), "mid"),
+                        (f"C{idx}_4", min(ce - 0.25, cs + cdur * 0.70), "70%"),
+                        (f"C{idx}B", min(ce - 0.25, cs + cdur * 0.90), "close"),
+                    ]
+                elif rem >= 3:
+                    # 3-frame open/mid/close (even on Render 512MB so middle reactions aren't blind!)
+                    pts = [
+                        (f"C{idx}A", min(ce - 0.25, cs + min(1.0, cdur * 0.15)), "open"),
+                        (f"C{idx}M", min(ce - 0.25, cs + cdur * 0.50), "mid"),
+                        (f"C{idx}B", min(ce - 0.25, cs + cdur * 0.85), "close"),
+                    ]
+                elif rem >= 2:
+                    pts = [
+                        (f"C{idx}A", min(ce - 0.25, cs + min(1.0, cdur * 0.15)), "open"),
+                        (f"C{idx}B", min(ce - 0.25, cs + cdur * 0.70), "payoff"),
+                    ]
                 else:
-                    frame_specs.append({"time": t_peak, "tag": f"C{idx}B {_fmt_mmss(t_peak)}"})
-                    frame_lbl = f"C{idx}A (open), C{idx}B (payoff)"
+                    pts = []
+
+                for tag_id, t_pt, _ in pts:
+                    frame_specs.append({"time": round(t_pt, 2), "tag": f"{tag_id} {_fmt_mmss(t_pt)}"})
+                frame_lbl = ", ".join(f"{tag_id} ({lbl} {_fmt_mmss(t_pt)})" for tag_id, t_pt, lbl in pts) if pts else "dialogue only"
                 excerpt = _excerpt_for_window(cues, cs, ce, max_chars=420)
                 pf_tag = (
                     f"  [PERSON FINDER VERIFIED ({cand.get('person_prominence') or 'main'}): {cand.get('visual_match_note') or 'Subject visible on screen'}]\n"
@@ -1203,16 +1256,19 @@ def run_prompt_co_director(
                     f"  Dialogue: \"{excerpt}\""
                 )
         else:
+            s2_max_frames = 20 if _is_low_ram_scan() else 36
             for win in visual_only_windows[:10]:
                 cid = win["cand_id"]
                 ws, we = float(win["start"]), float(win["end"])
-                mid = ws + (we - ws) * 0.45
-                frame_specs.append({"time": mid, "tag": f"C{cid} {_fmt_mmss(mid)}"})
+                wdur = max(2.0, we - ws)
+                t1, t2 = ws + wdur * 0.25, ws + wdur * 0.72
+                frame_specs.append({"time": round(t1, 2), "tag": f"C{cid}A {_fmt_mmss(t1)}"})
+                frame_specs.append({"time": round(t2, 2), "tag": f"C{cid}B {_fmt_mmss(t2)}"})
                 manifest_blocks.append(
-                    f"VISUAL WINDOW C{cid}: [{ws:.1f}s - {we:.1f}s] ({we - ws:.1f}s, {_fmt_mmss(ws)}-{_fmt_mmss(we)}) | Frame: C{cid}"
+                    f"VISUAL WINDOW C{cid}: [{ws:.1f}s - {we:.1f}s] ({wdur:.1f}s, {_fmt_mmss(ws)}-{_fmt_mmss(we)}) | Frames: C{cid}A (early), C{cid}B (payoff)"
                 )
 
-        sheets = _build_candidate_contact_sheets(video_path, frame_specs, per_sheet=12, max_frames=24)
+        sheets = _build_candidate_contact_sheets(video_path, frame_specs, per_sheet=12, max_frames=s2_max_frames)
         has_scout_vref = bool(sheets) and isinstance(scout_visual_sheet, dict) and bool(scout_visual_sheet.get("b64"))
         stage2_images = ([scout_visual_sheet] + sheets) if has_scout_vref else sheets
         scout_vref_note = (
