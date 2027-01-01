@@ -1,0 +1,99 @@
+name: CutVelo Smoke Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-cloud.txt
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install FFmpeg & fonts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: pip install -r requirements-cloud.txt
+
+      - name: Syntax check all Python & JS files
+        run: |
+          python -m py_compile *.py
+          for f in static/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: Verify no leftover Relay assets
+        run: |
+          test ! -e static/relay-logo.png
+          test ! -e static/relay.ico
+          test -f static/cutvelo-logo.png
+          test -f static/cutvelo.ico
+          ! find static -iname "relay.*" -o -iname "relay-logo*" | grep -q .
+
+      - name: Verify app boot, FFmpeg health, and non-empty media encode
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          import media_tools
+          from app import create_app
+
+          mt = media_tools.check_media_tools(force=True)
+          assert mt["ok"], f"FFmpeg/FFprobe check failed: {mt}"
+
+          with tempfile.TemporaryDirectory() as tmp:
+              td = Path(tmp)
+              app = create_app(directory=td / "data")
+              c = app.test_client()
+
+              r_health = c.get("/api/health", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+              assert r_health.status_code == 200 and r_health.get_json().get("ffmpeg_ok") is True, r_health.get_data(as_text=True)
+
+              r_state = c.get("/api/state", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+              assert r_state.status_code == 200 and r_state.get_json().get("csrf"), r_state.status_code
+
+              r_studio = c.get("/api/studio", environ_base={"REMOTE_ADDR": "127.0.0.1"})
+              assert r_studio.status_code == 200, r_studio.status_code
+
+              # Verify non-empty vertical media render using active filter_complex flag
+              fc = td / "smoke.txt"
+              fc.write_text("[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1[out]", encoding="utf-8")
+              out_mp4 = td / "smoke.mp4"
+              subprocess.run(
+                  [
+                      "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                      "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=1.0",
+                      "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+                      media_tools.filter_complex_script_flag(), str(fc),
+                      "-map", "[out]", "-map", "1:a:0",
+                      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                      "-c:a", "aac", "-movflags", "+faststart", str(out_mp4),
+                  ],
+                  check=True,
+              )
+              assert out_mp4.is_file() and out_mp4.stat().st_size > 10_000, out_mp4.stat().st_size
+              probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(out_mp4)], text=True))
+              types = {s["codec_type"] for s in probe.get("streams", [])}
+              assert {"video", "audio"}.issubset(types), types
+              print("CI_SMOKE_TEST_PASS:", mt["version"], out_mp4.stat().st_size, "bytes")
+          PY

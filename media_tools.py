@@ -42,3 +42,41 @@ def filter_complex_script_flag(ffmpeg_bin: str = "ffmpeg") -> str:
     except Exception:
         _FC_SCRIPT_FLAG = "-filter_complex_script"
     return _FC_SCRIPT_FLAG
+
+
+_MEDIA_CHECK_CACHE = None
+
+
+def check_media_tools(force: bool = False) -> dict:
+    """Verify ffmpeg and ffprobe are installed and executable; cached per process."""
+    global _MEDIA_CHECK_CACHE
+    if _MEDIA_CHECK_CACHE is not None and not force:
+        return dict(_MEDIA_CHECK_CACHE)
+    ensure_media_tools()
+    import subprocess
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    ffmpeg_path = shutil.which("ffmpeg")
+    ffprobe_path = shutil.which("ffprobe")
+    version = ""
+    if ffmpeg_path:
+        try:
+            first_line = subprocess.check_output(
+                [ffmpeg_path, "-version"],
+                text=True,
+                stderr=subprocess.STDOUT,
+                timeout=6,
+                creationflags=flags,
+            ).splitlines()[0]
+            version = first_line.strip()[:120]
+        except Exception:
+            version = ""
+    ok = bool(ffmpeg_path and ffprobe_path and version)
+    res = {
+        "ok": ok,
+        "ffmpeg": bool(ffmpeg_path),
+        "ffprobe": bool(ffprobe_path),
+        "version": version,
+        "filter_complex_flag": filter_complex_script_flag(ffmpeg_path or "ffmpeg") if ffmpeg_path else "",
+    }
+    _MEDIA_CHECK_CACHE = res
+    return dict(res)

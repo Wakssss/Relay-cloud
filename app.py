@@ -1082,7 +1082,9 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         if fn and now_ts - last_health_schedule_ts[0] >= 20.0:
             last_health_schedule_ts[0] = now_ts
             pool.submit(fn)
-        return jsonify(ok=True, service="cutvelo-studio")
+        from media_tools import check_media_tools
+        mt = check_media_tools()
+        return jsonify(ok=True, service="cutvelo-studio", ffmpeg_ok=mt["ok"], ffmpeg_version=mt["version"])
 
     def _is_clip_posted(clip):
         st = str((clip or {}).get("state") or "").lower()
