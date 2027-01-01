@@ -1213,16 +1213,13 @@ def run_prompt_co_director(
                 )
 
         sheets = _build_candidate_contact_sheets(video_path, frame_specs, per_sheet=12, max_frames=24)
-        stage2_images = (
-            ([scout_visual_sheet] + sheets)
-            if (isinstance(scout_visual_sheet, dict) and scout_visual_sheet.get("b64"))
-            else sheets
-        )
+        has_scout_vref = bool(sheets) and isinstance(scout_visual_sheet, dict) and bool(scout_visual_sheet.get("b64"))
+        stage2_images = ([scout_visual_sheet] + sheets) if has_scout_vref else sheets
         scout_vref_note = (
             f"SCOUT VISUAL REFERENCE GROUNDING: The FIRST image attached (`SCOUT VISUAL REFERENCE SHEET`: REF1..REF{scout_visual_sheet.get('ref_count', 4)}) "
             f"shows REAL retrieved viral clip thumbnails for '{scout_visual_sheet.get('query', '')}'. "
             "Use those REF frames to visually verify who/what the user asked for AND to match the visual framing/hook energy of top outliers (never pick REF frames as timestamps — only pick from CANDIDATES C1..C8).\n"
-            if (isinstance(scout_visual_sheet, dict) and scout_visual_sheet.get("b64"))
+            if has_scout_vref
             else ""
         )
         w = int((video_info or {}).get("width") or 1920)

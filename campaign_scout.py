@@ -1105,7 +1105,7 @@ def build_scout_visual_reference_sheet(
     import time
     from io import BytesIO
     from pathlib import Path
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageOps
 
     if not isinstance(scout_refs, dict):
         return None
@@ -1171,7 +1171,7 @@ def build_scout_visual_reference_sheet(
     ref_titles: list[str] = []
 
     for idx, (item, im) in enumerate(downloaded, start=1):
-        resized = im.resize((tw, th), Image.Resampling.BILINEAR)
+        resized = ImageOps.fit(im, (tw, th), method=Image.Resampling.BILINEAR, centering=(0.5, 0.25))
         gx, gy = ((idx - 1) % cols) * tw, ((idx - 1) // cols) * th
         canvas.paste(resized, (gx, gy))
         chan = str(item.get("channel") or "").strip()[:18]
