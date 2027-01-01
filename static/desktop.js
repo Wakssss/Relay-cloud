@@ -956,6 +956,7 @@
       else if (raw.includes("inspect")) { key = "inspect"; label = "Preparing…"; est = 6; }
       else if (raw.includes("transcrib") || raw.includes("whisper")) { key = "transcribe"; label = "Transcribing…"; est = Math.max(10, Math.min(80, Math.round((dur || 180) * 0.07))); }
       else if (raw.includes("scout")) { key = "scout"; label = "Researching…"; est = 5; }
+      else if (raw.includes("person finder")) { key = "person_scan"; label = "Scanning video for subject…"; est = 14; }
       else if (raw.includes("groq") || raw.includes("hunt") || raw.includes("scan")) { key = "groq"; label = "Finding clips…"; est = 14; }
       else if (raw.includes("gemini") || raw.includes("frame")) { key = "gemini"; label = "Building hooks…"; est = 20; }
       else {
