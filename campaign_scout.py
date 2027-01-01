@@ -992,6 +992,8 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
                 "term_hits": term_hits,
                 "channel": str(it.get("channel") or "").strip()[:60],
                 "url": str(it.get("url") or "").strip(),
+                "thumbnail": str(it.get("thumbnail") or "").strip(),
+                "thumbnail_fallbacks": list(it.get("thumbnail_fallbacks") or [])[:2],
             },
         ))
 
@@ -1043,6 +1045,163 @@ def scout_viral_references(query="", campaign=None, filename="", limit=10):
         oldest = min(_SCOUT_REF_CACHE, key=lambda k: _SCOUT_REF_CACHE[k][0])
         _SCOUT_REF_CACHE.pop(oldest, None)
     return payload
+
+
+_SCOUT_VISUAL_CACHE: dict[str, tuple[float, dict]] = {}
+_SCOUT_VISUAL_TTL = 24 * 3600
+
+
+def _download_reference_thumb(item: dict, timeout: float = 4.5):
+    """Download a single Scout reference thumbnail (trying primary + fallback URLs) and return PIL RGB Image."""
+    from io import BytesIO
+    from PIL import Image
+
+    urls: list[str] = []
+    if item.get("thumbnail"):
+        urls.append(str(item["thumbnail"]).strip())
+    for fb in (item.get("thumbnail_fallbacks") or []):
+        if fb and str(fb).strip() not in urls:
+            urls.append(str(fb).strip())
+    # Derive standard YouTube hqdefault fallback from watch/shorts URL if thumbnail missing
+    raw_url = str(item.get("url") or "")
+    m_yt = re.search(r"(?:v=|/shorts/|youtu\.be/)([A-Za-z0-9_-]{11})", raw_url)
+    if m_yt:
+        vid = m_yt.group(1)
+        for cand_u in (f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg", f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"):
+            if cand_u not in urls:
+                urls.append(cand_u)
+
+    for u in urls[:3]:
+        if not u.startswith(("https://", "http://")):
+            continue
+        try:
+            r = requests.get(u, headers={"User-Agent": BROWSER_UA}, timeout=timeout)
+            if r.status_code != 200 or len(r.content) < 1200 or len(r.content) > 2_500_000:
+                continue
+            with Image.open(BytesIO(r.content)) as im:
+                rgb = im.convert("RGB")
+                if rgb.width >= 120 and rgb.height >= 90:
+                    return rgb
+        except Exception:
+            continue
+    return None
+
+
+def build_scout_visual_reference_sheet(
+    scout_refs: dict | None,
+    *,
+    query: str = "",
+    max_refs: int = 4,
+    cache_dir: str | None = None,
+) -> dict | None:
+    """Retrieve real thumbnails from top matched Scout viral clips and stitch them into a compact
+    2x2 visual grounding sheet for Gemini Vision (entity face/appearance + viral framing reference).
+
+    Returns dict {"label", "mime_type", "b64", "ref_count", "ref_titles", "query"} or None.
+    """
+    import base64
+    import hashlib
+    import math
+    import time
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image, ImageDraw
+
+    if not isinstance(scout_refs, dict):
+        return None
+    q = str(query or scout_refs.get("query") or "").strip()
+    raw_items = list(scout_refs.get("items") or [])
+    if not raw_items:
+        return None
+
+    # Only ground visually on items that actually matched the query keywords
+    has_hit_field = any("term_hits" in it for it in raw_items if isinstance(it, dict))
+    matched = [
+        it for it in raw_items
+        if isinstance(it, dict) and (not has_hit_field or int(it.get("term_hits") or 0) > 0)
+    ]
+    if not matched:
+        return None
+
+    candidates = matched[: max(1, min(6, int(max_refs or 4))) + 2]
+    cache_sig = hashlib.sha1(
+        (q.lower() + "|" + "|".join(str(c.get("url") or c.get("title") or "") for c in candidates[:max_refs])).encode("utf-8")
+    ).hexdigest()[:16]
+
+    now = time.time()
+    cached = _SCOUT_VISUAL_CACHE.get(cache_sig)
+    if cached and (now - cached[0]) < _SCOUT_VISUAL_TTL:
+        return dict(cached[1])
+
+    disk_path = None
+    if cache_dir:
+        try:
+            cdir = Path(cache_dir)
+            cdir.mkdir(parents=True, exist_ok=True)
+            disk_path = cdir / f"scout_vref_{cache_sig}.json"
+            if disk_path.is_file() and (now - disk_path.stat().st_mtime) < _SCOUT_VISUAL_TTL:
+                loaded = json.loads(disk_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded.get("b64"):
+                    _SCOUT_VISUAL_CACHE[cache_sig] = (now, loaded)
+                    return dict(loaded)
+        except Exception:
+            disk_path = None
+
+    downloaded: list[tuple[dict, object]] = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [(item, pool.submit(_download_reference_thumb, item)) for item in candidates]
+        for item, fut in futs:
+            if len(downloaded) >= max_refs:
+                break
+            try:
+                im = fut.result(timeout=6.0)
+            except Exception:
+                im = None
+            if im is not None:
+                downloaded.append((item, im))
+
+    if not downloaded:
+        return None
+
+    tw, th = 240, 144
+    cols = 2
+    rows = max(1, math.ceil(len(downloaded) / cols))
+    canvas = Image.new("RGB", (cols * tw, rows * th), (11, 15, 13))
+    draw = ImageDraw.Draw(canvas)
+    ref_titles: list[str] = []
+
+    for idx, (item, im) in enumerate(downloaded, start=1):
+        resized = im.resize((tw, th), Image.Resampling.BILINEAR)
+        gx, gy = ((idx - 1) % cols) * tw, ((idx - 1) // cols) * th
+        canvas.paste(resized, (gx, gy))
+        chan = str(item.get("channel") or "").strip()[:18]
+        tag = f"REF{idx}" + (f" · {chan}" if chan else "")
+        draw.rectangle([gx + 3, gy + 3, gx + min(tw - 6, len(tag) * 7 + 14), gy + 22], fill=(0, 0, 0))
+        draw.text((gx + 7, gy + 6), tag[:28], fill=(255, 224, 102))
+        ref_titles.append(str(item.get("title") or "").strip()[:90])
+
+    buf = BytesIO()
+    canvas.save(buf, format="JPEG", quality=78)
+    result = {
+        "label": f"SCOUT VISUAL REFERENCE SHEET ({len(downloaded)} real retrieved viral clips for '{q}' — REF1..REF{len(downloaded)}):",
+        "mime_type": "image/jpeg",
+        "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+        "ref_count": len(downloaded),
+        "ref_titles": ref_titles,
+        "query": q,
+    }
+
+    _SCOUT_VISUAL_CACHE[cache_sig] = (now, result)
+    if len(_SCOUT_VISUAL_CACHE) > 32:
+        oldest = min(_SCOUT_VISUAL_CACHE, key=lambda k: _SCOUT_VISUAL_CACHE[k][0])
+        _SCOUT_VISUAL_CACHE.pop(oldest, None)
+    if disk_path is not None:
+        try:
+            disk_path.write_text(json.dumps(result), encoding="utf-8")
+        except Exception:
+            pass
+    return result
+
 
 
 

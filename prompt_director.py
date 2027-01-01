@@ -701,11 +701,13 @@ def _scan_full_timeline_for_subject(
     audio_energy: dict | None = None,
     excluded: list[dict] | None = None,
     max_windows: int = 6,
+    scout_visual_sheet: dict | None = None,
     progress_cb=None,
 ) -> dict:
     """Full-Timeline Person & Visual Subject Finder:
     Extracts 16-24 evenly spaced frames across the ENTIRE video into 1-2 compact contact sheets
-    and uses Gemini Vision to locate every timestamp where the requested person/subject is on screen."""
+    and uses Gemini Vision (grounded by real Scout reference thumbnails REF1..REF4 when available)
+    to locate every timestamp where the requested person/subject is on screen."""
     empty = {"windows": [], "scanned_frames": 0, "matched_frames": 0, "subject_name": ""}
     if not video_path or not Path(video_path).is_file() or duration < 10.0 or not gem_cfg.get("api_key"):
         return empty
@@ -739,14 +741,24 @@ def _scan_full_timeline_for_subject(
     if not sheets:
         return empty
 
+    vision_images = ([scout_visual_sheet] + sheets) if (isinstance(scout_visual_sheet, dict) and scout_visual_sheet.get("b64")) else sheets
+    visual_ref_note = (
+        f"VISUAL REFERENCE GROUNDING: The FIRST image attached (`SCOUT VISUAL REFERENCE SHEET`: REF1..REF{scout_visual_sheet.get('ref_count', 4)}) "
+        f"contains REAL retrieved thumbnails for '{scout_visual_sheet.get('query', '')}'. "
+        "Use those REF thumbnails to visually recognize the exact person/creator/character's face, look, and style when scanning S1..S" + str(n_frames) + "!\n"
+        if (isinstance(scout_visual_sheet, dict) and scout_visual_sheet.get("b64"))
+        else ""
+    )
+
     strict_focus = _prompt_wants_strict_person_focus(clean_prompt)
     scan_prompt = (
         "You are CutVelo's Full-Timeline Visual Subject & Person Finder.\n"
         f"USER PROMPT: \"{clean_prompt}\"\n"
         f"VIDEO LENGTH: {duration:.1f}s ({n_frames} evenly-spaced frames S1..S{n_frames} across the ENTIRE video).\n"
+        f"{visual_ref_note}"
         f"{(scout_research_block + chr(10)) if scout_research_block else ''}\n"
         "TASK:\n"
-        "Inspect EVERY numbered frame (S1..S" + str(n_frames) + ") in the contact sheet(s) above.\n"
+        "Inspect EVERY numbered frame (S1..S" + str(n_frames) + ") in the user's video contact sheet(s) above (do NOT return REF tags, only S1..S" + str(n_frames) + ").\n"
         "Find EVERY frame where the specific person, creator, character, reaction, or visual subject requested by the user is CLEARLY VISIBLE on screen.\n"
         + (
             "The user specifically wants the clip to MOSTLY/ONLY include this person/subject — tag `solo` when they are alone or dominant in frame, "
@@ -769,7 +781,7 @@ def _scan_full_timeline_for_subject(
             gem_cfg["api_key"],
             gem_cfg["model"],
             scan_prompt,
-            image_parts=sheets,
+            image_parts=vision_images,
             timeout=50,
         )
     except Exception:
@@ -822,25 +834,38 @@ def _scan_full_timeline_for_subject(
 
 
 def _build_scout_research_block(scout_refs: dict | None, scout_query: str) -> str:
-    """Build a compact Scout research block with real matching viral titles & channels for Groq + Gemini Vision."""
+    """Build a compact grounded Scout research block with real matching viral outliers & extracted style rules."""
     if not isinstance(scout_refs, dict):
         return ""
     raw_items = list(scout_refs.get("items") or [])
     # Never pollute Gemini/Groq with off-topic trending Shorts that matched zero query keywords
     has_hit_field = any("term_hits" in it for it in raw_items if isinstance(it, dict))
     items = [it for it in raw_items if isinstance(it, dict) and (not has_hit_field or int(it.get("term_hits") or 0) > 0)]
-    summary = ((scout_refs.get("playbook") or {}).get("summary") or "").strip() if items else ""
     if not items:
         return ""
-    lines = [f"INSPIRATION SCOUT RESEARCH FOR \"{scout_query or scout_refs.get('query', '')}\":"]
+    playbook = scout_refs.get("playbook") if isinstance(scout_refs.get("playbook"), dict) else {}
+    patterns = list(scout_refs.get("patterns") or [])
+    lines = [f"INSPIRATION SCOUT GROUNDED REFERENCES FOR \"{scout_query or scout_refs.get('query', '')}\":"]
     for it in items[:6]:
         title = str(it.get("title") or "").strip()
         chan = str(it.get("channel") or "").strip()
         views = str(it.get("views") or "").strip()
+        dur_s = f"{int(round(float(it['duration_sec'])))}s" if it.get("duration_sec") else ""
         if not title:
             continue
-        meta = " | ".join(p for p in (chan, views) if p)
+        meta = " | ".join(p for p in (chan, views, dur_s) if p)
         lines.append(f"  - {title}" + (f" ({meta})" if meta else ""))
+    angles = list(playbook.get("dominant_angles") or [])
+    if angles:
+        lines.append(f"  Extracted Winning Angles: {', '.join(str(a) for a in angles[:4])}")
+    db = playbook.get("duration_band") if isinstance(playbook.get("duration_band"), dict) else None
+    if db and db.get("median_sec"):
+        lines.append(f"  Extracted Niche Pacing: ~{int(round(db['median_sec']))}s median (range {int(round(db.get('p25_sec') or 15))}-{int(round(db.get('p75_sec') or 40))}s)")
+    if patterns:
+        pat_txt = "; ".join(str(p.get("label") or "").strip() for p in patterns[:3] if isinstance(p, dict) and p.get("label"))
+        if pat_txt:
+            lines.append(f"  Extracted Format Rules: {pat_txt}")
+    summary = str(playbook.get("summary") or "").strip()
     if summary:
         lines.append(f"  Playbook: {summary}")
     return "\n".join(lines)
@@ -860,10 +885,11 @@ def run_prompt_co_director(
     filename: str = "",
     scout_refs: dict | None = None,
     audio_energy: dict | None = None,
+    data_dir: str | Path | None = None,
     progress_cb=None,
 ) -> dict:
-    """Co-direct prompt-matched clips using Inspiration Scout + Groq (full-transcript story hunter) +
-    Gemini Vision (visual frame verifier + video-adaptive hook & render recipe architect)."""
+    """Co-direct prompt-matched clips using visually-grounded Inspiration Scout + Groq (full-transcript story hunter) +
+    Gemini Vision (full-timeline Person Finder + visual frame verifier + video-adaptive hook & render recipe architect)."""
     clean_prompt = " ".join(str(user_prompt or "").split()).strip()[:500]
     if not clean_prompt:
         raise ValueError("Describe the type of clip you want first.")
@@ -880,7 +906,7 @@ def run_prompt_co_director(
     prompt_scout_q = _build_prompt_scout_query(clean_prompt, filename=filename, campaign=campaign)
     if scout_refs is None:
         if callable(progress_cb) and prompt_scout_q:
-            progress_cb(41, f"Scout researching '{prompt_scout_q}' viral clips & keywords...")
+            progress_cb(41, f"Scout retrieving viral reference clips for '{prompt_scout_q}'...")
         try:
             from campaign_scout import scout_viral_references
             scout_refs = scout_viral_references(query=prompt_scout_q, campaign=None, filename="", limit=10)
@@ -890,6 +916,19 @@ def run_prompt_co_director(
             scout_refs = {"query": prompt_scout_q, "items": [], "playbook": {}, "prompt_block": ""}
 
     scout_research_block = _build_scout_research_block(scout_refs, prompt_scout_q)
+    scout_visual_sheet = None
+    if has_gemini and isinstance(scout_refs, dict) and scout_refs.get("items"):
+        try:
+            from campaign_scout import build_scout_visual_reference_sheet
+            scout_cache_dir = str(Path(data_dir) / "scout_cache") if data_dir else None
+            scout_visual_sheet = build_scout_visual_reference_sheet(
+                scout_refs,
+                query=prompt_scout_q,
+                max_refs=4,
+                cache_dir=scout_cache_dir,
+            )
+        except Exception:
+            scout_visual_sheet = None
     needs_visual_boost, missing_prompt_terms = _prompt_needs_visual_subject_check(clean_prompt, cues or [])
 
     base_profile = detect_content_profile(
@@ -1020,6 +1059,7 @@ def run_prompt_co_director(
             audio_energy=audio_energy,
             excluded=excluded,
             max_windows=max(6, clip_count * 2),
+            scout_visual_sheet=scout_visual_sheet,
             progress_cb=progress_cb,
         )
         scan_wins = list(person_scan.get("windows") or [])
@@ -1173,6 +1213,18 @@ def run_prompt_co_director(
                 )
 
         sheets = _build_candidate_contact_sheets(video_path, frame_specs, per_sheet=12, max_frames=24)
+        stage2_images = (
+            ([scout_visual_sheet] + sheets)
+            if (isinstance(scout_visual_sheet, dict) and scout_visual_sheet.get("b64"))
+            else sheets
+        )
+        scout_vref_note = (
+            f"SCOUT VISUAL REFERENCE GROUNDING: The FIRST image attached (`SCOUT VISUAL REFERENCE SHEET`: REF1..REF{scout_visual_sheet.get('ref_count', 4)}) "
+            f"shows REAL retrieved viral clip thumbnails for '{scout_visual_sheet.get('query', '')}'. "
+            "Use those REF frames to visually verify who/what the user asked for AND to match the visual framing/hook energy of top outliers (never pick REF frames as timestamps — only pick from CANDIDATES C1..C8).\n"
+            if (isinstance(scout_visual_sheet, dict) and scout_visual_sheet.get("b64"))
+            else ""
+        )
         w = int((video_info or {}).get("width") or 1920)
         h = int((video_info or {}).get("height") or 1080)
         camp_note = ""
@@ -1202,20 +1254,21 @@ def run_prompt_co_director(
         )
 
         gem_prompt = (
-            "You are CutVelo's Gemini Multimodal Co-Director collaborating with Groq & Inspiration Scout.\n"
-            "Inspiration Scout researched real viral clips for the user's keywords, Groq scanned the audio/timeline, "
+            "You are CutVelo's Gemini Multimodal Co-Director collaborating with Groq & visually-grounded Inspiration Scout.\n"
+            "Inspiration Scout retrieved real viral reference clips & thumbnails for the user's keywords, Groq scanned the audio/timeline, "
             "and we extracted real keyframes from the video.\n\n"
             f"USER CLIP PROMPT (PRIMARY GOAL): \"{clean_prompt}\"\n"
             f"VIDEO SPECS: {w}x{h}, total={duration:.1f}s, has_dialogue={has_speech}, detected_profile={profile['content_type']} "
             f"(target {profile['min_sec']:.0f}-{profile['max_sec']:.0f}s, sweet spot {profile['sweet_lo']:.0f}-{profile['sweet_hi']:.0f}s).\n"
             f"{camp_note}"
             f"{missing_note}"
+            f"{scout_vref_note}"
             f"{person_scan_note}"
             f"{(scout_research_block + chr(10)) if scout_research_block else ''}\n"
             "YOUR CO-DIRECTOR TASKS:\n"
             f"1. Visually inspect the keyframes + dialogue and pick the TOP {clip_count} DISTINCT non-overlapping clips that best match the user's prompt.\n"
             "   - MANDATORY VISUAL SUBJECT & REACTION CHECK: If the user asks for a specific person, creator, character, or their reactions "
-            "(e.g. 'mostly only include MrBeast', 'reactions from MrBeast', 'Kai Cenat laughing', etc.), use the Scout research + Person Finder tags + your visual recognition of the frames "
+            "(e.g. 'mostly only include MrBeast', 'reactions from MrBeast', 'Kai Cenat laughing', etc.), use the Scout visual reference thumbnails (REF1..REF4) + Person Finder tags + your visual recognition of the frames "
             "to VERIFY that the requested person/subject is actually on screen and reacting/performing what the user asked for. "
             "Strongly prefer candidates where the requested person & reaction are clearly visible over unrelated speakers or random clips!\n"
             f"{strict_focus_rule}"
@@ -1267,7 +1320,7 @@ def run_prompt_co_director(
                 gem_cfg["api_key"],
                 gem_cfg["model"],
                 gem_prompt,
-                image_parts=sheets if sheets else None,
+                image_parts=stage2_images if stage2_images else None,
                 timeout=65,
             )
             gem_label = f"Gemini Vision ({gem_cfg['model']})" if sheets else f"Gemini ({gem_cfg['model']})"
@@ -1512,6 +1565,7 @@ def run_prompt_co_director(
         "director_summary": director_summary,
         "scout_query": (scout_refs or {}).get("query") or prompt_scout_q,
         "scout_count": len((scout_refs or {}).get("items") or []),
+        "scout_visual_refs": int((scout_visual_sheet or {}).get("ref_count") or 0),
         "person_scan_frames": int(person_scan.get("scanned_frames") or 0),
         "person_scan_matches": int(person_scan.get("matched_frames") or 0),
         "person_scan_subject": str(person_scan.get("subject_name") or ""),

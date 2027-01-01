@@ -2680,6 +2680,7 @@ def install_studio(app, store, data, import_export, vault=None):
             excluded=excluded,
             filename=filename,
             audio_energy=energy,
+            data_dir=data,
             progress_cb=_on_director_progress,
         )
 
@@ -2731,6 +2732,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 "director_summary": co_result["director_summary"],
                 "scout_query": co_result.get("scout_query") or "",
                 "scout_count": int(co_result.get("scout_count") or 0),
+                "scout_visual_refs": int(co_result.get("scout_visual_refs") or 0),
                 "person_scan_frames": int(co_result.get("person_scan_frames") or 0),
                 "person_scan_matches": int(co_result.get("person_scan_matches") or 0),
                 "person_scan_subject": str(co_result.get("person_scan_subject") or ""),
