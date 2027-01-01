@@ -1170,13 +1170,15 @@ def render_pair(source, moment, folder, with_captions=True):
                 in_threads = ["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] if cloud else []
                 mux_cap = ["-max_muxing_queue_size", "128"] if cloud else []
                 fr = str(fps_override or quality['frame_rate'])
+                from media_tools import filter_complex_script_flag
+                fc_flag = filter_complex_script_flag()
                 cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *in_threads, "-ss", str(moment["start"]), "-i", source["video"], "-t", str(moment["end"]-moment["start"]),
-                       "-filter_complex_script", graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", fr, "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", *mux_cap, "-threads", threads]
+                       fc_flag, graph_file.name, "-map", "[out]", "-map", "0:a:0?", "-c:v", codec, *eff_extra, *rate_args, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-r", fr, "-c:a", "aac", "-b:a", quality['audio_bitrate'], "-ar", "48000", "-movflags", "+faststart", *mux_cap, "-threads", threads]
                 if source["info"]["audio"]:
                     cmd += ["-af", "alimiter=limit=0.89:level=false"]
                 if events or music:
                     # Insert additional inputs before filter options; exact file paths come only from the catalog.
-                    insert=cmd.index('-filter_complex_script');inputs=[]
+                    insert=cmd.index(fc_flag);inputs=[]
                     for e in events:inputs+=['-i',bank[e['sound_id']]['path']]
                     if music:inputs+=['-i',str(track_path(source,music,base_dir=folder.parent))]
                     cmd[insert:insert]=inputs

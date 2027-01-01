@@ -443,8 +443,9 @@ def apply_cold_open_to_file(
             cmd += ["-i", str(sfx_wav)]
         if badge_info:
             cmd += ["-loop", "1", "-t", f"{co_dur:.3f}", "-i", str(badge_png)]
+        from media_tools import filter_complex_script_flag
         cmd += [
-            "-filter_complex_script", str(fc_file),
+            filter_complex_script_flag(ffmpeg), str(fc_file),
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", preset, "-crf", crf,
             "-profile:v", "high", "-pix_fmt", "yuv420p",
