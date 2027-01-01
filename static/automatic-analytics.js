@@ -83,7 +83,7 @@ function buildVideoLineSvg(series,metricLabel,uid){
     const areaCoords=[`${xs[0].toFixed(1)},${yOf(0).toFixed(1)}`,...lineCoords,`${xs[pts.length-1].toFixed(1)},${yOf(0).toFixed(1)}`];
     add(svg,'polygon',{points:areaCoords.join(' '),fill:`url(#${gradId})`});
     if(splitArchive){
-      // Dashed rise from publish origin (0) to first Relay observation, solid line across live observations.
+      // Dashed rise from publish origin (0) to first CutVelo observation, solid line across live observations.
       add(svg,'line',{x1:xs[0].toFixed(1),y1:yOf(pts[0].value).toFixed(1),x2:xs[1].toFixed(1),y2:yOf(pts[1].value).toFixed(1),stroke:'#b9ed80','stroke-width':'2.4','stroke-dasharray':'5 4','stroke-opacity':'0.85'});
       if(pts.length>=3){
         add(svg,'polyline',{points:lineCoords.slice(1).join(' '),fill:'none',stroke:'#b9ed80','stroke-width':'3','stroke-linecap':'round','stroke-linejoin':'round'});

@@ -350,7 +350,7 @@ def _fetch_noisy_json(url):
     with requests.get(
         url,
         headers={
-            "User-Agent": "Relay/8 (public campaign reader)",
+            "User-Agent": "CutVelo/8 (public campaign reader)",
             "Accept": "application/json",
         },
         timeout=(5, 20),
@@ -507,7 +507,7 @@ def install_noisy(app, store, data_dir):
 
         with requests.get(
             mp3_url,
-            headers={"User-Agent": "Relay/8 (public campaign reader)"},
+            headers={"User-Agent": "CutVelo/8 (public campaign reader)"},
             timeout=(8, 45),
             stream=True,
             allow_redirects=False,

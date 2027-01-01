@@ -155,7 +155,7 @@ def run(command, cwd=None, timeout=600):
                     except subprocess.TimeoutExpired:process.kill();process.communicate()
                 raise
     except FileNotFoundError:
-        raise ValueError(f"Required local tool {command[0]} was not found. Restart Relay with the current launcher; install FFmpeg if it remains unavailable.") from None
+        raise ValueError(f"Required local tool {command[0]} was not found. Restart CutVelo with the current launcher; install FFmpeg if it remains unavailable.") from None
     check_render_cancelled()
     if result.returncode:
         raise ValueError("Local tool failed. " + result.stderr[-1200:])
@@ -1391,8 +1391,8 @@ def install_studio(app, store, data, import_export, vault=None):
     # Nothing external is retried on restart. Keep completed exports and feedback.
     for source in all_sources():
         if source["state"] in ("downloading","inspecting","transcribing","rendering","cancelling","analysing_music","automatic"):
-            if source.get('automatic_job'):source['automatic_job'].update(state='interrupted',phase='Relay closed during generation. Completed drafts remain available; start a new batch for unfinished work.')
-            source.update(state="interrupted", error="Relay closed during this task. Retry inspection, transcription or rendering; existing files remain.")
+            if source.get('automatic_job'):source['automatic_job'].update(state='interrupted',phase='CutVelo closed during generation. Completed drafts remain available; start a new batch for unfinished work.')
+            source.update(state="interrupted", error="CutVelo closed during this task. Retry inspection, transcription or rendering; existing files remain.")
             for export in source.get("exports",[]):
                 if export["state"] in ('rendering','cancelling'): export["state"] = "interrupted"
             lpr = source.get("last_prompt_run")
@@ -3592,7 +3592,7 @@ def install_studio(app, store, data, import_export, vault=None):
             if not entry:abort(404)
             if entry['state'] not in ('rendering','cancelling'):return jsonify(ok=True,state=entry['state'])
             control=active_renders.get((id,export_id))
-            if not control:raise ValueError('This render is not active in this Relay session. Refresh the page.')
+            if not control:raise ValueError('This render is not active in this CutVelo session. Refresh the page.')
             control['cancel'].set()
             future=control['future']
             if future is not None and future.cancel():
@@ -3731,7 +3731,7 @@ def install_studio(app, store, data, import_export, vault=None):
         exe=squidswift_executable()
         if not exe:raise ValueError('SquidSwift is not installed in its expected location. Install it for this Windows account first.')
         if not path.is_file():raise ValueError('The exported MP4 is missing. Render this moment again first.')
-        # Only a validated Relay export goes to the documented media-file argument.
+        # Only a validated CutVelo export goes to the documented media-file argument.
         # Do not use --insert: the owner controls their existing editor timeline.
         try:
             process=subprocess.Popen([str(exe),'--maximized',str(path.resolve())],cwd=exe.parent,
@@ -3743,7 +3743,7 @@ def install_studio(app, store, data, import_export, vault=None):
             source.setdefault('editor_handoffs',[]).append({'editor':'SquidSwift','export_id':export_id,'variant':variant,
                 'launched_at':datetime.now(timezone.utc).isoformat(),'pid':process.pid})
             save(source)
-        return jsonify(ok=True,message='Sent to SquidSwift. Export your finished edit as a new MP4, then import it into Relay’s video library. Nothing was posted.')
+        return jsonify(ok=True,message='Sent to SquidSwift. Export your finished edit as a new MP4, then import it into CutVelo’s video library. Nothing was posted.')
 
     @app.post("/api/studio/<id>/exports/<export_id>/<variant>/send")
     def send_to_library(id,export_id,variant):

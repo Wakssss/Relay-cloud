@@ -146,4 +146,4 @@ def chart_series(videos,histories,args,now=None):
         if points[-1]!=last:points.append(last)
     return {'metric':metric,'scope':scope,'video_count':len(members),'points':points,'sampled':sampled,
             'cohort_start':begin.isoformat() if begin else None,'cohort_end':end.isoformat() if end else None,
-            'measurement':'Cumulative counts observed by Relay. Weekly/monthly collections select videos by publication date in SAST; they are not views earned in that week/month. Videos with unknown publication dates are excluded from these collections. Totals carry each video’s last observed count forward. Gaps mean at least one video lacks a count. Coverage is limited to saved videos; this is not a full channel total.'}
+            'measurement':'Cumulative counts observed by CutVelo. Weekly/monthly collections select videos by publication date in SAST; they are not views earned in that week/month. Videos with unknown publication dates are excluded from these collections. Totals carry each video’s last observed count forward. Gaps mean at least one video lacks a count. Coverage is limited to saved videos; this is not a full channel total.'}

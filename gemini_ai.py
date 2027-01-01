@@ -1,4 +1,4 @@
-"""Optional Gemini AI assistant (BYOK). Relay works fully offline without this."""
+"""Optional Gemini AI assistant (BYOK). CutVelo works fully offline without this."""
 
 import json
 import os

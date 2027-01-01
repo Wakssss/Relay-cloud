@@ -278,7 +278,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
             or not cookie_ok
         ):
             return (
-                "Connection expired or browser did not match. Return to Relay and Connect again.",
+                "Connection expired or browser did not match. Return to CutVelo and Connect again.",
                 400,
             )
         if request.args.get("error") or not request.args.get("code"):
@@ -608,7 +608,7 @@ def install_connections(app, vault, store, publisher_factory, session=None):
     @routes.post('/api/connections/limits')
     def check_limits():
         publisher=publisher_factory(vault)
-        results={'youtube':{'remaining':None,'note':'Exact project quota is available in Google Cloud Console. Relay does not infer remaining quota from its own uploads.'}}
+        results={'youtube':{'remaining':None,'note':'Exact project quota is available in Google Cloud Console. CutVelo does not infer remaining quota from its own uploads.'}}
         if vault.get('instagram',{}).get('id'):
             try:results['instagram']=publisher.instagram_quota()
             except (ProviderError,requests.RequestException):results['instagram']={'remaining':None,'note':'Quota lookup unavailable. Publishing permission was not changed; remaining quota is unknown.'}

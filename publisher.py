@@ -522,7 +522,7 @@ class DirectPublisher:
             )
             if visibility != clip.get("visibility", "public"):
                 r.setdefault("warnings", []).append(
-                    "YouTube visibility differs from your request. Check Studio; Relay will not silently change it."
+                    "YouTube visibility differs from your request. Check Studio; CutVelo will not silently change it."
                 )
         else:
             r["state"] = "processing"
@@ -793,7 +793,7 @@ class DirectPublisher:
             if status == "FINISHED":
                 if r.get("stage") == "publishing":
                     raise ProviderError(
-                        "Instagram publish response was lost. Check the profile; Relay will not publish this container twice."
+                        "Instagram publish response was lost. Check the profile; CutVelo will not publish this container twice."
                     )
                 if not getattr(self, "permit", lambda: True)():
                     r.update(

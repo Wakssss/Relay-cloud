@@ -351,7 +351,7 @@ def apply_cold_open_to_file(
 
     use_sfx = str(sfx_style or "whoosh_snap").strip().lower() != "none"
 
-    with tempfile.TemporaryDirectory(prefix="relay_coldopen_") as tmp_s:
+    with tempfile.TemporaryDirectory(prefix="cutvelo_coldopen_") as tmp_s:
         tmp = Path(tmp_s)
         sfx_wav = None
         impact_offset = 0.0

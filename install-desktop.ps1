@@ -67,7 +67,9 @@ try {
     $sc = $wsh.CreateShortcut($lnkPath)
     $sc.TargetPath = Join-Path $installDir "start.cmd"
     $sc.WorkingDirectory = $installDir
-    $sc.Description = "CutVelo Local PC (Own RAM · 1080p/4K 60fps)"
+    $sc.Description = "CutVelo Local PC (Own RAM · 4K 60fps HDR)"
+    $icoPath = Join-Path $installDir "static\cutvelo.ico"
+    if (Test-Path $icoPath) { $sc.IconLocation = $icoPath }
     $sc.Save()
 } catch {
     Write-Host "  (Could not create Desktop shortcut automatically — you can run $installDir\start.cmd directly.)" -ForegroundColor Yellow

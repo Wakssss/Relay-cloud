@@ -73,7 +73,7 @@ class Store:
             return clip
 
     def claim_scheduled(self, id, now):
-        """Claim a due schedule once, including across Relay processes."""
+        """Claim a due schedule once, including across CutVelo processes."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT body FROM clips WHERE id=?", (id,)).fetchone()

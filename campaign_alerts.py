@@ -355,7 +355,7 @@ class CampaignAlertMonitor:
                     "push_devices": [
                         {
                             "platform": t.get("platform") or "unknown",
-                            "device_name": t.get("device_name") or "Relay Mobile",
+                            "device_name": t.get("device_name") or "CutVelo Mobile",
                             "registered_at": t.get("registered_at"),
                             "token_suffix": str(t.get("token") or "")[-8:],
                         }
@@ -742,7 +742,7 @@ class CampaignAlertMonitor:
             return {"ok": False, "error": str(exc), "new_count": 0, "discoveries": []}
 
     def poll_if_due(self):
-        """Called every 15s by Relay's background scheduler_loop; runs check at configured interval."""
+        """Called every 15s by CutVelo's background scheduler_loop; runs check at configured interval."""
         # Wait for Google Drive restore on cold start before initializing/diffing!
         if self.drive_sync and self.drive_sync.configured():
             if getattr(self.drive_sync, "restoring", False):
@@ -772,9 +772,9 @@ class CampaignAlertMonitor:
         with self.lock:
             cfg = self._effective_config()
             sample = {
-                "id": "relay_test_campaign",
+                "id": "cutvelo_test_campaign",
                 "title": "Test Alert: New $2/1K Clipping Campaign",
-                "organizer": "Relay Campaign Watcher",
+                "organizer": "CutVelo Campaign Watcher",
                 "source": "content_rewards",
                 "source_label": "Content Rewards & Vyro",
                 "rate": "$2.00 / 1K",
@@ -808,7 +808,7 @@ class CampaignAlertMonitor:
                 results["push"] = {
                     "ok": False,
                     "skipped": True,
-                    "detail": "No phone push token registered yet — tap 'Enable Push on This Phone' in Relay Mobile.",
+                    "detail": "No phone push token registered yet — tap 'Enable Push on This Phone' in CutVelo Mobile.",
                 }
 
         # 2. Email (Resend HTTPS or SMTP)
@@ -861,7 +861,7 @@ class CampaignAlertMonitor:
                             "priority": "high",
                             "channelId": "relay-campaign-alerts",
                             "title": f"{prefix}{item['title']}"[:100],
-                            "body": " • ".join(body_parts)[:180] or "Tap to inspect in Relay Campaigns.",
+                            "body": " • ".join(body_parts)[:180] or "Tap to inspect in CutVelo Campaigns.",
                             "data": {
                                 "type": "new_campaign",
                                 "campaign_id": item.get("id") or "",
@@ -940,7 +940,7 @@ class CampaignAlertMonitor:
 
     def _build_email_content(self, items: list[dict], is_test: bool = False) -> tuple[str, str, str]:
         if is_test:
-            subject = "Relay Alerts Test — New Campaign Pings Are Live"
+            subject = "CutVelo Alerts Test — New Campaign Pings Are Live"
         elif len(items) == 1:
             it = items[0]
             tag = "Unlocked" if it.get("reason") == "unlocked" else "New Campaign"
@@ -950,9 +950,9 @@ class CampaignAlertMonitor:
             subject = f"🔥 {len(items)} New Clipping Campaigns Dropped (Content Rewards & Vyro)"
 
         plain_lines = [
-            "Relay Campaign Watcher spotted new clipping opportunities:"
+            "CutVelo Campaign Watcher spotted new clipping opportunities:"
             if not is_test
-            else "This is a test ping from Relay Campaign Watcher. Your email alerts are working!",
+            else "This is a test ping from CutVelo Campaign Watcher. Your email alerts are working!",
             "",
         ]
         cards_html = []
@@ -1001,14 +1001,14 @@ class CampaignAlertMonitor:
         html = f"""
         <div style="background:#0b110d;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:24px;max-width:560px;margin:0 auto;">
           <div style="font-size:20px;font-weight:800;letter-spacing:-0.4px;margin-bottom:4px;color:#ffffff;">
-            relay. <span style="color:#4ade80;font-size:13px;font-weight:700;">CAMPAIGN ALERTS</span>
+            cutvelo. <span style="color:#4ade80;font-size:13px;font-weight:700;">CAMPAIGN ALERTS</span>
           </div>
           <p style="font-size:13px;color:#9ca3af;margin:0 0 18px 0;">
-            {"Test email confirmed — Relay will ping you here whenever a new campaign drops." if is_test else "Fresh campaign opportunity detected before the budget fills:"}
+            {"Test email confirmed — CutVelo will ping you here whenever a new campaign drops." if is_test else "Fresh campaign opportunity detected before the budget fills:"}
           </p>
           {''.join(cards_html)}
           <div style="font-size:11px;color:#6b7280;margin-top:16px;">
-            Manage alert filters or pause emails anytime in Relay &rarr; Campaigns &rarr; Alerts Bell.
+            Manage alert filters or pause emails anytime in CutVelo &rarr; Campaigns &rarr; Alerts Bell.
           </div>
         </div>
         """
@@ -1044,7 +1044,7 @@ class CampaignAlertMonitor:
         if chosen == "resend":
             if not resend_key:
                 return {"ok": False, "detail": "Resend API key is missing."}
-            from_addr = str(cfg.get("email_from") or "").strip() or "Relay Alerts <onboarding@resend.dev>"
+            from_addr = str(cfg.get("email_from") or "").strip() or "CutVelo Alerts <onboarding@resend.dev>"
             try:
                 resp = requests.post(
                     RESEND_API_URL,
@@ -1085,7 +1085,7 @@ class CampaignAlertMonitor:
             }
         smtp_host = str(cfg.get("smtp_host") or "smtp.gmail.com").strip()
         smtp_port = int(cfg.get("smtp_port") or 465)
-        from_addr = str(cfg.get("email_from") or "").strip() or f"Relay Alerts <{smtp_user}>"
+        from_addr = str(cfg.get("email_from") or "").strip() or f"CutVelo Alerts <{smtp_user}>"
 
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
@@ -1122,13 +1122,13 @@ class CampaignAlertMonitor:
             return {
                 "ok": False,
                 "provider": "smtp",
-                "detail": f"Outbound SMTP port {smtp_port} is blocked on Render's free tier ({exc}). Switch Email Sender to Resend API (Free · HTTPS) — it works reliably on Relay Cloud.",
+                "detail": f"Outbound SMTP port {smtp_port} is blocked on Render's free tier ({exc}). Switch Email Sender to Resend API (Free · HTTPS) — it works reliably on CutVelo Cloud.",
             }
         except Exception as exc:
             return {
                 "ok": False,
                 "provider": "smtp",
-                "detail": f"SMTP failed ({exc}). Switch Email Sender to Resend API (Free · HTTPS) for Relay Cloud.",
+                "detail": f"SMTP failed ({exc}). Switch Email Sender to Resend API (Free · HTTPS) for CutVelo Cloud.",
             }
 
     def _send_webhook(self, items: list[dict], webhook_url: str, is_test: bool = False) -> dict:
@@ -1160,7 +1160,7 @@ class CampaignAlertMonitor:
                 resp = requests.post(
                     url,
                     json={
-                        "content": "🧪 Relay Test Ping" if is_test else f"🔥 {len(items)} new campaign alert(s) from Relay:",
+                        "content": "🧪 CutVelo Test Ping" if is_test else f"🔥 {len(items)} new campaign alert(s) from CutVelo:",
                         "embeds": embeds,
                     },
                     timeout=12,
@@ -1168,7 +1168,7 @@ class CampaignAlertMonitor:
             elif host == "ntfy.sh" or host.endswith(".ntfy.sh"):
                 first = items[0]
                 title = (
-                    "Relay Test Ping"
+                    "CutVelo Test Ping"
                     if is_test
                     else (
                         f"New Campaign: {first['title']}"
@@ -1197,7 +1197,7 @@ class CampaignAlertMonitor:
                 resp = requests.post(
                     url,
                     json={
-                        "event": "relay.campaign_alerts.test" if is_test else "relay.campaign_alerts.new",
+                        "event": "cutvelo.campaign_alerts.test" if is_test else "cutvelo.campaign_alerts.new",
                         "count": len(items),
                         "campaigns": items,
                     },

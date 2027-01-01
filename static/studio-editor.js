@@ -1,11 +1,11 @@
 'use strict';
-// Relay's own editing workspace. No SquidSwift code or assets are embedded.
+// CutVelo's own editing workspace. No SquidSwift code or assets are embedded.
 (()=>{
   const dialog=document.getElementById('moment-dialog'),form=document.getElementById('moment-form'),player=document.getElementById('source-player');
   const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
   const action=(text,fn)=>{const b=make('button','secondary',text);b.type='button';b.onclick=fn;return b;};
   dialog.classList.add('relay-edit-dialog');
-  const header=form.querySelector('.dialog-head');header.querySelector('h2').textContent='Relay Editor';
+  const header=form.querySelector('.dialog-head');header.querySelector('h2').textContent='CutVelo Editor';
   const body=make('div','edit-workspace'),bin=make('aside','edit-bin'),center=make('section','edit-center'),inspector=make('aside','edit-inspector');
   bin.append(make('span','eyebrow','MEDIA & MOMENTS'),make('p','hint','Select a suggested cut to preview it. Save your current edit before switching.'));
   const mediaName=make('strong'),momentList=make('div');bin.append(mediaName,momentList);

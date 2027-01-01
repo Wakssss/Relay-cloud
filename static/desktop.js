@@ -430,7 +430,7 @@
       $("conn-label").textContent = "Disconnected";
       const needsToken = !state.isLocal || isRemoteBase();
       if (err.status === 403 && needsToken) {
-        showAuthGate(state.token ? "Token was rejected (403). Paste your RELAY_CLOUD_TOKEN." : "");
+        showAuthGate(state.token ? "Token was rejected (403). Paste your CutVelo Cloud token." : "");
       } else if (!silent) {
         toast(err.message || "Could not reach CutVelo server", true);
       }

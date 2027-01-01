@@ -329,7 +329,7 @@ def _save_manifest(data_dir, items):
 
 
 def ensure_builtin_tracks(data_dir):
-    """Ensure all copyright-free built-in background music tracks exist in Relay's local library."""
+    """Ensure all copyright-free built-in background music tracks exist in CutVelo's local library."""
     folder = _library_dir(data_dir)
     manifest = _load_manifest(data_dir)
     by_id = {item["id"]: item for item in manifest if isinstance(item, dict) and item.get("id")}
@@ -437,7 +437,7 @@ def save_uploaded_track(data_dir, filename, file_storage):
 
 
 def save_track_bytes(data_dir, filename, raw_bytes, title=None, category="Noisy Songs", source_key=None):
-    """Save raw verified audio bytes into Relay's Music Library, deduplicating by source_key."""
+    """Save raw verified audio bytes into CutVelo's Music Library, deduplicating by source_key."""
     ext = Path(filename or "track.mp3").suffix.lower() or ".mp3"
     if ext not in ALLOWED_AUDIO_EXTS:
         ext = ".mp3"
@@ -501,7 +501,7 @@ def delete_uploaded_track(data_dir, track_id):
     if not target:
         raise ValueError("Track not found.")
     if target.get("builtin"):
-        raise ValueError("Built-in Relay tracks cannot be deleted.")
+        raise ValueError("Built-in CutVelo tracks cannot be deleted.")
     Path(target["path"]).unlink(missing_ok=True)
     remaining = [t for t in tracks if t["id"] != track_id]
     _save_manifest(data_dir, remaining)
@@ -595,7 +595,7 @@ def apply_music_to_clip(clip, data_dir, track_id, clip_volume=100, music_volume=
         out_tmp.unlink(missing_ok=True)
         raise ValueError("Could not mix background music into this clip: " + (res.stderr or "")[-400:])
 
-    # Verify mixed clip passes Relay's video/audio probe before swapping in.
+    # Verify mixed clip passes CutVelo's video/audio probe before swapping in.
     new_info = probe(out_tmp)
     shutil.move(str(out_tmp), str(video_path))
     return {

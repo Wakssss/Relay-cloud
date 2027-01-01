@@ -559,7 +559,7 @@ def _search_reddit(query, sort="relevant", exclude_streamers=True, max_items=10)
         r = requests.get(
             "https://www.reddit.com/search.json",
             params={"q": query, "sort": r_sort, "t": "month", "limit": str(max_items)},
-            headers={"User-Agent": "RelayStudioScout/2.0 (short-form reference search)"},
+            headers={"User-Agent": "CutVeloStudioScout/2.0 (short-form reference search)"},
             timeout=4,
         )
         if not r.ok:

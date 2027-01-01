@@ -108,7 +108,7 @@ function render(){
         if(!(entry.variants||['crop','fit']).includes(variant))continue;
         const box=el('div');box.append(el('p','',label));const video=el('video');video.controls=true;video.preload='none';const path=`/api/studio/${source.id}/exports/${entry.id}/${variant}`;video.src=path;box.append(video);
         const actions=el('div','card-actions'),a=el('a','secondary','Download MP4');a.href=path+'?download=1';actions.append(a);if(entry.automatic&&entry.automatic_decision==='pending'){const accept=button('Accept → Video Library',async()=>{const platforms=connection.settings.platforms||[];if(!confirm('I watched the entire clip: engaging opening, funny or active action, clean ending, accurate captions/audio and campaign rules reviewed. Add a draft for '+(platforms.join(' + ')||'manual posting')+'? Nothing will publish.'))return;try{await post(`/api/studio/${source.id}/exports/${entry.id}/decision`,{decision:'accept',reviewed:true,platforms});toast('Accepted into Video Library. Nothing was posted.');await load();}catch(e){toast(e.message);}});const decline=button('Decline',async()=>{try{await post(`/api/studio/${source.id}/exports/${entry.id}/decision`,{decision:'decline'});toast('Declined. Original footage and decision history preserved.');await load();}catch(e){toast(e.message);}});accept.disabled=busy(source);decline.disabled=busy(source);actions.append(accept,decline);}else actions.append(button('Send to library',()=>openSend(path)),button('Record stats',()=>openResults(path)));
-        if(state.squidswift_available){const edit=button('Edit in SquidSwift',async()=>{edit.disabled=true;try{const result=await post(path+'/squidswift');toast(result.message);}catch(e){toast(e.message);}finally{edit.disabled=false;}});actions.append(edit);box.append(el('p','hint','SquidSwift edits stay separate. Export a new MP4 there, then import it into Relay’s video library. Campaign rules still need your review.'));}
+        if(state.squidswift_available){const edit=button('Edit in SquidSwift',async()=>{edit.disabled=true;try{const result=await post(path+'/squidswift');toast(result.message);}catch(e){toast(e.message);}finally{edit.disabled=false;}});actions.append(edit);box.append(el('p','hint','SquidSwift edits stay separate. Export a new MP4 there, then import it into CutVelo’s video library. Campaign rules still need your review.'));}
         box.append(actions);grid.append(box);
       }row.append(grid);
       const srt=el('a','hint','Download captions (SRT)');srt.href=`/api/studio/${source.id}/exports/${entry.id}/captions?download=1`;row.append(srt);
@@ -145,7 +145,7 @@ function uploadWithProgress(url,formData,onProgress){
     const xhr=new XMLHttpRequest();xhr.open('POST',url);xhr.setRequestHeader('X-CSRF-Token',csrf);
     xhr.upload.onprogress=e=>{if(e.lengthComputable&&onProgress)onProgress(e.loaded,e.total);};
     xhr.onload=()=>{let d={};try{d=JSON.parse(xhr.responseText||'{}');}catch{}if(xhr.status>=200&&xhr.status<300)resolve(d);else reject(new Error(d.error||'Upload failed.'));};
-    xhr.onerror=()=>reject(new Error('Upload interrupted. Check that Relay is running.'));
+    xhr.onerror=()=>reject(new Error('Upload interrupted. Check that CutVelo is running.'));
     xhr.send(formData);
   });
 }
@@ -240,7 +240,7 @@ async function loadPostedLab(){
   $('collect-lab-channel').disabled=false;$('rank-lab-channel').disabled=!report.model?.active||!current()?.moments.length||busy(current());
   $('clear-lab-channel').disabled=!(report.total_tracked||report.posts.length);
   const list=$('posted-lab-posts');list.replaceChildren();
-  if(!report.posts.length)list.append(el('p','hint','No posted videos have crossed 1,000 views yet. Relay automatically promotes any post here the moment it hits 1K+ views.'));
+  if(!report.posts.length)list.append(el('p','hint','No posted videos have crossed 1,000 views yet. CutVelo automatically promotes any post here the moment it hits 1K+ views.'));
   for(const post of [...report.posts].sort((a,b)=>b.submitted_at.localeCompare(a.submitted_at))){
     const card=el('article','moment-row');card.append(el('span','moment-kicker',postStages[post.status]||post.status),el('h3','',post.title));
     const metrics=post.latest_metrics||{};
@@ -353,7 +353,7 @@ const autoVariant=el('select');autoVariant.add(new Option('Full frame · preserv
 const autoStatus=el('p','hint');autoStatus.setAttribute('role','status');
 const autoStart=button('Generate automatic clips',async()=>{autoStart.disabled=true;try{await post(`/api/studio/${selected}/automatic`,{count:Number(autoCount.value),caption_style:autoStyle.value,variant:autoVariant.value});toast('Automatic generation started locally. Completed drafts wait for your decision.');await load();}catch(e){toast(e.message);autoStart.disabled=false;}});
 const autoCancel=button('Cancel automatic generation',async()=>{try{await post(`/api/studio/${selected}/automatic/cancel`);await load();}catch(e){toast(e.message);}});
-automaticPanel.append(autoCount,autoStyle,autoVariant,autoStart,autoCancel,autoStatus,el('p','hint','Five clips per batch (fewer only if insufficient qualifying footage), one local task at a time. May take several minutes; 10-minute timeout per transcription/render. Keeps source audio; no outside songs or meme effects are added. Captions, zooms and framing respect saved campaign constraints. HDR-style processing and optical flow stay off. Keep Relay open.'));
+automaticPanel.append(autoCount,autoStyle,autoVariant,autoStart,autoCancel,autoStatus,el('p','hint','Five clips per batch (fewer only if insufficient qualifying footage), one local task at a time. May take several minutes; 10-minute timeout per transcription/render. Keeps source audio; no outside songs or meme effects are added. Captions, zooms and framing respect saved campaign constraints. HDR-style processing and optical flow stay off. Keep CutVelo open.'));
 approachLabel.after(automaticPanel);
 function renderAutomaticPanel(source){
  autoStart.disabled=busy(source)||!source.campaign||!source.info;

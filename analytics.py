@@ -1,4 +1,4 @@
-"""Read-only, account-scoped analytics for videos recorded in Relay."""
+"""Read-only, account-scoped analytics for videos recorded in CutVelo."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -28,7 +28,7 @@ def count(value):
 
 
 def install_analytics(app,store,vault,provider_factory):
-    pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='relay-analytics')
+    pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='cutvelo-analytics')
     app.config['ANALYTICS_POOL']=pool
     guard=threading.Lock();running=set()
     MILESTONES = (1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000)

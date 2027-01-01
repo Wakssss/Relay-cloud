@@ -11,7 +11,7 @@ if __name__=='__main__':
     os.environ.setdefault('CUTVELO_HIGH_FPS', '1')
     os.environ.setdefault('CUTVELO_4K', '1')
     folder=Path(__file__).resolve().parent/'data'
-    if not (folder/'publisher.sqlite3').is_file():raise SystemExit('Existing Relay data missing; refusing to create an empty installation.')
+    if not (folder/'publisher.sqlite3').is_file():raise SystemExit('Existing CutVelo data missing; refusing to create an empty installation.')
     log=(folder/'desktop-server.log').open('a',encoding='utf-8',buffering=1)
     sys.stdout=sys.stderr=log
     logging.basicConfig(stream=log,level=logging.INFO)
@@ -29,5 +29,5 @@ if __name__=='__main__':
                 try:app.extensions[name]()
                 except Exception:app.logger.exception('Desktop scheduler check failed')
             threading.Event().wait(15)
-    threading.Thread(target=scheduler,daemon=True,name='relay-desktop-scheduler').start()
+    threading.Thread(target=scheduler,daemon=True,name='cutvelo-desktop-scheduler').start()
     server.serve_forever()

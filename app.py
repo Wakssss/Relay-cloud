@@ -1082,7 +1082,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         if fn and now_ts - last_health_schedule_ts[0] >= 20.0:
             last_health_schedule_ts[0] = now_ts
             pool.submit(fn)
-        return jsonify(ok=True, service="relay-studio")
+        return jsonify(ok=True, service="cutvelo-studio")
 
     def _is_clip_posted(clip):
         st = str((clip or {}).get("state") or "").lower()
@@ -3854,7 +3854,7 @@ if __name__ == "__main__":
                     app.logger.exception("Background check %s failed", name)
             threading.Event().wait(15)
 
-    threading.Thread(target=scheduler_loop, daemon=True, name="relay-scheduler").start()
+    threading.Thread(target=scheduler_loop, daemon=True, name="cutvelo-scheduler").start()
     if args.open:
         def _open_desktop_window(url: str):
             if os.name == "nt":

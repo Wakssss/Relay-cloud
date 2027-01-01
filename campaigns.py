@@ -597,7 +597,7 @@ def parse_vyro_detail_page(html,slug):
 
 def fetch_public(url):
     # The caller constructs fixed-origin URLs from validated directory IDs.
-    with requests.get(url,headers={'User-Agent':'Relay/8 (public campaign reader)'},timeout=(5,20),stream=True,allow_redirects=False) as r:
+    with requests.get(url,headers={'User-Agent':'CutVelo/8 (public campaign reader)'},timeout=(5,20),stream=True,allow_redirects=False) as r:
         r.raise_for_status()
         if r.status_code!=200 or 'text/html' not in r.headers.get('Content-Type',''):raise ValueError('The campaign site did not return a public page.')
         chunks=[];size=0

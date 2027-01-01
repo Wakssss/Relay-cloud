@@ -103,7 +103,7 @@ function render(){
     if(clip.state==='scheduled'){
       body.append(el('p','hint','Scheduled: '+formatSast(clip.scheduled_at)));
       if(!s.armed)body.append(el('p','card-error','Schedule paused: enable live posting in Connections.'));
-      else if(new Date(clip.scheduled_at)<=new Date())body.append(el('p','hint','Due now — waiting for Relay to submit.'));
+      else if(new Date(clip.scheduled_at)<=new Date())body.append(el('p','hint','Due now — waiting for CutVelo to submit.'));
     }
     const actions=el('div','card-actions');
     if(clip.studio_provenance?.campaign)actions.append(button('Campaign review',()=>openCampaignReview(clip)));
@@ -256,7 +256,7 @@ function openSettings(){
     $('disconnect-'+p).hidden=!a.connected;
   }
   $('google-config-status').textContent=model.setup.youtube_configured?'Google app configuration saved.':'No Google app configured yet.';
-  $('gemini-config-status').textContent=model.setup.gemini_configured?`Gemini API key saved (${model.setup.gemini_model||'gemini-2.5-flash'}). Optional AI buttons are enabled.`:'Not configured — Relay uses its built-in local engine.';
+  $('gemini-config-status').textContent=model.setup.gemini_configured?`Gemini API key saved (${model.setup.gemini_model||'gemini-2.5-flash'}). Optional AI buttons are enabled.`:'Not configured — CutVelo uses its built-in local engine.';
   $('gemini-api-key').value='';
   $('gemini-model').value=model.setup.gemini_model||'gemini-2.5-flash';
   $('test-gemini-config').hidden=!model.setup.gemini_configured;
@@ -405,12 +405,12 @@ $('test-gemini-config').addEventListener('click',async()=>{
 });
 $('clear-gemini-config').addEventListener('click',async()=>{
   const b=$('clear-gemini-config');b.disabled=true;$('settings-error').textContent='';
-  try{await post('/api/ai/config',{provider:'gemini',clear:true});await load();$('settings-dialog').close();openSettings();toast('Gemini API key removed. Relay continues using its local engine.');}
+  try{await post('/api/ai/config',{provider:'gemini',clear:true});await load();$('settings-dialog').close();openSettings();toast('Gemini API key removed. CutVelo continues using its local engine.');}
   catch(e){$('settings-error').textContent=e.message;}finally{b.disabled=false;}
 });
 for(const platform of ['youtube','instagram']){
   $('connect-'+platform).addEventListener('click',async()=>{try{const result=await post('/api/connections/'+platform+'/start');location.assign(result.url);}catch(e){$('settings-error').textContent=e.message;}});
-  $('disconnect-'+platform).addEventListener('click',async()=>{try{await post('/api/connections/'+platform+'/disconnect');await load();$('settings-dialog').close();openSettings();toast('Local connection removed. You can also revoke Relay in your platform account settings.');}catch(e){$('settings-error').textContent=e.message;}});
+  $('disconnect-'+platform).addEventListener('click',async()=>{try{await post('/api/connections/'+platform+'/disconnect');await load();$('settings-dialog').close();openSettings();toast('Local connection removed. You can also revoke CutVelo in your platform account settings.');}catch(e){$('settings-error').textContent=e.message;}});
 }
 $('choose-instagram').addEventListener('click',async()=>{try{await post('/api/connections/instagram/select',{id:$('instagram-choice').value});await load();$('settings-dialog').close();openSettings();}catch(e){$('settings-error').textContent=e.message;}});
 $('edit-form').addEventListener('submit',async e=>{
@@ -531,7 +531,7 @@ function updateTiming(){
   const scheduled=$('post-timing').value==='schedule';
   $('upload-schedule-label').hidden=!scheduled;$('upload-schedule-time').required=scheduled;
   if(!uploadTargets.size){$('upload-mode').textContent='No accounts selected. Prepares manual download packs only.';$('upload-submit').textContent='Prepare download packs';}
-  else if(scheduled){$('upload-mode').textContent='Prepares now; publishes at your chosen time while Relay is running and live posting is enabled.';$('upload-submit').textContent='Prepare & schedule';}
+  else if(scheduled){$('upload-mode').textContent='Prepares now; publishes at your chosen time while CutVelo is running and live posting is enabled.';$('upload-submit').textContent='Prepare & schedule';}
   else{const live=model.settings.auto&&model.settings.armed;$('upload-mode').textContent=live?'Automatic posting is ON. This video posts after preparation.':'Prepares locally. Use Publish or Schedule when ready.';$('upload-submit').textContent=live?'Add & publish automatically':'Prepare video';}
 }
 $('post-timing').addEventListener('change',updateTiming);
@@ -564,13 +564,13 @@ async function loadOffloadedTracks(selectId){
   const list=$('music-library-list');
   list.replaceChildren();
   if(!offloadedTracks.length){
-    list.append(el('p','hint','No music offloaded yet. Drop MP3, WAV, or M4A files above to build your Relay music library.'));
+    list.append(el('p','hint','No music offloaded yet. Drop MP3, WAV, or M4A files above to build your CutVelo music library.'));
   }else{
     for(const t of offloadedTracks){
       const row=el('div','result');row.style.flexDirection='column';row.style.alignItems='stretch';row.style.gap='6px';row.style.padding='10px';row.style.border='1px solid var(--line)';row.style.borderRadius='8px';
       const top=el('div');top.style.display='flex';top.style.justifyContent='space-between';top.style.alignItems='center';top.style.gap='8px';
       top.append(el('strong','',`${t.title} (${Math.round(t.duration||0)}s)`));
-      const del=button('Delete',async()=>{if(!confirm(`Delete "${t.title}" from Relay's music library?`))return;try{await post(`/api/music-library/${encodeURIComponent(t.id)}/delete`);await loadOffloadedTracks();toast('Track deleted.');}catch(e){$('music-library-error').textContent=e.message;}},'text-button');
+      const del=button('Delete',async()=>{if(!confirm(`Delete "${t.title}" from CutVelo's music library?`))return;try{await post(`/api/music-library/${encodeURIComponent(t.id)}/delete`);await loadOffloadedTracks();toast('Track deleted.');}catch(e){$('music-library-error').textContent=e.message;}},'text-button');
       top.append(del);
       const audio=el('audio');audio.controls=true;audio.preload='none';audio.src=`/api/music-library/${encodeURIComponent(t.id)}/audio`;audio.style.width='100%';
       row.append(top,audio);list.append(row);
@@ -607,7 +607,7 @@ async function uploadMusicFiles(fileList){
     for(const f of files)fd.append('audio',f);
     const res=await api('/api/music-library',{method:'POST',body:fd});
     await loadOffloadedTracks(res.track?.id);
-    toast(`Offloaded ${res.count||1} track${(res.count||1)===1?'':'s'} into Relay's music library!`);
+    toast(`Offloaded ${res.count||1} track${(res.count||1)===1?'':'s'} into CutVelo's music library!`);
   }catch(e){$('music-library-error').textContent=e.message;}finally{
     $('music-drop-label').textContent='Drop music files here or click to offload (multiple allowed)';
     $('music-library-files').value='';

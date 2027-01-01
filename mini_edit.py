@@ -765,7 +765,7 @@ def apply_mini_edit_to_file(
 
         track = get_track(data_dir, str(track_id).strip())
         if not track or not track.get("path") or not Path(track["path"]).is_file():
-            raise ValueError("Selected music track was not found in Relay Music Library.")
+            raise ValueError("Selected music track was not found in CutVelo Music Library.")
         track_path = Path(track["path"])
         song_analysis = detect_song_drop(track_path)
         if song_drop_sec is None or str(song_drop_sec).strip() == "":

@@ -1,4 +1,4 @@
-"""Google Drive persistent storage and automatic boot restore for Relay Cloud.
+"""Google Drive persistent storage and automatic boot restore for CutVelo Cloud.
 
 Survives Render free-tier ephemeral disk wipes by backing up:
 - Library clip MP4 files (4 MB resumable chunks, low RAM)
@@ -89,7 +89,7 @@ def parse_captions_pack(md_text: str) -> dict[str, dict]:
 
 
 class DriveSync:
-    """Lightweight Google Drive v3 persistence manager for Relay Cloud."""
+    """Lightweight Google Drive v3 persistence manager for CutVelo Cloud."""
 
     def __init__(self, store, vault, data_dir: Path, logger=None):
         self.store = store
@@ -946,7 +946,7 @@ class DriveSync:
                     deleted_ids_snapshot = set(self._deleted_drive_ids)
                     deleted_names_snapshot = set(self._deleted_filenames)
 
-                # 3. Auto-import any standalone .mp4 files in the Drive folder not yet in Relay Library
+                # 3. Auto-import any standalone .mp4 files in the Drive folder not yet in CutVelo Library
                 captions_map: dict[str, dict] = {}
                 if CAPTIONS_PACK_FILENAME in by_name:
                     try:

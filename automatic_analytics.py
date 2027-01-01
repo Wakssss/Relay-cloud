@@ -22,7 +22,7 @@ IG_SCOPES=['pages_show_list','pages_read_engagement','instagram_basic','instagra
 
 
 class AnalyticsTimer:
-    """Persistent hourly dispatch, driven by Relay's existing scheduler."""
+    """Persistent hourly dispatch, driven by CutVelo's existing scheduler."""
     def __init__(self,store,enqueue,clock=lambda:datetime.now(timezone.utc)):
         self.store=store;self.enqueue=enqueue;self.clock=clock
         with store.connect() as db:
@@ -35,7 +35,7 @@ class AnalyticsTimer:
 
     def tick(self):
         # A transaction reserves one dispatch across simultaneous scheduler ticks.
-        # Missed hours collapse into one refresh after reopening Relay.
+        # Missed hours collapse into one refresh after reopening CutVelo.
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             now=self.clock()
@@ -168,7 +168,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                     for item in items:
                         id=item['contentDetails']['videoId'];snippet=item.get('snippet',{})
                         videos[id]={'id':id,'title':snippet.get('title',id),'url':'https://www.youtube.com/watch?v='+id,'published_at':item['contentDetails'].get('videoPublishedAt',snippet.get('publishedAt')),'thumbnail_url':youtube_thumbnail(snippet) or videos.get(id,{}).get('thumbnail_url')}
-            except Exception:notes.append('Recent-upload discovery failed; saved and Relay-posted videos are still checked.')
+            except Exception:notes.append('Recent-upload discovery failed; saved and CutVelo-posted videos are still checked.')
             ids=list(videos)
             for offset in range(0,len(ids),50):
                 checkpoint()
@@ -209,7 +209,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                 for v in items:
                     id=v['id'];videos[id]={'id':id,'title':(v.get('caption') or id)[:150],'url':v.get('permalink',''),'published_at':v.get('timestamp'),'media_product_type':v.get('media_product_type'),'thumbnail_url':safe_thumbnail(v.get('thumbnail_url') or (v.get('media_url') if v.get('media_type')=='IMAGE' else None))}
                     metrics[id]={'likes':count(v.get('like_count')),'comments':count(v.get('comments_count'))};observed_ids.add(id)
-            except Exception:notes.append('Recent-media discovery failed; saved and Relay-posted media are still checked.')
+            except Exception:notes.append('Recent-media discovery failed; saved and CutVelo-posted media are still checked.')
             insights_ok = False
             for id,video in videos.items():
                 checkpoint()
@@ -294,7 +294,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
         for c in channels:
             c['watch_authorized']=bool(vault.get('auto:'+c['key']))
             c['video_count']=len(db.videos(c['key']))
-        return jsonify(channels=channels,running=running,next_collection_at=timer.next_due(),schedule='Every hour while Relay is running. Voyager does not need to be open. Overdue collection resumes when Relay reopens.',scope='Discovers the latest 50 uploads/media per channel and keeps previously saved history. Watch-time scopes are shown per video. Analytics channels do not change publishing accounts.')
+        return jsonify(channels=channels,running=running,next_collection_at=timer.next_due(),schedule='Every hour while CutVelo is running. Voyager does not need to be open. Overdue collection resumes when CutVelo reopens.',scope='Discovers the latest 50 uploads/media per channel and keeps previously saved history. Watch-time scopes are shown per video. Analytics channels do not change publishing accounts.')
 
     @app.get('/api/automatic-analytics/channels/<key>')
     def channel_detail(key):
@@ -354,7 +354,7 @@ def install_automatic_analytics(app,store,vault,provider_factory):
         body=request.get_json(silent=True) or {}
         is_mobile=bool(request.headers.get('X-Relay-Mobile-Token') or request.headers.get('Authorization'))
         raw_ret=str(body.get('return_url') or '').strip()
-        return_url=raw_ret if re.match(r'^(?:exp|exps|relay)://',raw_ret,re.I) else ''
+        return_url=raw_ret if re.match(r'^(?:exp|exps|relay|cutvelo)://',raw_ret,re.I) else ''
         state=secrets.token_urlsafe(32);binding=secrets.token_urlsafe(32);verifier=secrets.token_urlsafe(48)
         callback=request.host_url.rstrip('/')+'/auth/automatic-analytics/'+platform+'/callback'
         with guard:
@@ -424,10 +424,10 @@ def install_automatic_analytics(app,store,vault,provider_factory):
                 response=redirect(item['return_url']+sep+'connected='+platform)
             else:
                 html=("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                      "<title>Analytics Connected — Relay</title></head>"
+                      "<title>Analytics Connected — CutVelo</title></head>"
                       "<body style='font-family:-apple-system,system-ui,sans-serif;background:#0b1018;color:#fff;display:flex;align-items:center;"
                       "justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center'>"
-                      "<div><h1>Analytics Connected</h1><p>You can close this window and return to Relay.</p></div></body></html>")
+                      "<div><h1>Analytics Connected</h1><p>You can close this window and return to CutVelo.</p></div></body></html>")
                 response=app.make_response((html,200,{'Content-Type':'text/html; charset=utf-8'}))
         else:
             response=redirect('/automatic-analytics?connected='+platform)
