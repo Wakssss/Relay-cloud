@@ -1903,16 +1903,18 @@ def install_studio(app, store, data, import_export, vault=None):
     @app.post("/api/studio/sources/preview-url")
     def preview_source_from_url():
         """Fast oEmbed preview (title, thumbnail, author, canonical URL) before grabbing a YouTube/TikTok link."""
-        from campaign_sources import preview_source_url
+        from campaign_sources import extract_first_url, preview_source_url
         from security_guard import assert_public_http_url
         body = request.get_json(silent=True) or {}
-        url = assert_public_http_url(str(body.get("url") or "").strip())
+        raw_in = str(body.get("url") or "").strip()
+        url = assert_public_http_url(extract_first_url(raw_in) or raw_in)
         return jsonify(preview_source_url(url))
 
     @app.post("/api/studio/sources/import-url")
     def import_source_from_url():
         """Download a public YouTube, YouTube Shorts, TikTok, Instagram, Drive, Dropbox, or HTTPS MP4 URL into Clip Studio."""
         from campaign_sources import (
+            extract_first_url,
             resolve_source_url,
             preview_source_url,
             download_campaign_source,
@@ -1921,7 +1923,8 @@ def install_studio(app, store, data, import_export, vault=None):
         )
         from security_guard import assert_public_http_url
         body = request.get_json(silent=True) or {}
-        url = assert_public_http_url(str(body.get("url") or "").strip())
+        raw_in = str(body.get("url") or "").strip()
+        url = assert_public_http_url(extract_first_url(raw_in) or raw_in)
         item = resolve_source_url(url)
         if not item.get("downloadable"):
             raise ValueError(item.get("note") or "This video link cannot be downloaded automatically on this server.")
