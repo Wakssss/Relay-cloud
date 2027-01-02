@@ -149,6 +149,15 @@
     return `${m}:${String(s).padStart(2, "0")}`;
   }
 
+  const _htmlCache = new WeakMap();
+  function setHtmlIfChanged(el, html) {
+    if (!el) return false;
+    if (_htmlCache.get(el) === html) return false;
+    el.innerHTML = html;
+    _htmlCache.set(el, html);
+    return true;
+  }
+
   function fmtNum(v) {
     if (v == null || Number.isNaN(Number(v))) return "—";
     const n = Number(v);
@@ -646,11 +655,11 @@
     const grid = $("lib-grid");
     $("lib-empty").hidden = filtered.length > 0;
     if (!filtered.length) {
-      grid.innerHTML = "";
+      setHtmlIfChanged(grid, "");
       return;
     }
 
-    grid.innerHTML = filtered.map((c) => {
+    setHtmlIfChanged(grid, filtered.map((c) => {
       const title = c.metadata?.youtube_title || c.metadata?.title || c.filename || "Clip";
       const dur = fmtDur(c.info?.duration);
       const coverSrc = mediaUrl(`/api/clips/${c.id}/cover?v=${c.cover_version || 0}&thumb=1`);
@@ -707,7 +716,7 @@
             </div>
           </div>
         </article>`;
-    }).join("");
+    }).join(""));
   }
 
   // ==================== TAB 2: DELIVER (1-to-1 iOS Parity) ====================
@@ -788,11 +797,11 @@
     const listEl = $("deliver-list");
     $("deliver-empty").hidden = sorted.length > 0;
     if (!sorted.length) {
-      listEl.innerHTML = "";
+      setHtmlIfChanged(listEl, "");
       return;
     }
 
-    listEl.innerHTML = sorted.map((c) => {
+    setHtmlIfChanged(listEl, sorted.map((c) => {
       const title = c.metadata?.youtube_title || c.metadata?.title || c.filename || "Clip";
       const coverSrc = mediaUrl(`/api/clips/${c.id}/cover?v=${c.cover_version || 0}&thumb=1`);
       const igSt = getIgStatus(c);
@@ -872,7 +881,7 @@
             </div>
           </div>
         </article>`;
-    }).join("");
+    }).join(""));
   }
 
   // ==================== TAB 3: STUDIO ====================
@@ -908,7 +917,7 @@
       state.selectedSourceId = sources[0]?.id || null;
     }
 
-    $("studio-sources-list").innerHTML = sources.map((s) => {
+    setHtmlIfChanged($("studio-sources-list"), sources.map((s) => {
       const active = s.id === state.selectedSourceId;
       const momentsCnt = (s.moments || []).length;
       const exportsCnt = (s.exports || []).length;
@@ -923,7 +932,7 @@
             ${s.progress_stage && s.state !== "ready" ? `<br>${esc(s.progress_stage)}` : ""}
           </div>
         </button>`;
-    }).join("");
+    }).join(""));
 
     const src = sources.find((s) => s.id === state.selectedSourceId);
     $("studio-detail-empty").hidden = Boolean(src);
@@ -987,7 +996,8 @@
     const scoutRef = src.scout_references && src.scout_references.count > 0 ? src.scout_references : null;
     const scoutSummary = scoutRef ? (scoutRef.summary || scoutRef.playbook?.summary || "") : "";
 
-    $("studio-detail-body").innerHTML = `
+    const detailEl = $("studio-detail-body");
+    const detailHtml = `
       <div class="panel-card">
         <div class="panel-head">
           <div>
@@ -1017,7 +1027,7 @@
             <div class="budget-bar"><div class="budget-bar-fill" style="width:${Math.max(8, Math.min(100, Math.round(src.progress_pct || 10)))}%"></div></div>
           </div>` : ""}
         <div id="studio-transcript-drawer" class="transcript-box" hidden></div>
-        <video class="studio-video" controls preload="metadata" src="${esc(videoUrl)}"></video>
+        <div data-studio-video-slot="${esc(src.id)}"></div>
 
         <div class="studio-render-bar">
           <div>
@@ -1189,7 +1199,7 @@
                     <span class="muted" style="font-size:11px">${fmtDur((ex.moment?.end || 0) - (ex.moment?.start || 0))}</span>
                   </div>
                   <div style="font-weight:700;font-size:12.5px">${esc(ex.moment?.on_screen_hook || ex.moment?.hook || "Export")}</div>
-                  ${ready ? `<video controls preload="metadata" src="${esc(previewUrl)}" style="width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705"></video>` : ""}
+                  ${ready ? `<div data-export-video-slot="${esc(ex.id)}" data-export-video-url="${esc(previewUrl)}"></div>` : ""}
                   ${ex.error ? `<p class="error-text" style="margin:0">${esc(ex.error)}</p>` : ""}
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
                     ${ready ? `<button type="button" class="btn btn-primary btn-xs" data-send-export="${esc(ex.id)}">Send to Library ↗</button>` : ""}
@@ -1201,6 +1211,76 @@
             }).join("")}
           </div>`}
       </div>`;
+
+    // Skip DOM rebuild completely when nothing changed (zero repaint / zero GPU flash)
+    if (_htmlCache.get(detailEl) === detailHtml) return;
+
+    // Rescue live <video> nodes, open transcript drawer, and prompt caret before updating DOM
+    const liveSrcVideo = detailEl.querySelector(`video.studio-video[data-src-id="${CSS.escape(src.id)}"]`);
+    if (liveSrcVideo) liveSrcVideo.remove();
+    const liveExportVideos = new Map();
+    detailEl.querySelectorAll("video[data-export-vid]").forEach((v) => {
+      liveExportVideos.set(v.dataset.exportVid, v);
+      v.remove();
+    });
+    const prevDrawer = $("studio-transcript-drawer");
+    const keepDrawer = prevDrawer && !prevDrawer.hidden && prevDrawer.dataset.sid === src.id ? prevDrawer.innerHTML : null;
+    const prevPrompt = $("studio-prompt-input");
+    const hadPromptFocus = prevPrompt && document.activeElement === prevPrompt;
+    const promptSelStart = hadPromptFocus ? prevPrompt.selectionStart : null;
+    const promptSelEnd = hadPromptFocus ? prevPrompt.selectionEnd : null;
+
+    detailEl.innerHTML = detailHtml;
+    _htmlCache.set(detailEl, detailHtml);
+
+    // Re-attach live source <video> synchronously (never tears down hardware video decoder surface)
+    const srcSlot = detailEl.querySelector("[data-studio-video-slot]");
+    if (srcSlot) {
+      let vid = liveSrcVideo;
+      if (!vid) {
+        vid = document.createElement("video");
+        vid.className = "studio-video";
+        vid.controls = true;
+        vid.preload = "metadata";
+        vid.dataset.srcId = src.id;
+        vid.src = videoUrl;
+      }
+      srcSlot.replaceWith(vid);
+    }
+
+    // Re-attach live export <video> nodes synchronously
+    detailEl.querySelectorAll("[data-export-video-slot]").forEach((slot) => {
+      const exId = slot.dataset.exportVideoSlot;
+      const exUrl = slot.dataset.exportVideoUrl;
+      let vid = liveExportVideos.get(exId);
+      if (!vid) {
+        vid = document.createElement("video");
+        vid.controls = true;
+        vid.preload = "metadata";
+        vid.dataset.exportVid = exId;
+        vid.style.cssText = "width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705";
+        vid.src = exUrl;
+      }
+      slot.replaceWith(vid);
+    });
+
+    if (keepDrawer !== null) {
+      const newDrawer = $("studio-transcript-drawer");
+      if (newDrawer) {
+        newDrawer.dataset.sid = src.id;
+        newDrawer.innerHTML = keepDrawer;
+        newDrawer.hidden = false;
+      }
+    }
+    if (hadPromptFocus) {
+      const newPrompt = $("studio-prompt-input");
+      if (newPrompt) {
+        newPrompt.focus({ preventScroll: true });
+        if (promptSelStart !== null && promptSelEnd !== null) {
+          try { newPrompt.setSelectionRange(promptSelStart, promptSelEnd); } catch {}
+        }
+      }
+    }
   }
 
   // ==================== TAB 4: CAMPAIGNS + SCOUT ====================

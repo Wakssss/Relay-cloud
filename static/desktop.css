@@ -50,10 +50,17 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
+  color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+video {
+  background: #050806;
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 button, input, textarea, select {
@@ -357,8 +364,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   top: 0;
   z-index: 30;
   height: var(--topbar-h);
-  background: rgba(9, 15, 11, 0.88);
-  backdrop-filter: blur(12px);
+  background: rgba(9, 15, 11, 0.97);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -1841,8 +1847,7 @@ dialog.modal.modal-narrow {
 }
 
 dialog.modal::backdrop {
-  background: rgba(4, 8, 5, 0.76);
-  backdrop-filter: blur(5px);
+  background: rgba(4, 8, 5, 0.80);
 }
 
 .modal-header {

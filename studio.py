@@ -132,13 +132,14 @@ def check_source_size(size):
 
 def run(command, cwd=None, timeout=600):
     check_render_cancelled()
+    win_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
         event=getattr(render_context,'cancel',None)
         if event is None:
             result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=timeout,
-                                    encoding="utf-8", errors="replace")
+                                    encoding="utf-8", errors="replace", creationflags=win_flags)
         else:
-            process=subprocess.Popen(command,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding='utf-8',errors='replace')
+            process=subprocess.Popen(command,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding='utf-8',errors='replace',creationflags=win_flags)
             started=time.monotonic()
             try:
                 while True:

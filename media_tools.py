@@ -4,7 +4,34 @@ from pathlib import Path
 import shutil
 
 
+_NO_WINDOW_INSTALLED = False
+
+
+def install_windows_no_window():
+    """Prevent Windows console-window black flashes when spawning ffmpeg/ffprobe/yt-dlp."""
+    global _NO_WINDOW_INSTALLED
+    if _NO_WINDOW_INSTALLED or os.name != "nt":
+        return
+    import subprocess
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    create_new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    if not create_no_window:
+        return
+    orig_popen = subprocess.Popen
+
+    class _NoWindowPopen(orig_popen):
+        def __init__(self, *args, **kwargs):
+            flags = kwargs.get("creationflags", 0) or 0
+            if not (flags & create_new_console):
+                kwargs["creationflags"] = flags | create_no_window
+            super().__init__(*args, **kwargs)
+
+    subprocess.Popen = _NoWindowPopen
+    _NO_WINDOW_INSTALLED = True
+
+
 def ensure_media_tools():
+    install_windows_no_window()
     if shutil.which('ffmpeg') and shutil.which('ffprobe'):return
     local=os.environ.get('LOCALAPPDATA')
     if not local:return
