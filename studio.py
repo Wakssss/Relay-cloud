@@ -3197,6 +3197,17 @@ def install_studio(app, store, data, import_export, vault=None):
             save(source)
         return jsonify(ok=True)
 
+    @app.post("/api/studio/<id>/moments/<moment_id>/delete")
+    def delete_moment(id, moment_id):
+        with lock:
+            source = get(id)
+            before = len(source.get("moments", []))
+            source["moments"] = [m for m in source.get("moments", []) if m.get("id") != moment_id]
+            if len(source["moments"]) == before:
+                abort(404)
+            save(source)
+        return jsonify(ok=True)
+
     @app.post("/api/studio/<id>/auto-reframe")
     def auto_reframe_route(id):
         with lock:

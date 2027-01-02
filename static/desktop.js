@@ -1171,8 +1171,7 @@
                 <button type="button" class="btn btn-secondary btn-xs" data-customize-moment="${esc(m.id)}">⚙ Customize</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-edit-moment="${esc(m.id)}">✎ Edit Cut</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-reframe-moment="${esc(m.id)}">◎ Center</button>
-                <button type="button" class="btn ${m.feedback === "keep" ? "btn-live" : "btn-secondary"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="keep">✓ Keep</button>
-                <button type="button" class="btn ${m.feedback === "reject" ? "btn-danger" : "btn-ghost"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="reject">✕ Reject</button>
+                <button type="button" class="btn btn-danger btn-xs" data-delete-moment="${esc(m.id)}">✕ Delete</button>
               </div>
             </div>
           </div>`;
@@ -4021,18 +4020,26 @@
         return;
       }
 
-      const fbBtn = e.target.closest("[data-moment-fb]");
-      if (fbBtn && state.selectedSourceId) {
-        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
-        const m = (src?.moments || []).find((x) => x.id === fbBtn.dataset.momentFb);
-        if (!m) return;
+      const delMomBtn = e.target.closest("[data-delete-moment]");
+      if (delMomBtn && state.selectedSourceId) {
+        const sid = state.selectedSourceId;
+        const mid = delMomBtn.dataset.deleteMoment;
+        const src = (state.studioState?.sources || []).find((s) => s.id === sid);
+        if (src && Array.isArray(src.moments)) {
+          src.moments = src.moments.filter((x) => x.id !== mid);
+          renderStudioUI();
+        }
         try {
-          await apiFetch(`/api/studio/${state.selectedSourceId}/moments`, {
+          await apiFetch(`/api/studio/${sid}/moments/${encodeURIComponent(mid)}/delete`, {
             method: "POST",
-            body: { ...m, feedback: fbBtn.dataset.fb },
+            body: {},
           });
+          toast("Moment deleted");
           await loadAndRenderStudio(true);
-        } catch (err) { toast(err.message, true); }
+        } catch (err) {
+          toast(err.message, true);
+          await loadAndRenderStudio(true);
+        }
         return;
       }
 
