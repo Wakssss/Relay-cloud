@@ -2061,7 +2061,7 @@
   // ==================== MODALS ====================
   let previewMomentBounds = null;
   let _previewSeekCleanup = null;
-  function _resetPreviewVideo(vid, srcUrl, posterUrl = "") {
+  function _resetPreviewVideo(vid, srcUrl, posterUrl = "", onReady = null) {
     if (_previewSeekCleanup) { try { _previewSeekCleanup(); } catch {} _previewSeekCleanup = null; }
     vid.pause();
     vid.removeAttribute("src");
@@ -2070,6 +2070,14 @@
     vid.load();
     vid.preload = "auto";
     vid.playsInline = true;
+    if (typeof onReady === "function") {
+      vid.addEventListener("loadedmetadata", onReady, { once: true });
+      vid.addEventListener("canplay", onReady, { once: true });
+      _previewSeekCleanup = () => {
+        vid.removeEventListener("loadedmetadata", onReady);
+        vid.removeEventListener("canplay", onReady);
+      };
+    }
     vid.src = srcUrl;
     vid.load();
   }
@@ -2105,7 +2113,6 @@
     const vid = $("preview-video");
     const targetUrl = mediaUrl(`/api/studio/${srcId}/video`);
     const posterUrl = mediaUrl(`/api/studio/${srcId}/poster`);
-    _resetPreviewVideo(vid, targetUrl, posterUrl);
     let sought = false;
     const seekAndPlay = () => {
       if (sought) return;
@@ -2113,12 +2120,7 @@
       try { vid.currentTime = start; } catch {}
       vid.play().catch(() => {});
     };
-    vid.addEventListener("loadedmetadata", seekAndPlay, { once: true });
-    vid.addEventListener("canplay", seekAndPlay, { once: true });
-    _previewSeekCleanup = () => {
-      vid.removeEventListener("loadedmetadata", seekAndPlay);
-      vid.removeEventListener("canplay", seekAndPlay);
-    };
+    _resetPreviewVideo(vid, targetUrl, posterUrl, seekAndPlay);
     $("modal-preview").showModal();
   }
 
@@ -2855,6 +2857,10 @@
           dlg.close();
         }
       });
+    });
+    $("modal-preview")?.addEventListener("close", () => {
+      const pv = $("preview-video");
+      if (pv) pv.pause();
     });
 
     // Library controls

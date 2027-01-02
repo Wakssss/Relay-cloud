@@ -2214,54 +2214,80 @@ def install_studio(app, store, data, import_export, vault=None):
             source=get(id);require_idle(source);source.update(state="inspecting",error="");save(source)
         executor.submit(task,id,lambda:inspect(id));return jsonify(ok=True),202
 
+    _preview_locks_guard = threading.Lock()
+    _preview_locks: dict[str, threading.Lock] = {}
+    _probe_fmt_cache: dict[tuple[str, int], tuple[str, str]] = {}
+
+    def _preview_lock_for(key: str) -> threading.Lock:
+        with _preview_locks_guard:
+            lk = _preview_locks.get(key)
+            if lk is None:
+                if len(_preview_locks) > 256:
+                    _preview_locks.clear()
+                lk = threading.Lock()
+                _preview_locks[key] = lk
+            return lk
+
     def _browser_playable_source_video(src_obj: dict) -> Path:
         raw_p = Path(str(src_obj.get("video") or ""))
         if not raw_p.is_file():
             abort(404)
         ext = raw_p.suffix.lower()
-        info = src_obj.get("info") if isinstance(src_obj.get("info"), dict) else {}
-        codec = str(info.get("codec") or "").strip().lower()
-        pix_fmt = str(info.get("pix_fmt") or "").strip().lower()
-        if not codec:
-            try:
-                pr = json.loads(
-                    run([
-                        "ffprobe", "-v", "error", "-select_streams", "v:0",
-                        "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", str(raw_p),
-                    ], timeout=12)
-                )
-                st0 = (pr.get("streams") or [{}])[0]
-                codec = str(st0.get("codec_name") or "").strip().lower()
-                pix_fmt = str(st0.get("pix_fmt") or "").strip().lower()
-            except Exception:
-                pass
-        # Windows Edge WebView2 & Chrome render HEVC/H.265, 10-bit H.264, AV1, or MKV as a black screen
-        is_10bit = ("10" in pix_fmt) or ("12" in pix_fmt) or ("p010" in pix_fmt)
+        st = raw_p.stat()
+        cache_key = (str(raw_p), int(st.st_mtime_ns))
+        cached = _probe_fmt_cache.get(cache_key)
+        if cached is not None:
+            codec, pix_fmt = cached
+        else:
+            info = src_obj.get("info") if isinstance(src_obj.get("info"), dict) else {}
+            codec = str(info.get("codec") or "").strip().lower()
+            pix_fmt = str(info.get("pix_fmt") or "").strip().lower()
+            if not codec or not pix_fmt:
+                try:
+                    pr = json.loads(
+                        run([
+                            "ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", str(raw_p),
+                        ], timeout=12)
+                    )
+                    st0 = (pr.get("streams") or [{}])[0]
+                    codec = str(st0.get("codec_name") or codec).strip().lower()
+                    pix_fmt = str(st0.get("pix_fmt") or pix_fmt).strip().lower()
+                except Exception:
+                    pass
+            if len(_probe_fmt_cache) > 256:
+                _probe_fmt_cache.clear()
+            _probe_fmt_cache[cache_key] = (codec, pix_fmt)
+        # Windows Edge WebView2 & Chrome render HEVC/H.265, 10-bit/4:4:4 H.264, AV1, or MKV as a black screen
+        non_8bit_420 = bool(pix_fmt and pix_fmt not in ("yuv420p", "yuvj420p", "nv12"))
         needs_proxy = (
             ext in (".mkv", ".avi", ".flv", ".ts")
             or codec in ("hevc", "h265", "av1", "av01", "mpeg4", "prores", "dnxhd")
-            or is_10bit
+            or non_8bit_420
         )
         if not needs_proxy:
             return raw_p
         proxy_p = raw_p.parent / "preview-h264.mp4"
-        if proxy_p.is_file() and proxy_p.stat().st_size > 1024 and proxy_p.stat().st_mtime >= raw_p.stat().st_mtime:
+        if proxy_p.is_file() and proxy_p.stat().st_size > 1024 and proxy_p.stat().st_mtime >= st.st_mtime:
             return proxy_p
-        tmp_proxy = raw_p.parent / "preview-h264.tmp.mp4"
-        try:
-            run([
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-i", str(raw_p),
-                "-vf", "scale='min(1280,iw)':-2:flags=fast_bilinear,format=yuv420p",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-                "-movflags", "+faststart", str(tmp_proxy),
-            ], timeout=240)
-            if tmp_proxy.is_file() and tmp_proxy.stat().st_size > 1024:
-                os.replace(tmp_proxy, proxy_p)
+        with _preview_lock_for(f"vid:{src_obj.get('id') or raw_p}"):
+            if proxy_p.is_file() and proxy_p.stat().st_size > 1024 and proxy_p.stat().st_mtime >= st.st_mtime:
                 return proxy_p
-        except Exception:
-            tmp_proxy.unlink(missing_ok=True)
+            tmp_proxy = raw_p.parent / f"preview-h264.{uuid.uuid4().hex[:8]}.tmp.mp4"
+            try:
+                run([
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                    "-i", str(raw_p),
+                    "-vf", "scale='min(1280,iw)':-2:flags=fast_bilinear,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                    "-movflags", "+faststart", str(tmp_proxy),
+                ], timeout=240)
+                if tmp_proxy.is_file() and tmp_proxy.stat().st_size > 1024:
+                    os.replace(tmp_proxy, proxy_p)
+                    return proxy_p
+            except Exception:
+                tmp_proxy.unlink(missing_ok=True)
         return raw_p
 
     @app.get("/api/studio/<id>/video")
@@ -2283,20 +2309,23 @@ def install_studio(app, store, data, import_export, vault=None):
         if not raw_p.is_file():
             abort(404)
         poster_p = raw_p.parent / "poster.jpg"
-        if not (poster_p.is_file() and poster_p.stat().st_size > 512 and poster_p.stat().st_mtime >= raw_p.stat().st_mtime):
-            dur = float((src_obj.get("info") or {}).get("duration") or 0.0)
-            seek_t = min(2.5, max(0.1, dur * 0.15)) if dur > 0 else 0.5
-            tmp_jpg = raw_p.parent / "poster.tmp.jpg"
-            try:
-                run([
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                    "-ss", f"{seek_t:.2f}", "-i", str(raw_p),
-                    "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-q:v", "4", str(tmp_jpg),
-                ], timeout=20)
-                if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 512:
-                    os.replace(tmp_jpg, poster_p)
-            except Exception:
-                tmp_jpg.unlink(missing_ok=True)
+        raw_mtime = raw_p.stat().st_mtime
+        if not (poster_p.is_file() and poster_p.stat().st_size > 512 and poster_p.stat().st_mtime >= raw_mtime):
+            with _preview_lock_for(f"poster:{id}"):
+                if not (poster_p.is_file() and poster_p.stat().st_size > 512 and poster_p.stat().st_mtime >= raw_mtime):
+                    dur = float((src_obj.get("info") or {}).get("duration") or 0.0)
+                    seek_t = min(2.5, max(0.1, dur * 0.15)) if dur > 0 else 0.5
+                    tmp_jpg = raw_p.parent / f"poster.{uuid.uuid4().hex[:8]}.tmp.jpg"
+                    try:
+                        run([
+                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                            "-ss", f"{seek_t:.2f}", "-i", str(raw_p),
+                            "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-q:v", "4", str(tmp_jpg),
+                        ], timeout=20)
+                        if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 512:
+                            os.replace(tmp_jpg, poster_p)
+                    except Exception:
+                        tmp_jpg.unlink(missing_ok=True)
         if not poster_p.is_file():
             abort(404)
         return send_file(poster_p, mimetype="image/jpeg", conditional=True)
