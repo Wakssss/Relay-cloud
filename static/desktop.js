@@ -2029,8 +2029,16 @@
   let _miniEditClipDuration = 30.0;
   let _studioRenderSongDrop = null;
   let _studioRenderSuggestedDrop = 4.0;
+  let _studioRenderMomentDuration = 30.0;
   let _audioIgTracks = [];
   let _audioIgSelected = null;
+  let _meOpenToken = 0;
+  let _srOpenToken = 0;
+  let _audioOpenToken = 0;
+
+  function isClipEditableState(clip) {
+    return ["ready", "blocked", "manual_ready"].includes(String(clip?.state || ""));
+  }
 
   function isNoisyTrack(t) {
     if (!t) return false;
@@ -2125,8 +2133,9 @@
   }
 
   function setMiniEditDropVal(sec) {
-    const maxSec = Math.max(2, _miniEditClipDuration - 0.5);
-    const clamped = Math.max(1.0, Math.min(maxSec, Number(sec) || 4.0));
+    const maxSec = Math.max(1.5, _miniEditClipDuration - 0.5);
+    const num = Number(sec);
+    const clamped = Math.max(1.0, Math.min(maxSec, Number.isFinite(num) ? num : 4.0));
     const rounded = Math.round(clamped * 10) / 10;
     if ($("me-drop-range")) $("me-drop-range").value = String(rounded);
     if ($("me-drop-time")) $("me-drop-time").value = rounded.toFixed(1);
@@ -2134,6 +2143,7 @@
   }
 
   async function refreshMiniEditSongInfo(trackId, preserveOffset = false) {
+    const token = _meOpenToken;
     const box = $("me-song-controls");
     if (!trackId) {
       if (box) box.hidden = true;
@@ -2144,6 +2154,7 @@
     if ($("me-song-bpm")) $("me-song-bpm").textContent = "· detecting beat…";
     try {
       const res = await apiFetch(`/api/mini-edit/presets?track_id=${encodeURIComponent(trackId)}`);
+      if (token !== _meOpenToken) return;
       if (res.song) {
         if (!preserveOffset && typeof res.song.song_drop_sec === "number") {
           $("me-song-drop").value = Number(res.song.song_drop_sec).toFixed(1);
@@ -2154,6 +2165,7 @@
         $("me-song-bpm").textContent = "";
       }
     } catch {
+      if (token !== _meOpenToken) return;
       if ($("me-song-bpm")) $("me-song-bpm").textContent = "";
     }
   }
@@ -2161,24 +2173,30 @@
   async function openMiniEditModal(clipId) {
     const c = (state.appState?.clips || []).find((x) => x.id === clipId);
     if (!c) return;
+    const token = ++_meOpenToken;
+    const editable = isClipEditableState(c);
     $("me-clip-id").value = c.id;
     $("me-clip-title").textContent = c.metadata?.youtube_title || c.filename || "Clip";
-    $("me-analyze-badge").textContent = "Analyzing hook…";
-    $("me-analyze-badge").className = "tag-pill warn";
+    $("me-analyze-badge").textContent = editable ? "Analyzing hook…" : `Read-only (${c.state})`;
+    $("me-analyze-badge").className = editable ? "tag-pill warn" : "tag-pill danger";
     $("me-drop-reason").textContent = "";
     $("me-status-text").hidden = true;
-    $("me-error").hidden = true;
+    $("me-error").hidden = editable;
+    if (!editable) {
+      $("me-error").textContent = `This clip is "${c.state}" — only unsubmitted Ready clips can have Mini-Edit applied or reverted.`;
+    }
     $("me-revert-btn").hidden = true;
-    $("me-apply-btn").disabled = false;
+    $("me-apply-btn").disabled = !editable;
 
     const cur = c.mini_edit && typeof c.mini_edit === "object" ? c.mini_edit : null;
     populateMiniEditStyleSelect($("me-style-select"), _miniEditPresetsCache, cur?.style || "beat_drop");
     syncMiniEditStyleDesc(false);
 
-    const initDur = Math.max(4, Number(c.info?.duration || 20));
+    const initDur = Math.max(3, Number(c.info?.duration || 20));
     _miniEditClipDuration = initDur;
-    $("me-drop-range").max = String(Math.max(2, Math.round((initDur - 0.5) * 10) / 10));
-    $("me-drop-time").max = String(Math.max(2, Math.round((initDur - 0.5) * 10) / 10));
+    const initMax = Math.max(1.5, Math.round((initDur - 0.5) * 10) / 10);
+    $("me-drop-range").max = String(initMax);
+    $("me-drop-time").max = String(initMax);
     setMiniEditDropVal(typeof cur?.drop_time === "number" ? cur.drop_time : Math.min(4.0, initDur * 0.35));
 
     const hVol = typeof cur?.hook_music_volume === "number" ? cur.hook_music_volume : 14;
@@ -2205,6 +2223,7 @@
         apiFetch(`/api/clips/${c.id}/mini-edit/analyze${cur?.track_id ? `?track_id=${encodeURIComponent(cur.track_id)}` : ""}`),
         ensureMusicTracksLoaded(),
       ]);
+      if (token !== _meOpenToken || !$("modal-miniedit").open) return;
       if (Array.isArray(anRes.presets) && anRes.presets.length) {
         _miniEditPresetsCache = anRes.presets;
         populateMiniEditStyleSelect($("me-style-select"), _miniEditPresetsCache, (anRes.current?.style || cur?.style || "beat_drop"));
@@ -2212,7 +2231,7 @@
       }
       if (typeof anRes.duration === "number" && anRes.duration > 2) {
         _miniEditClipDuration = anRes.duration;
-        const maxDrop = Math.max(2, Math.round((anRes.duration - 0.5) * 10) / 10);
+        const maxDrop = Math.max(1.5, Math.round((anRes.duration - 0.5) * 10) / 10);
         $("me-drop-range").max = String(maxDrop);
         $("me-drop-time").max = String(maxDrop);
       }
@@ -2224,9 +2243,11 @@
       } else {
         setMiniEditDropVal(_miniEditSuggestedDrop);
       }
-      $("me-revert-btn").hidden = !anRes.can_revert;
-      $("me-analyze-badge").textContent = anRes.can_revert ? "Mini-Edit Active · Revert Available" : `Hook Ready · ${fmtDur(_miniEditClipDuration)}`;
-      $("me-analyze-badge").className = "tag-pill ready";
+      $("me-revert-btn").hidden = !(anRes.can_revert && editable);
+      if (editable) {
+        $("me-analyze-badge").textContent = anRes.can_revert ? "Mini-Edit Active · Revert Available" : `Hook Ready · ${fmtDur(_miniEditClipDuration)}`;
+        $("me-analyze-badge").className = "tag-pill ready";
+      }
 
       $("me-track-select").innerHTML = renderTrackSelectOptions(tracks, true);
       const activeTrack = anRes.current?.track_id || cur?.track_id || "";
@@ -2241,6 +2262,7 @@
         refreshMiniEditSongInfo(activeTrack, typeof anRes.current?.song_drop_sec === "number");
       }
     } catch (err) {
+      if (token !== _meOpenToken || !$("modal-miniedit").open) return;
       $("me-analyze-badge").textContent = "Analysis warning";
       $("me-analyze-badge").className = "tag-pill danger";
       $("me-error").textContent = err.message || "Could not analyze clip";
@@ -2249,6 +2271,7 @@
   }
 
   async function refreshStudioRenderSongInfo(trackId) {
+    const token = _srOpenToken;
     const infoEl = $("sr-me-song-info");
     if (!trackId) {
       _studioRenderSongDrop = null;
@@ -2258,6 +2281,7 @@
     if (infoEl) infoEl.textContent = "· detecting drop…";
     try {
       const res = await apiFetch(`/api/mini-edit/presets?track_id=${encodeURIComponent(trackId)}`);
+      if (token !== _srOpenToken) return;
       if (res.song && typeof res.song.song_drop_sec === "number") {
         _studioRenderSongDrop = Number(res.song.song_drop_sec);
         const bpmTxt = res.song.bpm ? ` · ~${Math.round(res.song.bpm)} BPM` : "";
@@ -2267,12 +2291,14 @@
         if (infoEl) infoEl.textContent = "";
       }
     } catch {
+      if (token !== _srOpenToken) return;
       _studioRenderSongDrop = null;
       if (infoEl) infoEl.textContent = "";
     }
   }
 
   async function analyzeStudioRenderDrop() {
+    const token = _srOpenToken;
     const sid = $("sr-source-id").value;
     const mid = $("sr-moment-id").value;
     const tid = $("sr-me-track")?.value || "";
@@ -2282,6 +2308,7 @@
       const q = new URLSearchParams({ moment_id: mid });
       if (tid) q.set("track_id", tid);
       const res = await apiFetch(`/api/studio/${sid}/mini-edit/analyze?${q.toString()}`);
+      if (token !== _srOpenToken || !$("modal-studio-render").open) return;
       if (Array.isArray(res.presets) && res.presets.length) {
         _miniEditPresetsCache = res.presets;
         populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, $("sr-me-style").value || "beat_drop");
@@ -2297,6 +2324,7 @@
         $("sr-me-song-info").textContent = `· Drop @ ${_studioRenderSongDrop.toFixed(1)}s${bpmTxt}`;
       }
     } catch (err) {
+      if (token !== _srOpenToken) return;
       $("sr-me-drop-reason").textContent = err.message ? `· ${err.message}` : "";
     }
   }
@@ -2305,10 +2333,12 @@
     const src = (state.studioState?.sources || []).find((s) => s.id === sourceId);
     const m = (src?.moments || []).find((x) => x.id === momentId);
     if (!src || !m) return;
+    const token = ++_srOpenToken;
 
     $("sr-source-id").value = src.id;
     $("sr-moment-id").value = m.id;
-    const dur = Math.max(0, Number(m.end || 0) - Number(m.start || 0));
+    const dur = Math.max(3, Number(m.end || 0) - Number(m.start || 0));
+    _studioRenderMomentDuration = dur;
     $("sr-moment-summary").textContent = `${fmtDur(m.start)} – ${fmtDur(m.end)} (${dur.toFixed(1)}s) · ${m.on_screen_hook || m.hook || "Moment"}`;
     $("sr-error").hidden = true;
     $("sr-submit-btn").disabled = false;
@@ -2320,15 +2350,20 @@
     const chosenReframe = $("studio-auto-reframe") ? $("studio-auto-reframe").checked : (localStorage.getItem("cutvelo_studio_auto_reframe") !== "0");
     const chosenTrim = $("studio-trim-silence") ? $("studio-trim-silence").checked : (localStorage.getItem("cutvelo_studio_trim_silence") === "1");
     const hasTranscript = Boolean(src.transcript_count || src.cues?.length);
+    const recipe = m.render_recipe && typeof m.render_recipe === "object" ? m.render_recipe : {};
 
     $("sr-fps").value = String(m.fps || 60);
-    $("sr-framing").value = m.framing_mode || chosenFraming || "auto";
-    $("sr-cap-style").value = m.caption_style || chosenStyle;
-    $("sr-cap-density").value = chosenDensity;
+    $("sr-framing").value = m.framing_mode || recipe.framing_mode || chosenFraming || "auto";
+    $("sr-cap-style").value = m.caption_style || recipe.caption_style || chosenStyle;
+    $("sr-cap-density").value = m.caption_density || recipe.caption_density || chosenDensity;
     $("sr-facecam").value = m.facecam_corner || "auto";
     $("sr-captions").checked = hasTranscript;
+    $("sr-captions").disabled = !hasTranscript;
+    $("sr-captions").title = hasTranscript ? "" : "Transcribe this source first to enable captions";
     $("sr-reframe").checked = chosenReframe;
     $("sr-trim").checked = chosenTrim && hasTranscript;
+    $("sr-trim").disabled = !hasTranscript;
+    $("sr-trim").title = hasTranscript ? "" : "Transcribe this source first to trim dead air";
     $("sr-zoom").checked = false;
     $("sr-autosend").checked = true;
 
@@ -2337,7 +2372,11 @@
     $("sr-me-fields").hidden = !Boolean(preMe?.enabled);
     populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, preMe?.style || "beat_drop");
     $("sr-me-capmode").value = preMe?.pure_no_captions ? "none" : (preMe?.hide_captions_after_drop === false ? "all" : "hook_only");
-    $("sr-me-drop").value = typeof preMe?.drop_time === "number" ? Number(preMe.drop_time).toFixed(1) : Math.min(4.0, Math.max(1.5, dur * 0.35)).toFixed(1);
+    const maxDropSr = Math.max(1.5, Math.round((dur - 0.5) * 10) / 10);
+    $("sr-me-drop").max = String(maxDropSr);
+    $("sr-me-drop").value = typeof preMe?.drop_time === "number"
+      ? Math.min(maxDropSr, Number(preMe.drop_time)).toFixed(1)
+      : Math.min(maxDropSr, Math.min(4.0, Math.max(1.5, dur * 0.35))).toFixed(1);
     $("sr-me-drop-reason").textContent = "";
     $("sr-me-song-mode").value = preMe?.song_mode === "drop_only" ? "drop_only" : "buildup";
     $("sr-me-song-info").textContent = "";
@@ -2353,6 +2392,7 @@
     $("modal-studio-render").showModal();
 
     const [presets, tracks] = await Promise.all([ensureMiniEditPresets(), ensureMusicTracksLoaded()]);
+    if (token !== _srOpenToken || !$("modal-studio-render").open) return;
     populateMiniEditStyleSelect($("sr-me-style"), presets, preMe?.style || "beat_drop");
     $("sr-me-track").innerHTML = renderTrackSelectOptions(tracks, true);
     if (preMe?.track_id) $("sr-me-track").value = preMe.track_id;
@@ -2364,14 +2404,18 @@
   function openManualCutModal(sourceId, momentObj = null) {
     const src = (state.studioState?.sources || []).find((s) => s.id === sourceId);
     if (!src) return;
-    const srcDur = Number(src.info?.duration || 60);
+    const srcDur = Math.max(3, Number(src.info?.duration || 60));
+    const maxEnd = Math.floor(srcDur * 10) / 10;
+    const maxStart = Math.max(0, Math.floor((srcDur - 3) * 10) / 10);
     $("mc-source-id").value = src.id;
     $("mc-moment-id").value = momentObj?.id || "";
     $("mc-heading").textContent = momentObj ? "✎ Edit Moment Cut" : "✂ Add Manual Cut";
-    $("mc-start").max = String(Math.max(1, Math.floor(srcDur)));
-    $("mc-end").max = String(Math.max(2, Math.ceil(srcDur)));
+    $("mc-start").max = String(maxStart);
+    $("mc-end").max = String(maxEnd);
     $("mc-start").value = momentObj ? Number(momentObj.start || 0).toFixed(1) : "0.0";
-    $("mc-end").value = momentObj ? Number(momentObj.end || 20).toFixed(1) : String(Math.min(25, Math.max(5, Math.round(srcDur))) .toFixed(1));
+    $("mc-end").value = momentObj
+      ? Math.min(maxEnd, Number(momentObj.end || maxEnd)).toFixed(1)
+      : Math.min(maxEnd, 25).toFixed(1);
     $("mc-hook").value = momentObj ? (momentObj.on_screen_hook || momentObj.hook || "") : "";
     $("mc-crop-x").value = String(Math.round(Number(momentObj?.crop_x ?? 50)));
     $("mc-error").hidden = true;
@@ -2423,6 +2467,7 @@
   }
 
   async function loadIgTrendingSounds() {
+    const token = _audioOpenToken;
     const listEl = $("audio-ig-list");
     const audioType = $("audio-ig-type")?.value || "music";
     const q = ($("audio-ig-search")?.value || "").trim();
@@ -2431,6 +2476,7 @@
       const qs = new URLSearchParams({ audio_type: audioType });
       if (q) qs.set("q", q);
       const res = await apiFetch(`/api/instagram/trending-audio?${qs.toString()}`);
+      if (token !== _audioOpenToken) return;
       _audioIgTracks = Array.isArray(res.tracks) ? res.tracks : [];
       if (!_audioIgTracks.length) {
         listEl.innerHTML = `<span class="muted" style="font-size:12px">No matching Instagram sounds returned. Try a different search or Auto-Pick mode.</span>`;
@@ -2438,6 +2484,7 @@
         renderIgTrendingList();
       }
     } catch (err) {
+      if (token !== _audioOpenToken) return;
       if (listEl) listEl.innerHTML = `<span class="error-text" style="font-size:12px">${esc(err.message || "Could not load Instagram sounds")}</span>`;
     }
   }
@@ -2445,10 +2492,17 @@
   async function openAudioModal(clipId) {
     const c = (state.appState?.clips || []).find((x) => x.id === clipId);
     if (!c) return;
+    const token = ++_audioOpenToken;
+    const editable = isClipEditableState(c);
     $("audio-clip-id").value = c.id;
     $("audio-clip-title").textContent = c.metadata?.youtube_title || c.filename || "";
-    $("audio-remove-mix-btn").hidden = !c.background_music;
-    $("audio-error").hidden = true;
+    $("audio-remove-mix-btn").hidden = !(c.background_music && editable);
+    $("audio-apply-mix-btn").disabled = !editable;
+    $("audio-save-ig-btn").disabled = !editable;
+    $("audio-error").hidden = editable;
+    if (!editable) {
+      $("audio-error").textContent = `This clip is "${c.state}" — only unsubmitted Ready clips can change audio settings.`;
+    }
 
     const bm = c.background_music && typeof c.background_music === "object" ? c.background_music : null;
     const cVol = typeof bm?.clip_volume === "number" ? bm.clip_volume : 100;
@@ -2481,6 +2535,7 @@
     $("modal-audio").showModal();
 
     const tracks = await ensureMusicTracksLoaded();
+    if (token !== _audioOpenToken || !$("modal-audio").open) return;
     $("audio-track-select").innerHTML = renderTrackSelectOptions(tracks, false);
     if (bm?.track_id) $("audio-track-select").value = bm.track_id;
     if (igMode === "selected") loadIgTrendingSounds();
@@ -3390,11 +3445,26 @@
       $("sr-me-fields").hidden = !on;
       if (on) analyzeStudioRenderDrop();
     });
+    $("sr-me-style")?.addEventListener("change", (e) => {
+      const meta = _miniEditPresetsCache.find((p) => p.id === e.target.value);
+      if (meta) {
+        if (typeof meta.default_music_vol === "number") {
+          $("sr-me-mvol").value = String(meta.default_music_vol);
+          $("sr-me-mvol-val").textContent = `${meta.default_music_vol}%`;
+        }
+        if (typeof meta.default_clip_vol === "number") {
+          $("sr-me-cvol").value = String(meta.default_clip_vol);
+          $("sr-me-cvol-val").textContent = `${meta.default_clip_vol}%`;
+        }
+      }
+    });
     $("sr-me-auto-btn")?.addEventListener("click", () => analyzeStudioRenderDrop());
     document.querySelectorAll("[data-sr-nudge]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const cur = Number($("sr-me-drop").value || _studioRenderSuggestedDrop || 4.0);
-        const next = Math.max(1.0, Math.round((cur + Number(btn.dataset.srNudge || 0)) * 10) / 10);
+        const curRaw = Number($("sr-me-drop").value);
+        const cur = Number.isFinite(curRaw) ? curRaw : (_studioRenderSuggestedDrop || 4.0);
+        const maxSr = Math.max(1.5, Math.round((_studioRenderMomentDuration - 0.5) * 10) / 10);
+        const next = Math.max(1.0, Math.min(maxSr, Math.round((cur + Number(btn.dataset.srNudge || 0)) * 10) / 10));
         $("sr-me-drop").value = next.toFixed(1);
       });
     });
@@ -3431,6 +3501,8 @@
       if (meOn) {
         const dropNum = Number($("sr-me-drop").value);
         const trackId = $("sr-me-track").value || null;
+        const mVolNum = Number($("sr-me-mvol").value);
+        const cVolNum = Number($("sr-me-cvol").value);
         payload.mini_edit = {
           enabled: true,
           style: $("sr-me-style").value || "beat_drop",
@@ -3438,8 +3510,8 @@
           track_id: trackId,
           song_drop_sec: trackId && typeof _studioRenderSongDrop === "number" ? _studioRenderSongDrop : undefined,
           song_mode: $("sr-me-song-mode").value === "drop_only" ? "drop_only" : "buildup",
-          edit_music_volume: Number($("sr-me-mvol").value || 85),
-          edit_clip_volume: Number($("sr-me-cvol").value || 35),
+          edit_music_volume: Number.isFinite(mVolNum) ? mVolNum : 85,
+          edit_clip_volume: Number.isFinite(cVolNum) ? cVolNum : 35,
           hide_captions_after_drop: capMode === "hook_only",
           pure_no_captions: capMode === "none",
           impact_text: ($("sr-me-impact").value || "").trim(),
@@ -3467,13 +3539,23 @@
       e.preventDefault();
       const sid = $("mc-source-id").value;
       const mid = $("mc-moment-id").value || "";
+      const src = (state.studioState?.sources || []).find((s) => s.id === sid);
+      const existing = mid ? (src?.moments || []).find((x) => x.id === mid) : null;
+      const srcDur = Number(src?.info?.duration || 0);
       const start = Number($("mc-start").value);
       const end = Number($("mc-end").value);
       const hook = ($("mc-hook").value || "").trim();
-      const cropX = Math.max(0, Math.min(100, Number($("mc-crop-x").value || 50)));
+      const rawCrop = $("mc-crop-x").value;
+      const cropNum = rawCrop === "" ? 50 : Number(rawCrop);
+      const cropX = Math.max(0, Math.min(100, Number.isFinite(cropNum) ? cropNum : 50));
       $("mc-error").hidden = true;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start + 0.5) {
-        $("mc-error").textContent = "End time must be at least 0.5s after start time.";
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || (end - start) < 3 || (end - start) > 180) {
+        $("mc-error").textContent = "Moment length must be between 3 and 180 seconds.";
+        $("mc-error").hidden = false;
+        return;
+      }
+      if (srcDur > 0 && end > srcDur + 0.05) {
+        $("mc-error").textContent = `End time cannot exceed source length (${srcDur.toFixed(1)}s).`;
         $("mc-error").hidden = false;
         return;
       }
@@ -3482,8 +3564,9 @@
         $("mc-error").hidden = false;
         return;
       }
-      const body = { start, end, hook, on_screen_hook: hook, crop_x: cropX, feedback: "keep" };
-      if (mid) body.id = mid;
+      const body = existing
+        ? { ...existing, id: mid, start, end, hook, on_screen_hook: hook, crop_x: cropX, feedback: "keep" }
+        : { start, end, hook, on_screen_hook: hook, crop_x: cropX, feedback: "keep" };
       $("mc-save-btn").disabled = true;
       try {
         await apiFetch(`/api/studio/${sid}/moments`, { method: "POST", body });
