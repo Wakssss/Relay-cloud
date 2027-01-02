@@ -1214,31 +1214,45 @@ def render_pair(source, moment, folder, with_captions=True):
             if abs(info["duration"] - (moment["end"]-moment["start"])) > dur_tol:
                 raise ValueError("Export duration did not match the selected cut.")
             if mini_edit_cfg:
-                from mini_edit import apply_mini_edit_to_file
-                variant_mp4 = folder / f"{variant}.mp4"
-                pre_backup = folder / f"{variant}-pre-miniedit.mp4"
-                shutil.copy2(variant_mp4, pre_backup)
-                data_root = folder.parents[2]
-                me_meta, _ = apply_mini_edit_to_file(
-                    src_video=pre_backup,
-                    out_video=variant_mp4,
-                    data_dir=data_root,
-                    style=mini_edit_cfg.get('style', 'beat_drop'),
-                    drop_time=mini_edit_cfg.get('drop_time'),
-                    track_id=mini_edit_cfg.get('track_id'),
-                    song_drop_sec=mini_edit_cfg.get('song_drop_sec'),
-                    song_mode=mini_edit_cfg.get('song_mode', 'buildup'),
-                    edit_music_volume=mini_edit_cfg.get('edit_music_volume', 85),
-                    edit_clip_volume=mini_edit_cfg.get('edit_clip_volume', 35),
-                    impact_text=mini_edit_cfg.get('impact_text', ''),
-                    cues=source.get('cues'),
-                    clip_start=moment['start'],
-                    clip_end=moment['end'],
-                    full_source_video=source.get('video'),
-                )
-                moment['mini_edit_result'] = me_meta
-                orig_moment['mini_edit_result'] = me_meta
-                warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
+                if float(info.get("duration") or 0.0) < 3.6:
+                    warnings.append(f"{variant}: Mini-Edit skipped (rendered clip is under 3.6s after trimming).")
+                else:
+                    from mini_edit import apply_mini_edit_to_file
+                    variant_mp4 = folder / f"{variant}.mp4"
+                    pre_backup = folder / f"{variant}-pre-miniedit.mp4"
+                    shutil.copy2(variant_mp4, pre_backup)
+                    data_root = folder.parents[2]
+                    eff_drop = mini_edit_cfg.get('drop_time')
+                    if eff_drop is not None and str(eff_drop).strip() != '':
+                        try:
+                            max_drop = max(1.0, round(float(info["duration"]) - 1.6, 2))
+                            eff_drop = round(max(1.0, min(float(eff_drop), max_drop)), 2)
+                        except (TypeError, ValueError):
+                            eff_drop = None
+                    me_meta, _ = apply_mini_edit_to_file(
+                        src_video=pre_backup,
+                        out_video=variant_mp4,
+                        data_dir=data_root,
+                        style=mini_edit_cfg.get('style', 'beat_drop'),
+                        drop_time=eff_drop,
+                        track_id=mini_edit_cfg.get('track_id'),
+                        song_drop_sec=mini_edit_cfg.get('song_drop_sec'),
+                        song_mode=mini_edit_cfg.get('song_mode', 'buildup'),
+                        edit_music_volume=mini_edit_cfg.get('edit_music_volume', 85),
+                        edit_clip_volume=mini_edit_cfg.get('edit_clip_volume', 35),
+                        hook_music_volume=mini_edit_cfg.get('hook_music_volume'),
+                        isolate_vocals=mini_edit_cfg.get('isolate_vocals'),
+                        hook_caption=mini_edit_cfg.get('hook_caption', ''),
+                        hook_caption_duration=mini_edit_cfg.get('hook_caption_duration'),
+                        impact_text=mini_edit_cfg.get('impact_text', ''),
+                        cues=source.get('cues'),
+                        clip_start=moment['start'],
+                        clip_end=moment['end'],
+                        full_source_video=source.get('video'),
+                    )
+                    moment['mini_edit_result'] = me_meta
+                    orig_moment['mini_edit_result'] = me_meta
+                    warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
             raw_co = moment.get('cold_open')
             co_explicitly_on = isinstance(raw_co, dict) and raw_co.get('enabled') is True
             co_explicitly_off = (raw_co is False) or (isinstance(raw_co, dict) and raw_co.get('enabled') is False)
@@ -2551,24 +2565,38 @@ def install_studio(app, store, data, import_export, vault=None):
             me_style = str(raw_me.get("style") or "beat_drop").strip().lower()
             if me_style not in VALID_STYLE_IDS:
                 me_style = "beat_drop"
-            me_drop = detect_clip_hook_drop(
-                source["video"],
-                cues=source.get("cues"),
-                clip_start=snapped_moment["start"],
-                clip_duration=snapped_dur,
-            )["drop_time"]
+            me_drop = raw_me.get("drop_time")
+            if me_drop is None or str(me_drop).strip() == "":
+                me_drop = detect_clip_hook_drop(
+                    source["video"],
+                    cues=source.get("cues"),
+                    clip_start=snapped_moment["start"],
+                    clip_duration=snapped_dur,
+                )["drop_time"]
+            else:
+                try:
+                    me_drop = float(me_drop)
+                except (TypeError, ValueError):
+                    raise ValueError("Enter a valid Mini-Edit drop time in seconds.") from None
+            me_track_id = str(raw_me.get("track_id") or "").strip() or None
+            if me_track_id and music_block_reason(plan):
+                me_track_id = None
             me_cfg = {
                 "enabled": True,
                 "style": me_style,
                 "drop_time": round(float(me_drop), 2),
-                "track_id": None,
-                "song_drop_sec": None,
-                "song_mode": "buildup",
-                "edit_music_volume": 85,
-                "edit_clip_volume": 35,
-                "hide_captions_after_drop": True,
-                "pure_no_captions": False,
-                "impact_text": "",
+                "track_id": me_track_id,
+                "song_drop_sec": raw_me.get("song_drop_sec"),
+                "song_mode": "drop_only" if raw_me.get("song_mode") == "drop_only" else "buildup",
+                "edit_music_volume": raw_me.get("edit_music_volume", 85),
+                "edit_clip_volume": raw_me.get("edit_clip_volume", 35),
+                "hook_music_volume": raw_me.get("hook_music_volume"),
+                "isolate_vocals": raw_me.get("isolate_vocals"),
+                "hook_caption": str(raw_me.get("hook_caption") or "").strip()[:96],
+                "hook_caption_duration": raw_me.get("hook_caption_duration"),
+                "hide_captions_after_drop": raw_me.get("hide_captions_after_drop", True) is not False,
+                "pure_no_captions": bool(raw_me.get("pure_no_captions")),
+                "impact_text": str(raw_me.get("impact_text") or "").strip()[:32],
             }
             export["moment"]["mini_edit"] = me_cfg
             export["mini_edit"] = me_cfg
@@ -3352,7 +3380,10 @@ def install_studio(app, store, data, import_export, vault=None):
                 if me_drop is None or str(me_drop).strip() == '':
                     me_drop = detect_clip_hook_drop(source['video'], cues=source.get('cues'), clip_start=snapped_moment['start'], clip_duration=snapped_dur)['drop_time']
                 else:
-                    me_drop = float(me_drop)
+                    try:
+                        me_drop = float(me_drop)
+                    except (TypeError, ValueError):
+                        raise ValueError('Enter a valid Mini-Edit drop time in seconds.') from None
                 me_track_id = str(raw_me.get('track_id') or '').strip() or None
                 if me_track_id and music_block_reason(source.get('campaign')):
                     me_track_id = None
@@ -3365,6 +3396,10 @@ def install_studio(app, store, data, import_export, vault=None):
                     'song_mode': 'drop_only' if raw_me.get('song_mode') == 'drop_only' else 'buildup',
                     'edit_music_volume': raw_me.get('edit_music_volume', 85),
                     'edit_clip_volume': raw_me.get('edit_clip_volume', 35),
+                    'hook_music_volume': raw_me.get('hook_music_volume'),
+                    'isolate_vocals': raw_me.get('isolate_vocals'),
+                    'hook_caption': str(raw_me.get('hook_caption') or '').strip()[:96],
+                    'hook_caption_duration': raw_me.get('hook_caption_duration'),
                     'hide_captions_after_drop': raw_me.get('hide_captions_after_drop', True) is not False,
                     'pure_no_captions': bool(raw_me.get('pure_no_captions')),
                     'impact_text': str(raw_me.get('impact_text') or '').strip()[:32],

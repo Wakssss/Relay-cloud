@@ -197,8 +197,7 @@ def _decode_mono_f32(media_path, sr=11025, start=0.0, max_seconds=65.0):
 def detect_clip_hook_drop(video_path, cues=None, clip_start=0.0, clip_duration=None):
     """Auto-detect when the character finishes their opening quote / hook so the beat drop hits right after."""
     if clip_duration is None:
-        info = probe(video_path)
-        clip_duration = float(info.get("duration") or 12.0)
+        clip_duration = _probe_any_duration(video_path) or 12.0
     dur = max(3.0, float(clip_duration))
     lo = min(2.2, max(1.1, dur * 0.16))
     # Leave enough runway (at least 36% or 2.4s) for the post-drop full-video montage edit
@@ -673,7 +672,7 @@ def _select_subject_beat_sections(
             avg_h = np.mean(hook_hists, axis=0)
             hook_hist = avg_h / (float(np.linalg.norm(avg_h)) + 1e-6)
 
-        max_seg_tail = max(1.35, max(beat_durs) + 0.55)
+        max_seg_tail = max(1.8, max(beat_durs) * 1.55 + 0.55)
         use_motion_pairs = _has_cv2()
 
         # 2. PRIMARY MODE: Full-Video Chapter Montage (pulls 100% of post-drop edits from across the ENTIRE source video!)
@@ -1081,7 +1080,7 @@ def _segment_vf(
         parts.append(f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1")
         parts.append(f"fps={fps}")
         if is_drop and impact_png:
-            png_escaped = str(impact_png["path"]).replace("\\", "/").replace(":", "\\:")
+            png_escaped = str(impact_png["path"]).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             base_chain = ",".join(parts)
             return (
                 f"[0:v]{base_chain}[vmain];"
@@ -1201,7 +1200,7 @@ def _segment_vf(
 
     if is_drop and impact_png:
         # Pop-in centered impact title for 0.85s right on the drop
-        png_escaped = str(impact_png["path"]).replace("\\", "/").replace(":", "\\:")
+        png_escaped = str(impact_png["path"]).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
         base_chain = ",".join(parts)
         return (
             f"[0:v]{base_chain}[vmain];"
@@ -1571,7 +1570,7 @@ def apply_mini_edit_to_file(
                     f"if(lt(t,{drop_sec + 0.14:.3f}),1.0-(1.0-{clip_post_gain:.4f})*(t-{drop_sec:.3f})/0.14,{clip_post_gain:.4f}))"
                 )
                 af_parts.append(
-                    f"[{clip_a_idx}:a]atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"[{clip_a_idx}:a]apad,atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
                     f"aresample=48000,{iso_chain}aformat=channel_layouts=stereo,"
                     f"volume='{duck_expr}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.40[va]"
                 )
