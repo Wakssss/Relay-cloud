@@ -14,7 +14,7 @@ import tempfile
 import numpy as np
 
 from content import probe
-from media_tools import ensure_media_tools
+from media_tools import ensure_media_tools, filter_complex_script_flag
 from music_beats import detect_beats as detect_music_beats
 
 MINI_EDIT_STYLES = [
@@ -22,7 +22,7 @@ MINI_EDIT_STYLES = [
         "id": "beat_drop",
         "name": "Beat Drop Punch",
         "badge": "Recommended",
-        "summary": "Raw hook, then white impact flash, beat-synced zoom punches & crisp contrast on the drop.",
+        "summary": "Raw hook, then white impact flash into beat-synced character/subject hero cuts with whip, zoom & diagonal transitions.",
         "default_clip_vol": 35,
         "default_music_vol": 85,
     },
@@ -30,7 +30,7 @@ MINI_EDIT_STYLES = [
         "id": "velocity_drop",
         "name": "Velocity Ramp",
         "badge": "TikTok Edit",
-        "summary": "Raw hook, then alternating slow-mo (0.65x) & speed-ramp (1.42x) cuts locked to song beats.",
+        "summary": "Raw hook, then alternating slow-mo (0.68x) & speed-ramp (1.42x) character hero cuts with kinetic whip & squeeze transitions.",
         "default_clip_vol": 15,
         "default_music_vol": 92,
     },
@@ -38,7 +38,7 @@ MINI_EDIT_STYLES = [
         "id": "dark_aura",
         "name": "Dark Aura / Phonk",
         "badge": "Hard Edit",
-        "summary": "Raw hook, then moody dark grade, vignette, bass-shake & heavy flash hits on every beat.",
+        "summary": "Raw hook, then moody dark grade, bass-shake character cuts & glitch/pixelize/radial flash transitions on every beat.",
         "default_clip_vol": 20,
         "default_music_vol": 90,
     },
@@ -46,7 +46,7 @@ MINI_EDIT_STYLES = [
         "id": "square_cinema",
         "name": "Square Cinema 1:1",
         "badge": "Anime Edit",
-        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, soft speech bed & beat-synced velocity drop.",
+        "summary": "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art & beat-synced character montage with whip/slash transitions.",
         "default_clip_vol": 0,
         "default_music_vol": 100,
         "default_hook_music_vol": 14,
@@ -55,7 +55,7 @@ MINI_EDIT_STYLES = [
         "id": "hopecore_cinema",
         "name": "Hopecore Cinema",
         "badge": "Emotional",
-        "summary": "Tall full-screen framing, warm golden halation glow, whisper-soft music under speech & loud clean-cut drop montage.",
+        "summary": "Tall full-screen framing, warm golden halation glow, smooth emotional transitions & beat-locked character highlight montage.",
         "default_clip_vol": 0,
         "default_music_vol": 115,
         "default_hook_music_vol": 14,
@@ -64,13 +64,45 @@ MINI_EDIT_STYLES = [
         "id": "clean_punch",
         "name": "Clean Punch",
         "badge": "Brand Safe",
-        "summary": "Zero flash — crisp beat-synced zoom punches & subtle color pop after the hook.",
+        "summary": "Zero flash — crisp beat-synced subject hero cuts with smooth whip, zoom & dissolve transitions.",
         "default_clip_vol": 45,
         "default_music_vol": 75,
     },
 ]
 
 VALID_STYLE_IDS = frozenset(s["id"] for s in MINI_EDIT_STYLES)
+
+# Curated FFmpeg xfade transition palettes (index 0 = Hook -> Beat Drop impact; 1..N = post-drop beat transitions)
+STYLE_TRANSITIONS: dict[str, list[str]] = {
+    "beat_drop": [
+        "fadewhite", "zoomin", "slideleft", "slideright", "diagtl",
+        "slideup", "circleopen", "smoothleft", "diagbr", "slidedown",
+        "hblur", "smoothright", "diagtr", "coverleft",
+    ],
+    "velocity_drop": [
+        "fadewhite", "zoomin", "smoothleft", "smoothright", "diagbr",
+        "slidedown", "squeezeh", "slideleft", "circleopen", "diagtl",
+        "slideup", "hblur", "slideright", "squeezev",
+    ],
+    "dark_aura": [
+        "fadewhite", "pixelize", "zoomin", "diagtl", "radial",
+        "slideleft", "hblur", "slideright", "diagbr", "squeezev",
+        "pixelize", "circleclose", "slideup", "radial",
+    ],
+    "square_cinema": [
+        "fadewhite", "slideleft", "zoomin", "slideright", "diagtl",
+        "slideup", "diagbr", "smoothleft", "circleopen", "slidedown",
+        "smoothright", "hblur", "diagtr", "slideleft",
+    ],
+    "hopecore_cinema": [
+        "fade", "smoothleft", "dissolve", "smoothright", "circleopen",
+        "fade", "smoothup", "dissolve", "smoothdown", "fade",
+    ],
+    "clean_punch": [
+        "smoothleft", "zoomin", "smoothright", "slideup", "dissolve",
+        "smoothdown", "circleopen", "slideleft", "smoothright", "zoomin",
+    ],
+}
 
 
 def _ffmpeg():
@@ -108,11 +140,38 @@ def _has_audio_stream(video_path):
                 text=True,
                 stderr=subprocess.DEVNULL,
                 timeout=20,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
         )
         return bool(raw.get("streams"))
     except Exception:
         return True
+
+
+def _probe_any_duration(video_path) -> float:
+    """Probe duration of any video (landscape, portrait, or square) without portrait-only validation."""
+    try:
+        raw = json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "json",
+                    str(video_path),
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        )
+        return float((raw.get("format") or {}).get("duration") or 0.0)
+    except Exception:
+        return 0.0
 
 
 def _decode_mono_f32(media_path, sr=11025, start=0.0, max_seconds=65.0):
@@ -302,9 +361,10 @@ def detect_song_drop(audio_path):
 def _select_cut_beats(rel_beats, edit_duration, style_id="beat_drop", bpm=124.0):
     """Pick clean, punchy beat-hit intervals across the post-drop section (never jittery or over-cut)."""
     edit_dur = max(1.0, float(edit_duration))
-    # Target rhythmic spacing: every 2 beats (~0.85s–1.35s) for punchy edits, max 11 segments for fast Render speed
-    min_gap = 0.48 if style_id == "hopecore_cinema" else (0.72 if style_id in ("velocity_drop", "dark_aura", "square_cinema") else 0.85)
-    max_gap = 0.85 if style_id == "hopecore_cinema" else (1.15 if style_id == "square_cinema" else (1.45 if style_id in ("velocity_drop", "dark_aura") else 1.75))
+    max_segs = 9 if _is_cloud() else 13
+    # Target rhythmic spacing: snappy beat hits with room for clean xfade transitions
+    min_gap = 0.52 if style_id == "hopecore_cinema" else (0.64 if style_id in ("velocity_drop", "dark_aura", "square_cinema") else 0.72)
+    max_gap = 0.92 if style_id == "hopecore_cinema" else (1.10 if style_id == "square_cinema" else (1.30 if style_id in ("velocity_drop", "dark_aura") else 1.55))
 
     beats = [0.0]
     for b in rel_beats:
@@ -312,33 +372,402 @@ def _select_cut_beats(rel_beats, edit_duration, style_id="beat_drop", bpm=124.0)
             continue
         if b - beats[-1] >= min_gap:
             beats.append(round(b, 3))
-            if len(beats) >= 11:
+            if len(beats) >= max_segs:
                 break
 
     # If song beats were sparse or missing, synthesize crisp tempo grid
-    if len(beats) < 2 and edit_dur >= 1.8:
+    if len(beats) < 2 and edit_dur >= 1.5:
         beat_step = (60.0 / max(80.0, min(170.0, bpm or 124.0))) * 2.0
         beat_step = max(min_gap, min(max_gap, beat_step))
         t = beat_step
-        while t < edit_dur - 0.45 and len(beats) < 11:
+        while t < edit_dur - 0.45 and len(beats) < max_segs:
             beats.append(round(t, 3))
             t += beat_step
 
-    # Subdivide any overly long gaps
+    # Subdivide any overly long gaps so every beat feels alive with transitions
     refined = [beats[0]]
     for b in beats[1:]:
-        while b - refined[-1] > max_gap * 1.35 and len(refined) < 11:
+        while b - refined[-1] > max_gap * 1.30 and len(refined) < max_segs:
             refined.append(round(refined[-1] + max_gap, 3))
-        if b - refined[-1] >= 0.45:
+        if b - refined[-1] >= 0.46:
             refined.append(b)
-    if edit_dur - refined[-1] > max_gap * 1.4 and len(refined) < 11:
+    if edit_dur - refined[-1] > max_gap * 1.35 and len(refined) < max_segs:
         t = refined[-1] + max_gap
-        while t < edit_dur - 0.45 and len(refined) < 11:
+        while t < edit_dur - 0.45 and len(refined) < max_segs:
             refined.append(round(t, 3))
             t += max_gap
 
     refined.append(round(edit_dur, 3))
     return refined
+
+
+_HAAR_CACHE: dict[str, object] = {}
+
+
+def _get_haar_cascades():
+    """Lazily load OpenCV Haar face + upper-body cascades (optional; graceful None if cv2 unavailable)."""
+    if "loaded" in _HAAR_CACHE:
+        return _HAAR_CACHE.get("cascades") or []
+    _HAAR_CACHE["loaded"] = True
+    cascades = []
+    try:
+        import cv2
+        base = Path(cv2.data.haarcascades)
+        for name, weight in (
+            ("haarcascade_frontalface_default.xml", 1.0),
+            ("haarcascade_profileface.xml", 0.85),
+            ("haarcascade_upperbody.xml", 0.65),
+        ):
+            p = base / name
+            if p.is_file():
+                clf = cv2.CascadeClassifier(str(p))
+                if not clf.empty():
+                    cascades.append((clf, weight))
+    except Exception:
+        cascades = []
+    _HAAR_CACHE["cascades"] = cascades
+    return cascades
+
+
+def _subject_rgb_hist(rgb: np.ndarray, cx: float, cy: float) -> np.ndarray:
+    """Compute L2-normalized 8x8x8 RGB histogram around the detected character/subject region."""
+    h, w = rgb.shape[:2]
+    rx = max(12, int(w * 0.28))
+    ry = max(12, int(h * 0.30))
+    px = int(max(0, min(w - 1, round(cx * w))))
+    py = int(max(0, min(h - 1, round(cy * h))))
+    x0, x1 = max(0, px - rx), min(w, px + rx)
+    y0, y1 = max(0, py - ry), min(h, py + ry)
+    crop = rgb[y0:y1, x0:x1]
+    if crop.size == 0:
+        crop = rgb
+    bins = (crop.astype(np.uint16) >> 5)
+    idx = (bins[:, :, 0] << 6) | (bins[:, :, 1] << 3) | bins[:, :, 2]
+    hist = np.bincount(idx.ravel(), minlength=512).astype(np.float32)
+    norm = float(np.linalg.norm(hist)) + 1e-6
+    return hist / norm
+
+
+def _analyze_frame_subject(rgb: np.ndarray, hook_hist: np.ndarray | None = None, next_rgb: np.ndarray | None = None) -> dict:
+    """Score a frame for character / main-subject presence, sharpness, action, and subject center (cx, cy)."""
+    h, w = rgb.shape[:2]
+    gray = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]).astype(np.float32)
+    mean_luma = float(np.mean(gray))
+    if mean_luma < 15.0 or mean_luma > 243.0:
+        return {"score": -5.0, "cx": 0.5, "cy": 0.45, "has_face": False}
+
+    # Gradient / edge energy map (catches anime characters, silhouettes, game heroes & sharp details)
+    gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
+    edge = gx + gy
+    sharpness = float(np.mean(edge))
+
+    # Color richness / saturation energy (character foregrounds pop vs flat walls/sky)
+    cmax = np.max(rgb, axis=2).astype(np.float32)
+    cmin = np.min(rgb, axis=2).astype(np.float32)
+    sat = (cmax - cmin) / (cmax + 1.0)
+    sal_map = edge * (0.7 + 0.9 * sat)
+
+    # Soft center-upper prior so background corners don't steal focus
+    yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    prior = np.exp(-(((xx - 0.5) / 0.42) ** 2 + ((yy - 0.43) / 0.42) ** 2))
+    weighted = sal_map * (0.45 + 0.55 * prior)
+    tot_w = float(np.sum(weighted)) + 1e-6
+    sal_cx = float(np.sum(weighted * xx) / tot_w)
+    sal_cy = float(np.sum(weighted * yy) / tot_w)
+
+    # Foreground vs border contrast ratio
+    inner = sal_map[int(h * 0.14):int(h * 0.86), int(w * 0.14):int(w * 0.86)]
+    fg_ratio = float(np.mean(inner) / (float(np.mean(sal_map)) + 1e-4)) if inner.size else 1.0
+
+    # OpenCV Haar face + upper-body detection for exact character / person lock-on
+    face_score = 0.0
+    cx, cy = sal_cx, sal_cy
+    has_face = False
+    cascades = _get_haar_cascades()
+    if cascades:
+        try:
+            g8 = np.clip(gray, 0, 255).astype(np.uint8)
+            best_area = 0.0
+            for clf, wt in cascades:
+                boxes = clf.detectMultiScale(g8, scaleFactor=1.18, minNeighbors=3, minSize=(22, 22))
+                for (bx, by, bw, bh) in boxes:
+                    area = float(bw * bh) / float(max(1, w * h))
+                    cand_score = wt * (1.2 + min(1.8, area * 9.0))
+                    if cand_score > face_score or (cand_score == face_score and area > best_area):
+                        face_score = cand_score
+                        best_area = area
+                        cx = (bx + bw * 0.5) / float(w)
+                        cy = (by + bh * 0.46) / float(h)
+                        has_face = True
+                if has_face and face_score >= 1.3:
+                    break
+        except Exception:
+            pass
+
+    cx = max(0.20, min(0.80, float(cx)))
+    cy = max(0.22, min(0.74, float(cy)))
+
+    # Hook subject color-signature match (prioritizes the SAME character / main subject!)
+    hist_sim = 0.5
+    if hook_hist is not None:
+        h_cur = _subject_rgb_hist(rgb, cx, cy)
+        hist_sim = float(np.clip(np.dot(h_cur, hook_hist), 0.0, 1.0))
+
+    # Motion energy against a nearby frame (active pose/expression/action > static freeze)
+    motion = 0.0
+    if next_rgb is not None and next_rgb.shape == rgb.shape:
+        motion = float(np.mean(np.abs(next_rgb.astype(np.float32) - rgb.astype(np.float32)))) / 255.0
+
+    # Combined viral hero score
+    score = (
+        face_score * 2.4
+        + hist_sim * 2.2
+        + min(2.0, sharpness / 18.0) * 1.15
+        + min(1.6, fg_ratio) * 0.85
+        + min(1.4, motion * 9.0) * 1.10
+        + float(np.mean(sat)) * 0.65
+    )
+    return {"score": round(score, 4), "cx": round(cx, 3), "cy": round(cy, 3), "has_face": has_face}
+
+
+def _sample_video_rgb_frames(video_path: Path, timestamps: list[float], target_w: int = 224) -> dict[float, np.ndarray]:
+    """Fast batch frame extractor (OpenCV direct seek, with FFmpeg fallback) returning {t: RGB ndarray}."""
+    out: dict[float, np.ndarray] = {}
+    if not timestamps or not video_path.is_file():
+        return out
+    try:
+        import cv2
+        cap = cv2.VideoCapture(str(video_path))
+        if cap.isOpened():
+            for t in timestamps:
+                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, float(t)) * 1000.0)
+                ok, bgr = cap.read()
+                if ok and bgr is not None and bgr.size > 0:
+                    oh, ow = bgr.shape[:2]
+                    if ow > target_w:
+                        nh = max(16, int(round(oh * (target_w / float(ow)))))
+                        bgr = cv2.resize(bgr, (target_w, nh), interpolation=cv2.INTER_AREA)
+                    out[t] = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            cap.release()
+            if out:
+                return out
+    except Exception:
+        pass
+
+    # Pure FFmpeg single-pass fallback when OpenCV isn't installed (e.g. slim Render container)
+    try:
+        from PIL import Image
+        ffmpeg = _ffmpeg()
+        me_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            for idx, t in enumerate(timestamps[:24]):
+                img_p = td_p / f"f_{idx:03d}.jpg"
+                subprocess.run(
+                    [
+                        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                        "-ss", f"{max(0.0, float(t)):.3f}", "-i", str(video_path),
+                        "-frames:v", "1", "-vf", f"scale={target_w}:-2", "-q:v", "5", str(img_p),
+                    ],
+                    capture_output=True, timeout=6, creationflags=me_flags,
+                )
+                if img_p.is_file():
+                    with Image.open(img_p) as im:
+                        out[t] = np.asarray(im.convert("RGB"))
+    except Exception:
+        pass
+    return out
+
+
+def _select_subject_beat_sections(
+    src_path: Path,
+    duration: float,
+    drop_sec: float,
+    beat_durs: list[float],
+    full_source_video: Path | None = None,
+) -> list[dict]:
+    """Select character / main-subject hero sections for every post-drop beat cut.
+
+    1. Learns the main character / subject from the Hook (0 -> drop_sec).
+    2. Scans the post-drop clip AND (when available) the full parent source video for sharp,
+       high-action shots of that main character / subject.
+    3. Places the #1 hero shot right on Beat 0 (the beat drop) and sequences diverse angles
+       across Beats 1..N with per-cut subject center (cx, cy) for tight framing.
+    """
+    n_beats = len(beat_durs)
+    if n_beats <= 0:
+        return []
+
+    # Default linear fallback plan (used only if frame scanning yields nothing)
+    linear_plan = []
+    rel = 0.0
+    for d in beat_durs:
+        linear_plan.append({
+            "source": src_path,
+            "start": min(max(0.0, duration - 0.35), drop_sec + rel),
+            "cx": 0.5,
+            "cy": 0.45,
+            "is_full_src": False,
+            "score": 0.0,
+        })
+        rel += d
+
+    try:
+        # 1. Learn Hook's main character/subject color signature
+        hook_ts = [round(max(0.15, min(drop_sec - 0.15, drop_sec * frac)), 2) for frac in (0.25, 0.55, 0.82)]
+        hook_frames = _sample_video_rgb_frames(src_path, sorted(set(hook_ts)))
+        hook_hists = []
+        for rgb in hook_frames.values():
+            an = _analyze_frame_subject(rgb)
+            if an["score"] > 0:
+                hook_hists.append(_subject_rgb_hist(rgb, an["cx"], an["cy"]))
+        hook_hist = None
+        if hook_hists:
+            avg_h = np.mean(hook_hists, axis=0)
+            hook_hist = avg_h / (float(np.linalg.norm(avg_h)) + 1e-6)
+
+        # 2. Build candidate pools: (A) post-drop clip itself + (B) full parent source video if present
+        candidates: list[dict] = []
+        max_clip_cands = 14 if _is_cloud() else 24
+        post_span = max(0.5, duration - drop_sec - 0.45)
+        step_clip = max(0.45, post_span / max(1, max_clip_cands))
+        clip_ts = []
+        t = drop_sec
+        while t < duration - 0.42 and len(clip_ts) < max_clip_cands:
+            clip_ts.append(round(t, 2))
+            t += step_clip
+        if clip_ts:
+            all_ts = sorted(set(clip_ts + [round(min(duration - 0.25, x + 0.18), 2) for x in clip_ts]))
+            frames = _sample_video_rgb_frames(src_path, all_ts)
+            for ct in clip_ts:
+                rgb = frames.get(ct)
+                if rgb is None:
+                    continue
+                nxt = frames.get(round(min(duration - 0.25, ct + 0.18), 2))
+                an = _analyze_frame_subject(rgb, hook_hist=hook_hist, next_rgb=nxt)
+                if an["score"] > 0.2:
+                    candidates.append({
+                        "source": src_path,
+                        "file_dur": duration,
+                        "start": ct,
+                        "cx": an["cx"],
+                        "cy": an["cy"],
+                        "is_full_src": False,
+                        "score": an["score"] + 0.15,  # slight affinity for the chosen clip's own continuity
+                        "has_face": an["has_face"],
+                    })
+
+        # Also scan full parent source video (when distinct & longer) for epic extra character hero shots!
+        if full_source_video and Path(full_source_video).is_file():
+            fsp = Path(full_source_video)
+            try:
+                same_file = fsp.resolve() == src_path.resolve()
+            except Exception:
+                same_file = False
+            if not same_file:
+                fs_dur = _probe_any_duration(fsp)
+                if fs_dur >= max(8.0, duration + 3.0):
+                    max_fs_cands = 12 if _is_cloud() else 26
+                    lo_fs = min(2.0, fs_dur * 0.04)
+                    hi_fs = max(lo_fs + 2.0, fs_dur - 2.0)
+                    fs_ts = [round(lo_fs + (hi_fs - lo_fs) * (i + 0.5) / max_fs_cands, 2) for i in range(max_fs_cands)]
+                    fs_all = sorted(set(fs_ts + [round(min(fs_dur - 0.3, x + 0.18), 2) for x in fs_ts]))
+                    fs_frames = _sample_video_rgb_frames(fsp, fs_all)
+                    for ct in fs_ts:
+                        rgb = fs_frames.get(ct)
+                        if rgb is None:
+                            continue
+                        nxt = fs_frames.get(round(min(fs_dur - 0.3, ct + 0.18), 2))
+                        an = _analyze_frame_subject(rgb, hook_hist=hook_hist, next_rgb=nxt)
+                        if an["score"] > 0.5:
+                            candidates.append({
+                                "source": fsp,
+                                "file_dur": fs_dur,
+                                "start": ct,
+                                "cx": an["cx"],
+                                "cy": an["cy"],
+                                "is_full_src": True,
+                                "score": an["score"],
+                                "has_face": an["has_face"],
+                            })
+
+        if not candidates:
+            return linear_plan
+
+        # 3. Pick diverse, non-overlapping top character/subject hero sections
+        ranked = sorted(candidates, key=lambda c: c["score"], reverse=True)
+        picked: list[dict] = []
+        min_sep = max(1.1, (sum(beat_durs) / max(1, n_beats)) * 1.15)
+        for cand in ranked:
+            if len(picked) >= n_beats:
+                break
+            # Ensure enough tail footage exists in that source file
+            need_d = max(beat_durs[len(picked)], 0.8) + 0.4
+            if cand["start"] + need_d > cand["file_dur"]:
+                continue
+            too_close = any(
+                (p["source"] == cand["source"] and abs(p["start"] - cand["start"]) < min_sep)
+                for p in picked
+            )
+            if too_close:
+                continue
+            picked.append(cand)
+
+        # Relax spacing if clip is very short so we still fill all beat slots with the best character frames
+        if len(picked) < n_beats:
+            for cand in ranked:
+                if len(picked) >= n_beats:
+                    break
+                need_d = max(beat_durs[len(picked)], 0.5) + 0.35
+                if cand["start"] + need_d > cand["file_dur"]:
+                    continue
+                if any(p["source"] == cand["source"] and abs(p["start"] - cand["start"]) < 0.45 for p in picked):
+                    continue
+                picked.append(cand)
+
+        if not picked:
+            return linear_plan
+
+        # Beat 0 (THE BEAT DROP) = #1 highest-scoring character/subject hero moment!
+        # Beats 1..N = remaining picks ordered cleanly for cinematic flow (chronological per source, interleaved)
+        hero0 = picked[0]
+        rest = sorted(picked[1:], key=lambda c: (0 if not c["is_full_src"] else 1, c["start"]))
+        if any(c["is_full_src"] for c in rest) and any(not c["is_full_src"] for c in rest):
+            clip_only = [c for c in rest if not c["is_full_src"]]
+            src_only = [c for c in rest if c["is_full_src"]]
+            interleaved = []
+            while clip_only or src_only:
+                if src_only:
+                    interleaved.append(src_only.pop(0))
+                if clip_only:
+                    interleaved.append(clip_only.pop(0))
+            rest = interleaved
+
+        ordered = [hero0] + rest
+        # Pad if short clip had fewer unique candidates than beats
+        result = []
+        for i in range(n_beats):
+            if i < len(ordered):
+                result.append(ordered[i])
+            else:
+                result.append(linear_plan[i])
+        return result
+    except Exception:
+        return linear_plan
+
+
+def _pick_beat_transitions(style_id: str, n_transitions: int) -> list[str]:
+    """Return `n_transitions` diverse FFmpeg xfade names tailored to `style_id` (no consecutive repeats)."""
+    palette = STYLE_TRANSITIONS.get(style_id) or STYLE_TRANSITIONS["beat_drop"]
+    out = []
+    for i in range(max(0, n_transitions)):
+        name = palette[i % len(palette)]
+        if out and name == out[-1] and len(palette) > 1:
+            name = palette[(i + 1) % len(palette)]
+        out.append(name)
+    return out
 
 
 def _render_impact_title_png(text, out_path, width=1080):
@@ -499,18 +928,34 @@ def _render_hook_caption_png(text, out_path, width=1080, height=1920, caption_st
     return {"path": str(out_path), "text": raw}
 
 
-def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=None, already_sized=False):
-    """Build fast, jitter-free per-frame FFmpeg video filter for a single post-drop beat segment."""
+def _segment_vf(
+    width,
+    height,
+    fps,
+    style_id,
+    seg_idx,
+    speed=1.0,
+    impact_png=None,
+    already_sized=False,
+    subject_cx=0.5,
+    subject_cy=0.45,
+    seg_dur=1.0,
+):
+    """Build subject-centered, kinetic per-frame FFmpeg filter for a single post-drop beat segment."""
     is_drop = seg_idx == 0
     direction = 1 if (seg_idx % 2 == 0) else -1
+    cx = max(0.18, min(0.82, float(subject_cx)))
+    cy = max(0.20, min(0.75, float(subject_cy)))
+    dur_safe = max(0.35, float(seg_dur))
+    move_kind = 0 if is_drop else (1 + ((seg_idx - 1) % 4))  # 0=drop_slam, 1=push_in, 2=pull_reveal, 3=whip_left, 4=whip_right
 
     if style_id == "square_cinema":
         sq = (min(width, height) // 2) * 2
         y_pad = max(0, (height - sq) // 2)
-        base_z = 1.05
-        z_amp = 0.28 if is_drop else 0.17
-        z_decay = 9.0 if is_drop else 12.5
-        # Alternating directional whip-shift inside the 1:1 square viewport
+        base_z = 1.06
+        z_amp = 0.28 if is_drop else 0.18
+        z_decay = 9.0 if is_drop else 12.0
+        # Alternating directional whip-shift anchored on the character inside the 1:1 viewport
         whip_axis = seg_idx % 4
         if whip_axis == 0:
             sx, sy = (34 if is_drop else 24) * direction, 12
@@ -527,11 +972,20 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
             parts.append(f"setpts=(PTS-STARTPTS)/{speed:.4f}")
         else:
             parts.append("setpts=PTS-STARTPTS")
-        parts.append(f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1")
-        tail_sq = (int(sq * base_z) // 2) * 2
         parts.append(
-            f"scale=w='if(lt(t,0.42),trunc({sq}*({base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t))/2)*2,{tail_sq})':"
-            f"h='if(lt(t,0.42),trunc({sq}*({base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t))/2)*2,{tail_sq})':eval=frame:flags=fast_bilinear"
+            f"scale={sq}:{sq}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={sq}:{sq}:'clip(iw*{cx:.3f}-{sq}/2,0,iw-{sq})':'clip(ih*{cy:.3f}-{sq}/2,0,ih-{sq})',setsar=1"
+        )
+        tail_sq = (int(sq * base_z) // 2) * 2
+        if move_kind == 1:
+            z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f}))"
+        elif move_kind == 2:
+            z_expr = f"({base_z + 0.14:.3f}-0.11*min(1,t/{dur_safe:.3f}))"
+        else:
+            z_expr = f"if(lt(t,0.44),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
+        parts.append(
+            f"scale=w='max({tail_sq},trunc({sq}*{z_expr}/2)*2)':"
+            f"h='max({tail_sq},trunc({sq}*{z_expr}/2)*2)':eval=frame:flags=fast_bilinear"
         )
         parts.append(
             f"crop={sq}:{sq}:"
@@ -560,10 +1014,14 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         return ",".join(parts)
 
     if style_id == "hopecore_cinema":
-        # Clean hard cuts (zero shake/flash) + HDR-enhanced dynamic range + warm golden-hour halation screen glow
+        # Emotional slow push/pull anchored on the character + warm golden-hour halation glow
+        hc_z = f"(1.03+0.07*min(1,t/{dur_safe:.3f}))" if (seg_idx % 2 == 0) else f"(1.10-0.07*min(1,t/{dur_safe:.3f}))"
         return (
             f"setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height}:'clip(iw*{cx:.3f}-{width}/2,0,iw-{width})':'clip(ih*{cy:.3f}-{height}/2,0,ih-{height})',setsar=1,"
+            f"scale=w='max({width},trunc({width}*{hc_z}/2)*2)':h='max({height},trunc({height}*{hc_z}/2)*2)':eval=frame:flags=fast_bilinear,"
+            f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2,"
             "cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',"
             "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
             "eq=contrast=1.12:saturation=1.22:brightness=0.012,unsharp=5:5:0.55:5:5:0.0,"
@@ -573,37 +1031,37 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
         )
 
     if style_id == "dark_aura":
-        base_z = 1.04
-        z_amp = 0.18 if is_drop else 0.11
-        z_decay = 10.0 if is_drop else 14.0
-        sx = (16 if is_drop else 10) * direction
-        sy = 11 if is_drop else 6
-        flash = 0.44 if is_drop else 0.15
+        base_z = 1.05
+        z_amp = 0.20 if is_drop else 0.12
+        z_decay = 9.5 if is_drop else 13.5
+        sx = (18 if is_drop else 11) * direction
+        sy = 12 if is_drop else 7
+        flash = 0.44 if is_drop else 0.16
         f_decay = 16.0 if is_drop else 22.0
         grade = f"cas=0.45,curves=master='0/0 0.15/0.09 0.50/0.51 0.85/0.92 1/1',eq=contrast=1.20:saturation=0.92:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.05,-0.05)':eval=frame,unsharp=5:5:0.60:5:5:0.0,vignette=PI/3.8"
     elif style_id == "velocity_drop":
-        base_z = 1.04
-        z_amp = 0.17 if is_drop else 0.11
-        z_decay = 9.0 if is_drop else 13.0
-        sx = (13 if is_drop else 8) * direction
-        sy = 8 if is_drop else 5
-        flash = 0.40 if is_drop else 0.14
+        base_z = 1.05
+        z_amp = 0.19 if is_drop else 0.12
+        z_decay = 9.0 if is_drop else 12.5
+        sx = (15 if is_drop else 9) * direction
+        sy = 9 if is_drop else 6
+        flash = 0.40 if is_drop else 0.15
         f_decay = 16.0 if is_drop else 22.0
         grade = f"cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.14:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,unsharp=5:5:0.55:5:5:0.0"
     elif style_id == "clean_punch":
-        base_z = 1.03
-        z_amp = 0.11 if is_drop else 0.075
-        z_decay = 11.0 if is_drop else 15.0
-        sx = (5 if is_drop else 3) * direction
-        sy = 3 if is_drop else 2
+        base_z = 1.04
+        z_amp = 0.12 if is_drop else 0.08
+        z_decay = 11.0 if is_drop else 14.5
+        sx = (6 if is_drop else 4) * direction
+        sy = 4 if is_drop else 2
         grade = "cas=0.42,curves=master='0/0 0.14/0.11 0.50/0.52 0.85/0.91 1/1',eq=contrast=1.10:saturation=1.16,unsharp=5:5:0.50:5:5:0.0"
     else:  # beat_drop (default)
-        base_z = 1.035
-        z_amp = 0.16 if is_drop else 0.10
-        z_decay = 11.0 if is_drop else 14.0
-        sx = (14 if is_drop else 8) * direction
-        sy = 9 if is_drop else 5
-        flash = 0.40 if is_drop else 0.13
+        base_z = 1.05
+        z_amp = 0.18 if is_drop else 0.11
+        z_decay = 10.5 if is_drop else 13.5
+        sx = (16 if is_drop else 9) * direction
+        sy = 10 if is_drop else 6
+        flash = 0.40 if is_drop else 0.14
         f_decay = 17.0 if is_drop else 22.0
         grade = f"cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.14:saturation=1.20:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,unsharp=5:5:0.55:5:5:0.0"
 
@@ -613,23 +1071,52 @@ def _segment_vf(width, height, fps, style_id, seg_idx, speed=1.0, impact_png=Non
     else:
         parts.append("setpts=PTS-STARTPTS")
 
-    # Skip redundant pre-scale when source is already exact target WxH
+    # Frame tightly around the detected main character / subject (handles both vertical & landscape source pulls!)
     if not already_sized:
-        parts.append(f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1")
+        parts.append(
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height}:'clip(iw*{cx:.3f}-{width}/2,0,iw-{width})':'clip(ih*{cy:.3f}-{height}/2,0,ih-{height})',setsar=1"
+        )
+        # First crop already centered the subject inside the vertical frame
+        zcx, zcy = 0.5, 0.48
     else:
         parts.append("setsar=1")
+        zcx, zcy = cx, cy
 
-    tail_w = (int(width * base_z) // 2) * 2
-    tail_h = (int(height * base_z) // 2) * 2
+    # Rotate across 5 dynamic kinetic camera moves per beat locked onto the character!
+    if move_kind == 1:
+        # Aggressive push-in toward the character's face/subject
+        z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f})+0.06*exp(-14*t))"
+        x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.36),{sx}*sin(46*t)*exp(-13*t),0),0,iw-{width})"
+        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.36),{sy}*cos(42*t)*exp(-13*t),0),0,ih-{height})"
+    elif move_kind == 2:
+        # Pull-back reveal: starts tight on character -> pulls out smoothly on the beat
+        z_expr = f"({base_z + 0.14:.3f}-0.10*min(1,t/{dur_safe:.3f})+0.05*exp(-15*t))"
+        x_expr = f"clip((iw-{width})*{zcx:.3f},0,iw-{width})"
+        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*sin(44*t)*exp(-14*t),0),0,ih-{height})"
+    elif move_kind == 3:
+        # Kinetic whip sweep left -> lock on character
+        z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
+        x_expr = f"clip((iw-{width})*{zcx:.3f}-if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
+        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
+    elif move_kind == 4:
+        # Kinetic whip sweep right -> lock on character
+        z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
+        x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
+        y_expr = f"clip((ih-{height})*{zcy:.3f}-if(lt(t,0.34),{sy}*sin(46*t)*exp(-14*t),0),0,ih-{height})"
+    else:
+        # Drop Slam (Beat 0): explosive impact zoom punch + bass shake on character!
+        z_expr = f"if(lt(t,0.42),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
+        x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.38),{sx}*sin(52*t)*exp(-14*t),0),0,iw-{width})"
+        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.38),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
+
+    min_w = (int(width * base_z) // 2) * 2
+    min_h = (int(height * base_z) // 2) * 2
     parts.append(
-        f"scale=w='if(lt(t,0.40),trunc({width}*({base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t))/2)*2,{tail_w})':"
-        f"h='if(lt(t,0.40),trunc({height}*({base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t))/2)*2,{tail_h})':eval=frame:flags=fast_bilinear"
+        f"scale=w='max({min_w},trunc({width}*{z_expr}/2)*2)':"
+        f"h='max({min_h},trunc({height}*{z_expr}/2)*2)':eval=frame:flags=fast_bilinear"
     )
-    parts.append(
-        f"crop={width}:{height}:"
-        f"'clip((iw-{width})/2+if(lt(t,0.38),{sx}*sin(52*t)*exp(-14*t),0),0,iw-{width})':"
-        f"'clip((ih-{height})/2+if(lt(t,0.38),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})'"
-    )
+    parts.append(f"crop={width}:{height}:'{x_expr}':'{y_expr}'")
     parts.append(grade)
     parts.append(f"fps={fps}")
 
@@ -691,8 +1178,9 @@ def apply_mini_edit_to_file(
     cues=None,
     clip_start=0.0,
     audio_source_video=None,
+    full_source_video=None,
 ):
-    """Apply a Hook -> Beat Drop Mini-Edit onto an already-rendered vertical MP4."""
+    """Apply a Hook -> Beat Drop Mini-Edit with character/subject hero cuts & stylistic beat transitions."""
     ffmpeg = _ffmpeg()
     src_path = Path(src_video)
     if not src_path.is_file():
@@ -785,8 +1273,36 @@ def apply_mini_edit_to_file(
     rel_beats = song_analysis["beats"] if song_analysis else []
     bpm = song_analysis["bpm"] if song_analysis else 124.0
     cut_points = _select_cut_beats(rel_beats, edit_span, style_id=style_id, bpm=bpm)
+    beat_durs = [max(0.38, round(cut_points[i + 1] - cut_points[i], 3)) for i in range(len(cut_points) - 1)]
+
+    # Select main character / subject hero sections for every post-drop beat!
+    full_src_path = Path(full_source_video) if (full_source_video and Path(full_source_video).is_file()) else None
+    subject_plan = _select_subject_beat_sections(
+        src_path=src_path,
+        duration=duration,
+        drop_sec=drop_sec,
+        beat_durs=beat_durs,
+        full_source_video=full_src_path,
+    )
+
+    # Plan beat-locked stylistic xfade transitions between Hook -> Beat 0 -> Beat 1 -> ... -> Beat N
+    n_transitions = len(beat_durs)  # 1 transition for Hook->Beat0 + (len(beat_durs)-1) between post-drop beats
+    transitions = _pick_beat_transitions(style_id, n_transitions)
+    base_td_drop = 0.22 if style_id == "hopecore_cinema" else 0.16
+    base_td_beat = 0.20 if style_id == "hopecore_cinema" else 0.14
+    trans_durs: list[float] = []
+    for t_i in range(n_transitions):
+        prev_d = drop_sec if t_i == 0 else beat_durs[t_i - 1]
+        next_d = beat_durs[t_i]
+        raw_td = base_td_drop if t_i == 0 else base_td_beat
+        trans_durs.append(round(max(0.08, min(raw_td, 0.32 * min(prev_d, next_d))), 3))
 
     in_threads, enc_args, threads = _encode_args(fps)
+    # Fast intermediate encoding for pre-xfade segments (final pass does full quality encode once!)
+    inter_enc = [
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-profile:v", "high",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    ]
     out_file = Path(out_video)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     audio_src = Path(audio_source_video) if (audio_source_video and Path(audio_source_video).is_file()) else src_path
@@ -794,7 +1310,8 @@ def apply_mini_edit_to_file(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        part_files = []
+        part_files: list[Path] = []
+        part_logical_durs: list[float] = []
 
         # Optional 1-line impact title PNG for the drop frame
         clean_impact = re.sub(r"[^\x20-\x7E]", "", str(impact_text or "")).strip()[:32]
@@ -809,8 +1326,10 @@ def apply_mini_edit_to_file(
             cap_dur = min(6.0, max(1.6, drop_sec - 0.25))
         cap_dur = round(max(1.2, min(drop_sec - 0.1, cap_dur)), 2)
 
-        # Part 0: Raw, clean Hook (0 -> drop_sec)
+        # Part 0: Raw, clean Hook (0 -> drop_sec + trans_durs[0] overlap tail for drop xfade)
         hook_part = tmp_dir / "part_000.mp4"
+        hook_tail = trans_durs[0] if trans_durs else 0.0
+        hook_render_dur = round(drop_sec + hook_tail + (0.04 if hook_tail > 0 else 0.0), 3)
         use_fc_hook = False
         if style_id == "square_cinema":
             sq = (min(width, height) // 2) * 2
@@ -819,7 +1338,7 @@ def apply_mini_edit_to_file(
                 f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1,"
                 f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
                 f"eq=contrast=1.13:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
-                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,fps={fps}"
+                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
             )
         elif style_id == "hopecore_cinema":
             use_fc_hook = True
@@ -828,19 +1347,19 @@ def apply_mini_edit_to_file(
                 "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
                 "eq=contrast=1.07:saturation=1.16:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,"
                 "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,158),(val-158)*2.2,0)',gblur=sigma=14[hg];"
-                f"[hb][hg]blend=all_mode=screen:all_opacity=0.24,fps={fps}"
+                f"[hb][hg]blend=all_mode=screen:all_opacity=0.24,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
             )
         else:
             hook_vf = (
-                f"setsar=1,fps={fps}"
+                f"setsar=1,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
                 if already_sized
-                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,fps={fps}"
+                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
             )
 
         hook_cmd = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             *in_threads,
-            "-ss", "0.000", "-i", str(src_path), "-t", f"{drop_sec:.3f}",
+            "-ss", "0.000", "-i", str(src_path), "-t", f"{min(duration, hook_render_dur + 0.15):.3f}",
         ]
         if hook_cap_png:
             fade_out_c = max(0.3, round(cap_dur - 0.24, 3))
@@ -857,8 +1376,8 @@ def apply_mini_edit_to_file(
         else:
             hook_cmd += ["-vf", f"{hook_vf},format=yuv420p"]
         hook_cmd += [
-            "-t", f"{drop_sec:.3f}",
-            *enc_args,
+            "-t", f"{hook_render_dur:.3f}",
+            *inter_enc,
             "-r", str(fps), "-video_track_timescale", "30000",
             "-threads", threads, "-an", str(hook_part),
         ]
@@ -868,56 +1387,62 @@ def apply_mini_edit_to_file(
         if p0.returncode != 0 or not hook_part.is_file():
             raise ValueError(f"Mini-Edit hook render failed: {(p0.stderr or '')[:220]}")
         part_files.append(hook_part)
+        part_logical_durs.append(drop_sec)
 
-        # Parts 1..N: Beat-synced post-drop edit segments
+        # Parts 1..N: Beat-synced character / main-subject hero sections with varied camera choreography
         actual_edit_dur = 0.0
-        for idx in range(len(cut_points) - 1):
-            seg_rel_s = cut_points[idx]
-            seg_rel_e = cut_points[idx + 1]
-            src_seg_dur = max(0.28, seg_rel_e - seg_rel_s)
-            src_seg_start = drop_sec + seg_rel_s
+        full_src_cuts = 0
+        for idx, seg_dur in enumerate(beat_durs):
+            pick = subject_plan[idx] if idx < len(subject_plan) else {
+                "source": src_path, "start": drop_sec + cut_points[idx], "cx": 0.5, "cy": 0.45, "is_full_src": False
+            }
+            seg_src = Path(pick["source"])
+            seg_start = float(pick["start"])
+            seg_cx = float(pick.get("cx", 0.5))
+            seg_cy = float(pick.get("cy", 0.45))
+            seg_already_sized = already_sized and (not pick.get("is_full_src"))
+            if pick.get("is_full_src"):
+                full_src_cuts += 1
 
-            # Velocity style alternates slow-mo on strong beats (even idx) and snappy ramp on pickups (odd idx)
+            # Add outgoing overlap tail for xfade to the next beat cut (last beat has 0 tail)
+            out_tail = trans_durs[idx + 1] if (idx + 1) < len(trans_durs) else 0.0
+            render_seg_dur = round(seg_dur + out_tail + (0.04 if out_tail > 0 else 0.0), 3)
+
             if style_id == "velocity_drop":
                 speed = 0.68 if (idx % 2 == 0) else 1.42
-                # Trim output duration to match the beat window so the next cut STILL lands right on the song beat!
-                out_seg_dur = src_seg_dur
-                read_dur = min(duration - src_seg_start, src_seg_dur * speed + 0.12)
-                if read_dur < 0.25:
-                    break
             elif style_id == "square_cinema":
-                speed = 1.15
-                out_seg_dur = src_seg_dur
-                read_dur = min(duration - src_seg_start, src_seg_dur * speed + 0.12)
-                if read_dur < 0.25:
-                    break
+                speed = 1.14
             else:
                 speed = 1.0
-                out_seg_dur = src_seg_dur
-                read_dur = src_seg_dur
+            read_dur = max(0.35, render_seg_dur * speed + 0.25)
 
             seg_file = tmp_dir / f"part_{idx + 1:03d}.mp4"
             vf_spec = _segment_vf(
                 width, height, fps, style_id, idx,
                 speed=speed,
                 impact_png=(impact_png if idx == 0 else None),
-                already_sized=already_sized,
+                already_sized=seg_already_sized,
+                subject_cx=seg_cx,
+                subject_cy=seg_cy,
+                seg_dur=render_seg_dur,
             )
             cmd = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 *in_threads,
-                "-ss", f"{src_seg_start:.3f}", "-i", str(src_path), "-t", f"{read_dur:.3f}",
+                "-ss", f"{seg_start:.3f}", "-i", str(seg_src), "-t", f"{read_dur:.3f}",
             ]
             if (idx == 0 and impact_png) or style_id == "hopecore_cinema":
                 if style_id == "hopecore_cinema":
-                    cmd += ["-filter_complex", f"[0:v]{vf_spec}[vout]", "-map", "[vout]"]
+                    cmd += ["-filter_complex", f"[0:v]{vf_spec},tpad=stop_mode=clone:stop_duration=0.35[vout]", "-map", "[vout]"]
                 else:
-                    cmd += ["-filter_complex", vf_spec, "-map", "[vout]"]
+                    vf_padded = vf_spec.replace(",format=yuv420p[vout]", ",tpad=stop_mode=clone:stop_duration=0.35,format=yuv420p[vout]")
+                    cmd += ["-filter_complex", vf_padded, "-map", "[vout]"]
             else:
-                cmd += ["-vf", vf_spec]
+                vf_padded = vf_spec.replace(",format=yuv420p", ",tpad=stop_mode=clone:stop_duration=0.35,format=yuv420p")
+                cmd += ["-vf", vf_padded]
             cmd += [
-                "-t", f"{out_seg_dur:.3f}",
-                *enc_args,
+                "-t", f"{render_seg_dur:.3f}",
+                *inter_enc,
                 "-r", str(fps), "-video_track_timescale", "30000",
                 "-threads", threads, "-an", str(seg_file),
             ]
@@ -925,32 +1450,98 @@ def apply_mini_edit_to_file(
             if pr.returncode != 0 or not seg_file.is_file():
                 raise ValueError(f"Mini-Edit beat segment {idx + 1} failed: {(pr.stderr or '')[:220]}")
             part_files.append(seg_file)
-            actual_edit_dur += out_seg_dur
+            part_logical_durs.append(seg_dur)
+            actual_edit_dur += seg_dur
 
-        concat_txt = tmp_dir / "concat.txt"
-        concat_txt.write_text(
-            "\n".join(f"file '{str(p).replace(chr(92), '/')}'" for p in part_files),
-            encoding="utf-8",
-        )
         total_out_dur = round(drop_sec + actual_edit_dur, 3)
 
-        # Build audio mixgraph: raw/isolated speech -> ducked clip + song drop slammed right at drop_sec!
-        mux_cmd = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-        ]
-        audio_inputs = []
-        clip_a_idx = None
-        song_a_idx = None
-        next_idx = 1
+        # Build reusable audio filtergraph parts (indexed relative to clip_a_idx & song_a_idx)
+        def _build_audio_graph(clip_a_idx, song_a_idx):
+            af_parts = []
+            mix_labels = []
+            fade_out_st = max(0.0, round(total_out_dur - 0.42, 3))
+            clip_post_gain = round(clip_vol / 100.0, 4)
+            music_post_gain = round(music_vol / 100.0, 4)
 
-        if has_clip_audio:
-            audio_inputs += ["-i", str(audio_src)]
-            clip_a_idx = next_idx
-            next_idx += 1
+            if clip_a_idx is not None:
+                rnnoise_model = Path(__file__).resolve().parent / "models" / "sh.rnnn"
+                iso_chain = ""
+                if use_vocal_iso:
+                    rnn_part = ""
+                    if rnnoise_model.is_file():
+                        esc_m = str(rnnoise_model).replace("\\", "/").replace(":", "\\:")
+                        rnn_part = f"arnndn=m='{esc_m}':mix=0.88,"
+                    iso_chain = (
+                        f"dialoguenhance=original=0.85:enhance=2.0:voice=2.2,"
+                        f"pan=mono|c0=0.5*c0+0.5*c1,highpass=f=100,lowpass=f=7600,"
+                        f"{rnn_part}afftdn=nr=14:nf=-38:tn=1,"
+                        f"agate=threshold=-40dB:ratio=6:attack=8:release=140,"
+                        f"equalizer=f=2800:t=q:w=1.2:g=2.5,"
+                        f"acompressor=threshold=-22dB:ratio=2.8:attack=6:release=120,volume=1.65,"
+                    )
+                duck_expr = (
+                    f"if(lt(t,{drop_sec:.3f}),1.0,"
+                    f"if(lt(t,{drop_sec + 0.14:.3f}),1.0-(1.0-{clip_post_gain:.4f})*(t-{drop_sec:.3f})/0.14,{clip_post_gain:.4f}))"
+                )
+                af_parts.append(
+                    f"[{clip_a_idx}:a]atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,{iso_chain}aformat=channel_layouts=stereo,"
+                    f"volume='{duck_expr}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.40[va]"
+                )
+                mix_labels.append("[va]")
 
+            if song_a_idx is not None:
+                delay_filter = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
+                hook_gain = round(hook_music_vol / 100.0, 4)
+                if song_mode == "drop_only" or hook_gain <= 0.001:
+                    song_env = f"if(lt(t,{max(0.0, drop_sec - 0.02):.3f}),0.0,{music_post_gain:.4f})"
+                    af_parts.append(
+                        f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                        f"aresample=48000,aformat=channel_layouts=stereo,"
+                        f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
+                    )
+                elif style_id in ("square_cinema", "hopecore_cinema"):
+                    rise_v = min(music_post_gain * 0.45, round(hook_gain * 1.35, 4))
+                    post_dur = max(0.2, total_out_dur - drop_sec)
+                    af_parts.append(
+                        f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                        f"aresample=48000,aformat=channel_layouts=stereo,asplit=2[sp_pre][sp_post];"
+                        f"[sp_pre]atrim=0:{drop_sec:.3f},asetpts=PTS-STARTPTS,lowpass=f=3200,"
+                        f"volume='{hook_gain:.4f}+({rise_v - hook_gain:.4f})*t/{max(0.1, drop_sec):.3f}':eval=frame,"
+                        f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(0.0, drop_sec - 0.14):.3f}:d=0.14[sa_pre];"
+                        f"[sp_post]atrim={drop_sec:.3f}:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                        f"volume={music_post_gain:.4f},afade=t=in:st=0:d=0.10,"
+                        f"afade=t=out:st={max(0.0, post_dur - 0.45):.3f}:d=0.45[sa_post];"
+                        "[sa_pre][sa_post]concat=n=2:v=0:a=1[sa]"
+                    )
+                else:
+                    pre_start = max(0.0, drop_sec - 2.6)
+                    low_v = round(hook_gain * 0.75, 4)
+                    rise_v = min(music_post_gain * 0.55, round(hook_gain * 1.45, 4))
+                    song_env = (
+                        f"if(lt(t,{pre_start:.3f}),0.0,"
+                        f"if(lt(t,{drop_sec:.3f}),{low_v:.4f}+({rise_v - low_v:.4f})*(t-{pre_start:.3f})/{max(0.1, drop_sec - pre_start):.3f},"
+                        f"{music_post_gain:.4f}))"
+                    )
+                    af_parts.append(
+                        f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
+                        f"aresample=48000,aformat=channel_layouts=stereo,"
+                        f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
+                    )
+                mix_labels.append("[sa]")
+
+            if len(mix_labels) == 2:
+                af_parts.append(
+                    f"{''.join(mix_labels)}amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                    f"alimiter=limit=0.92:level=false[aout]"
+                )
+            elif len(mix_labels) == 1:
+                af_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:level=false[aout]")
+            return af_parts, bool(mix_labels)
+
+        song_seek = 0.0
+        song_delay_ms = 0
         if track_path is not None:
-            # Align song_drop_sec to hit at exact drop_sec!
             if song_mode == "drop_only":
                 song_seek = eff_song_drop
                 song_delay_ms = int(round(drop_sec * 1000))
@@ -961,110 +1552,116 @@ def apply_mini_edit_to_file(
                 else:
                     song_seek = 0.0
                     song_delay_ms = int(round((drop_sec - eff_song_drop) * 1000))
-            audio_inputs += ["-stream_loop", "-1", "-ss", f"{song_seek:.3f}", "-i", str(track_path)]
-            song_a_idx = next_idx
-            next_idx += 1
-
-        mux_cmd += audio_inputs
-
-        af_parts = []
-        mix_labels = []
-        fade_out_st = max(0.0, round(total_out_dur - 0.42, 3))
-        clip_post_gain = round(clip_vol / 100.0, 4)
-        music_post_gain = round(music_vol / 100.0, 4)
-
-        if clip_a_idx is not None:
-            # Optional neural vocal isolation (RNNoise sh.rnnn + dialoguenhance + noise gate) strips episode BGM & crowd noise!
-            rnnoise_model = Path(__file__).resolve().parent / "models" / "sh.rnnn"
-            iso_chain = ""
-            if use_vocal_iso:
-                rnn_part = ""
-                if rnnoise_model.is_file():
-                    esc_m = str(rnnoise_model).replace("\\", "/").replace(":", "\\:")
-                    rnn_part = f"arnndn=m='{esc_m}':mix=0.88,"
-                iso_chain = (
-                    f"dialoguenhance=original=0.85:enhance=2.0:voice=2.2,"
-                    f"pan=mono|c0=0.5*c0+0.5*c1,highpass=f=100,lowpass=f=7600,"
-                    f"{rnn_part}afftdn=nr=14:nf=-38:tn=1,"
-                    f"agate=threshold=-40dB:ratio=6:attack=8:release=140,"
-                    f"equalizer=f=2800:t=q:w=1.2:g=2.5,"
-                    f"acompressor=threshold=-22dB:ratio=2.8:attack=6:release=120,volume=1.65,"
-                )
-            duck_expr = (
-                f"if(lt(t,{drop_sec:.3f}),1.0,"
-                f"if(lt(t,{drop_sec + 0.14:.3f}),1.0-(1.0-{clip_post_gain:.4f})*(t-{drop_sec:.3f})/0.14,{clip_post_gain:.4f}))"
-            )
-            af_parts.append(
-                f"[{clip_a_idx}:a]atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                f"aresample=48000,{iso_chain}aformat=channel_layouts=stereo,"
-                f"volume='{duck_expr}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.40[va]"
-            )
-            mix_labels.append("[va]")
-
-        if song_a_idx is not None:
-            delay_filter = f"adelay={song_delay_ms}|{song_delay_ms}," if song_delay_ms > 0 else ""
-            hook_gain = round(hook_music_vol / 100.0, 4)
-            if song_mode == "drop_only" or hook_gain <= 0.001:
-                song_env = f"if(lt(t,{max(0.0, drop_sec - 0.02):.3f}),0.0,{music_post_gain:.4f})"
-                af_parts.append(
-                    f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                    f"aresample=48000,aformat=channel_layouts=stereo,"
-                    f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
-                )
-            elif style_id in ("square_cinema", "hopecore_cinema"):
-                # Warm low-pass muffled soft music bed under isolated speech -> bursts full-spectrum & LOUD at drop_sec!
-                rise_v = min(music_post_gain * 0.45, round(hook_gain * 1.35, 4))
-                post_dur = max(0.2, total_out_dur - drop_sec)
-                af_parts.append(
-                    f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                    f"aresample=48000,aformat=channel_layouts=stereo,asplit=2[sp_pre][sp_post];"
-                    f"[sp_pre]atrim=0:{drop_sec:.3f},asetpts=PTS-STARTPTS,lowpass=f=3200,"
-                    f"volume='{hook_gain:.4f}+({rise_v - hook_gain:.4f})*t/{max(0.1, drop_sec):.3f}':eval=frame,"
-                    f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(0.0, drop_sec - 0.14):.3f}:d=0.14[sa_pre];"
-                    f"[sp_post]atrim={drop_sec:.3f}:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                    f"volume={music_post_gain:.4f},afade=t=in:st=0:d=0.10,"
-                    f"afade=t=out:st={max(0.0, post_dur - 0.45):.3f}:d=0.45[sa_post];"
-                    "[sa_pre][sa_post]concat=n=2:v=0:a=1[sa]"
-                )
-            else:
-                pre_start = max(0.0, drop_sec - 2.6)
-                low_v = round(hook_gain * 0.75, 4)
-                rise_v = min(music_post_gain * 0.55, round(hook_gain * 1.45, 4))
-                song_env = (
-                    f"if(lt(t,{pre_start:.3f}),0.0,"
-                    f"if(lt(t,{drop_sec:.3f}),{low_v:.4f}+({rise_v - low_v:.4f})*(t-{pre_start:.3f})/{max(0.1, drop_sec - pre_start):.3f},"
-                    f"{music_post_gain:.4f}))"
-                )
-                af_parts.append(
-                    f"[{song_a_idx}:a]{delay_filter}atrim=0:{total_out_dur:.3f},asetpts=PTS-STARTPTS,"
-                    f"aresample=48000,aformat=channel_layouts=stereo,"
-                    f"volume='{song_env}':eval=frame,afade=t=out:st={fade_out_st:.3f}:d=0.42[sa]"
-                )
-            mix_labels.append("[sa]")
 
         temp_out = out_file.parent / f"{out_file.stem}.miniedit.tmp.mp4"
-        if mix_labels:
-            if len(mix_labels) == 2:
-                af_parts.append(
-                    f"{''.join(mix_labels)}amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-                    f"alimiter=limit=0.92:level=false[aout]"
-                )
-            else:
-                af_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:level=false[aout]")
-            mux_cmd += [
-                "-filter_complex", ";".join(af_parts),
-                "-map", "0:v:0", "-map", "[aout]",
-                "-c:v", "copy",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                "-shortest", "-movflags", "+faststart", str(temp_out),
-            ]
-        else:
-            mux_cmd += ["-map", "0:v:0", "-c:v", "copy", "-an", "-movflags", "+faststart", str(temp_out)]
+        transitions_applied: list[str] = []
+        xfade_ok = False
 
-        pm = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=me_timeout, creationflags=me_flags)
-        if pm.returncode != 0 or not temp_out.is_file():
-            temp_out.unlink(missing_ok=True)
-            raise ValueError(f"Mini-Edit audio mux failed: {(pm.stderr or '')[:260]}")
+        # Primary final pass: Beat-locked stylistic multi-transition xfade chain + final audio mix!
+        if len(part_files) >= 2:
+            xf_inputs = []
+            for pf in part_files:
+                xf_inputs += ["-i", str(pf)]
+            next_idx = len(part_files)
+            clip_a_idx = None
+            song_a_idx = None
+            if has_clip_audio:
+                xf_inputs += ["-i", str(audio_src)]
+                clip_a_idx = next_idx
+                next_idx += 1
+            if track_path is not None:
+                xf_inputs += ["-stream_loop", "-1", "-ss", f"{song_seek:.3f}", "-i", str(track_path)]
+                song_a_idx = next_idx
+                next_idx += 1
+
+            fc_lines = []
+            for i in range(len(part_files)):
+                fc_lines.append(f"[{i}:v]fps={fps},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v{i}]")
+
+            prev_lbl = "[v0]"
+            cum_offset = 0.0
+            used_xf = []
+            for i in range(len(part_files) - 1):
+                cum_offset = round(cum_offset + part_logical_durs[i], 3)
+                tr_name = transitions[i] if i < len(transitions) else "zoomin"
+                td = trans_durs[i] if i < len(trans_durs) else 0.14
+                out_lbl = "[vfinal]" if i == (len(part_files) - 2) else f"[xf{i + 1}]"
+                fc_lines.append(
+                    f"{prev_lbl}[v{i + 1}]xfade=transition={tr_name}:duration={td:.3f}:offset={cum_offset:.3f}{out_lbl}"
+                )
+                prev_lbl = out_lbl
+                used_xf.append(tr_name)
+
+            af_parts, has_mix = _build_audio_graph(clip_a_idx, song_a_idx)
+            fc_lines.extend(af_parts)
+            fc_script = tmp_dir / "xfade_graph.txt"
+            fc_script.write_text(";\n".join(fc_lines), encoding="utf-8")
+
+            fc_flag = filter_complex_script_flag(ffmpeg)
+            xf_cmd = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                *in_threads,
+                *xf_inputs,
+                fc_flag, str(fc_script),
+                "-map", "[vfinal]",
+            ]
+            if has_mix:
+                xf_cmd += [
+                    "-map", "[aout]",
+                    *enc_args, "-r", str(fps), "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-shortest", "-threads", threads, "-movflags", "+faststart", str(temp_out),
+                ]
+            else:
+                xf_cmd += [
+                    *enc_args, "-r", str(fps), "-pix_fmt", "yuv420p",
+                    "-an", "-threads", threads, "-movflags", "+faststart", str(temp_out),
+                ]
+            px = subprocess.run(xf_cmd, capture_output=True, text=True, timeout=me_timeout, creationflags=me_flags)
+            if px.returncode == 0 and temp_out.is_file() and temp_out.stat().st_size > 1024:
+                xfade_ok = True
+                transitions_applied = used_xf
+            else:
+                temp_out.unlink(missing_ok=True)
+
+        # Safe fallback: clean concat + audio mix if xfade wasn't applicable or hit an edge case
+        if not xfade_ok:
+            concat_txt = tmp_dir / "concat.txt"
+            concat_txt.write_text(
+                "\n".join(f"file '{str(p).replace(chr(92), '/')}'" for p in part_files),
+                encoding="utf-8",
+            )
+            mux_cmd = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+            ]
+            next_idx = 1
+            clip_a_idx = None
+            song_a_idx = None
+            if has_clip_audio:
+                mux_cmd += ["-i", str(audio_src)]
+                clip_a_idx = next_idx
+                next_idx += 1
+            if track_path is not None:
+                mux_cmd += ["-stream_loop", "-1", "-ss", f"{song_seek:.3f}", "-i", str(track_path)]
+                song_a_idx = next_idx
+                next_idx += 1
+            af_parts, has_mix = _build_audio_graph(clip_a_idx, song_a_idx)
+            if has_mix:
+                mux_cmd += [
+                    "-filter_complex", ";".join(af_parts),
+                    "-map", "0:v:0", "-map", "[aout]",
+                    *enc_args, "-r", str(fps), "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-shortest", "-threads", threads, "-movflags", "+faststart", str(temp_out),
+                ]
+            else:
+                mux_cmd += ["-map", "0:v:0", *enc_args, "-r", str(fps), "-pix_fmt", "yuv420p", "-an", "-threads", threads, "-movflags", "+faststart", str(temp_out)]
+            pm = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=me_timeout, creationflags=me_flags)
+            if pm.returncode != 0 or not temp_out.is_file():
+                temp_out.unlink(missing_ok=True)
+                raise ValueError(f"Mini-Edit audio mux failed: {(pm.stderr or '')[:260]}")
+
         os.replace(temp_out, out_file)
 
     new_info = probe(out_file)
@@ -1079,7 +1676,10 @@ def apply_mini_edit_to_file(
         "song_drop_sec": round(eff_song_drop, 2) if track else None,
         "song_mode": song_mode,
         "bpm": round(float(bpm), 1),
-        "beat_cuts": max(1, len(cut_points) - 1),
+        "beat_cuts": max(1, len(beat_durs)),
+        "transitions_used": transitions_applied,
+        "subject_sections_used": len(subject_plan),
+        "full_source_hero_cuts": full_src_cuts,
         "edit_music_volume": round(music_vol),
         "edit_clip_volume": round(clip_vol),
         "hook_music_volume": round(hook_music_vol),
@@ -1090,6 +1690,34 @@ def apply_mini_edit_to_file(
         "applied_at": datetime.now(timezone.utc).isoformat(),
     }
     return meta, new_info
+
+
+def _resolve_clip_parent_source(clip, data_dir) -> Path | None:
+    """If a Library clip originated in Clip Studio, locate its full parent source video for richer character hero cuts."""
+    if not data_dir or not isinstance(clip, dict):
+        return None
+    prov = clip.get("studio_provenance")
+    if not isinstance(prov, dict):
+        return None
+    sid = str(prov.get("source_id") or "").strip()
+    if not sid:
+        return None
+    studio_dir = Path(data_dir) / "studio" / sid
+    if not studio_dir.is_dir():
+        return None
+    meta_file = studio_dir / "source.json"
+    if meta_file.is_file():
+        try:
+            sj = json.loads(meta_file.read_text(encoding="utf-8"))
+            vp = Path(str(sj.get("video") or ""))
+            if vp.is_file():
+                return vp
+        except Exception:
+            pass
+    for cand in (studio_dir / "source.mp4", studio_dir / "source.mov"):
+        if cand.is_file():
+            return cand
+    return None
 
 
 def apply_mini_edit_to_clip(clip, data_dir, **kwargs):
@@ -1105,12 +1733,14 @@ def apply_mini_edit_to_clip(clip, data_dir, **kwargs):
     # If clip previously had background_music mixed and user is picking a Mini-Edit song, use clean voice source
     no_music_path = video_path.parent / "video-no-music.mp4"
     audio_src = no_music_path if (kwargs.get("track_id") and no_music_path.is_file()) else backup_path
+    full_src = kwargs.pop("full_source_video", None) or _resolve_clip_parent_source(clip, data_dir)
 
     meta, new_info = apply_mini_edit_to_file(
         src_video=backup_path,
         out_video=video_path,
         data_dir=data_dir,
         audio_source_video=audio_src,
+        full_source_video=full_src,
         **kwargs,
     )
     return meta, new_info

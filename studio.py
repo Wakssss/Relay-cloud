@@ -1233,6 +1233,7 @@ def render_pair(source, moment, folder, with_captions=True):
                     impact_text=mini_edit_cfg.get('impact_text', ''),
                     cues=source.get('cues'),
                     clip_start=moment['start'],
+                    full_source_video=source.get('video'),
                 )
                 moment['mini_edit_result'] = me_meta
                 orig_moment['mini_edit_result'] = me_meta
