@@ -771,25 +771,8 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             return False
 
     def _is_media_path(path):
-        if any(
-            path.endswith(sfx)
-            for sfx in (
-                "/cover",
-                "/video",
-                "/audio",
-                "/tiktok-video",
-                "/tiktok-pack",
-                "/tiktok-caption",
-                "/bundle",
-                "/post-pack",
-            )
-        ):
-            return True
-        if "/thumbnail-options/" in path:
-            return True
-        if path.startswith("/api/studio/") and "/exports/" in path:
-            return True
-        return False
+        from security_guard import is_media_query_token_path
+        return is_media_query_token_path(path)
 
     _OWNER_ONLY_PREFIXES = (
         "/api/drive/",
@@ -828,7 +811,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         q = request.args.get("token", "").strip() if request.method in ("GET", "HEAD") else ""
         media_ok = _is_media_path(request.path) if request.method in ("GET", "HEAD") else False
 
-        # 1. Public cloud / Render.com auth via RELAY_CLOUD_TOKEN (headers OR media query ?token=...)
+        # 1. Public cloud / Render.com auth via RELAY_CLOUD_TOKEN (headers OR media-only query ?token=...)
         if cloud_token and (
             (hdr and secrets.compare_digest(hdr, cloud_token))
             or (bearer and secrets.compare_digest(bearer, cloud_token))
@@ -836,7 +819,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
         ):
             return True
 
-        # 2. Signed-in CutVelo Customer session (X-User-Token / Bearer cvu_... / media ?token=cvu_...)
+        # 2. Signed-in CutVelo Customer session (X-User-Token / Bearer cvu_... / media-only ?token=cvu_...)
         if _is_customer_session_authed():
             return True
 
@@ -918,10 +901,19 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.after_request
     def headers(response):
+        from security_guard import allowed_cors_origin
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.method == "OPTIONS" or _is_mobile_authed() or request.path.startswith("/api/auth/"):
-            response.headers["Access-Control-Allow-Origin"] = "*"
+        req_origin = request.headers.get("Origin", "")
+        cors_origin = allowed_cors_origin(req_origin, request.host_url)
+        if cors_origin and (
+            request.method == "OPTIONS"
+            or _is_mobile_authed()
+            or request.path.startswith("/api/auth/")
+            or request.path == "/api/gift-codes/redeem"
+        ):
+            response.headers["Access-Control-Allow-Origin"] = cors_origin
+            response.headers.add("Vary", "Origin")
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = (
                 "Content-Type, Authorization, Range, X-CSRF-Token, X-Relay-Mobile-Token, X-User-Token, "
@@ -1754,6 +1746,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.post("/api/gift-codes/redeem")
     def redeem_gift_code_route():
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "gift_redeem", limit=10, window_sec=600,
+            message="Too many gift code attempts. Please wait a few minutes and try again.",
+        )
+        if limited is not None:
+            return limited
         import gift_codes
         body = request.get_json(silent=True) or {}
         code = str(body.get("code") or "").strip()

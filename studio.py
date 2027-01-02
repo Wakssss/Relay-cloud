@@ -1904,8 +1904,9 @@ def install_studio(app, store, data, import_export, vault=None):
     def preview_source_from_url():
         """Fast oEmbed preview (title, thumbnail, author, canonical URL) before grabbing a YouTube/TikTok link."""
         from campaign_sources import preview_source_url
+        from security_guard import assert_public_http_url
         body = request.get_json(silent=True) or {}
-        url = str(body.get("url") or "").strip()
+        url = assert_public_http_url(str(body.get("url") or "").strip())
         return jsonify(preview_source_url(url))
 
     @app.post("/api/studio/sources/import-url")
@@ -1918,11 +1919,14 @@ def install_studio(app, store, data, import_export, vault=None):
             parse_timestamp_seconds,
             format_timestamp,
         )
+        from security_guard import assert_public_http_url
         body = request.get_json(silent=True) or {}
-        url = str(body.get("url") or "").strip()
+        url = assert_public_http_url(str(body.get("url") or "").strip())
         item = resolve_source_url(url)
         if not item.get("downloadable"):
             raise ValueError(item.get("note") or "This video link cannot be downloaded automatically on this server.")
+        if item.get("url"):
+            assert_public_http_url(item["url"])
         if shutil.disk_usage(data).free < EXPORT_RESERVE_BYTES:
             raise ValueError("Free at least 250 MB before downloading a source video.")
 
@@ -1941,7 +1945,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 if prev.get("suggested_filename"):
                     custom_name = prev["suggested_filename"]
                 if prev.get("url"):
-                    item["url"] = prev["url"]
+                    item["url"] = assert_public_http_url(prev["url"])
             except Exception:
                 pass
         filename = custom_name or item.get("filename") or "imported-source.mp4"

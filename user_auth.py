@@ -86,15 +86,84 @@ def _decode_jwt_payload(jwt_token: str) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
-def _verify_apple_identity_token(identity_token: str, expected_aud: str) -> dict:
-    """Validate Apple Sign-In JWT claims (iss, aud, exp, sub) + fetch Apple's JWKS kid match."""
+_APPLE_JWKS_LOCK = threading.Lock()
+_APPLE_JWKS_CACHE: dict[str, object] = {"keys": [], "fetched_at": 0.0}
+_APPLE_JWKS_TTL_SEC = 6 * 3600
+
+
+def _b64url_decode(segment: str) -> bytes:
+    s = str(segment or "")
+    pad = "=" * ((4 - len(s) % 4) % 4)
+    return base64.urlsafe_b64decode(s + pad)
+
+
+def _fetch_apple_jwks(force_refresh: bool = False) -> list[dict]:
+    now = time.monotonic()
+    with _APPLE_JWKS_LOCK:
+        cached = _APPLE_JWKS_CACHE.get("keys") or []
+        fetched_at = float(_APPLE_JWKS_CACHE.get("fetched_at") or 0.0)
+        if not force_refresh and cached and (now - fetched_at) < _APPLE_JWKS_TTL_SEC:
+            return list(cached)
+    req = urllib.request.Request("https://appleid.apple.com/auth/keys", headers={"User-Agent": "CutVelo/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            jwks = json.loads(resp.read().decode("utf-8"))
+        keys = list(jwks.get("keys") or [])
+    except Exception as exc:
+        raise ValueError(f"Could not reach Apple key server to verify signature: {exc}") from None
+    if not keys:
+        raise ValueError("Apple key server returned no signing keys.")
+    with _APPLE_JWKS_LOCK:
+        _APPLE_JWKS_CACHE["keys"] = keys
+        _APPLE_JWKS_CACHE["fetched_at"] = now
+    return keys
+
+
+def _verify_rs256_jwk_signature(signing_input: bytes, signature: bytes, jwk: dict) -> None:
+    """Cryptographically verify a JWT RS256 signature against an RSA JWK (`n`, `e`)."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.exceptions import InvalidSignature
+
+    if jwk.get("kty") != "RSA" or not jwk.get("n") or not jwk.get("e"):
+        raise ValueError("Apple signing key is not a valid RSA key.")
+    n = int.from_bytes(_b64url_decode(jwk["n"]), "big")
+    e = int.from_bytes(_b64url_decode(jwk["e"]), "big")
+    pub_key = rsa.RSAPublicNumbers(e, n).public_key()
+    try:
+        pub_key.verify(signature, signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        raise ValueError("Apple identity token signature verification failed.") from None
+
+
+def _verify_apple_identity_token(identity_token: str, expected_aud: str, jwks_override: list[dict] | None = None) -> dict:
+    """Cryptographically verify Apple Sign-In JWT (RS256 signature against Apple JWKS + iss, aud, exp, sub)."""
     parts = str(identity_token or "").split(".")
     if len(parts) != 3:
         raise ValueError("Invalid Apple identity token.")
-    hdr_b64 = parts[0]
-    hdr_pad = "=" * ((4 - len(hdr_b64) % 4) % 4)
-    header = json.loads(base64.urlsafe_b64decode(hdr_b64 + hdr_pad).decode("utf-8"))
-    claims = _decode_jwt_payload(identity_token)
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        claims = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        sig_bytes = _b64url_decode(parts[2])
+    except Exception:
+        raise ValueError("Malformed Apple identity token.") from None
+
+    if header.get("alg") != "RS256":
+        raise ValueError("Apple identity token must use RS256 signing.")
+    kid = str(header.get("kid") or "").strip()
+    if not kid:
+        raise ValueError("Apple identity token is missing key ID (kid).")
+
+    keys = list(jwks_override) if jwks_override is not None else _fetch_apple_jwks(force_refresh=False)
+    jwk = next((k for k in keys if str(k.get("kid") or "") == kid), None)
+    if jwk is None and jwks_override is None:
+        keys = _fetch_apple_jwks(force_refresh=True)
+        jwk = next((k for k in keys if str(k.get("kid") or "") == kid), None)
+    if jwk is None:
+        raise ValueError("Apple token signing key is not recognized.")
+
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    _verify_rs256_jwk_signature(signing_input, sig_bytes, jwk)
 
     if claims.get("iss") != "https://appleid.apple.com":
         raise ValueError("Apple token issuer mismatch.")
@@ -108,19 +177,6 @@ def _verify_apple_identity_token(identity_token: str, expected_aud: str) -> dict
     sub = str(claims.get("sub") or "").strip()
     if not sub:
         raise ValueError("Apple identity token missing subject.")
-
-    # Verify kid exists in Apple's live JWKS
-    kid = header.get("kid")
-    try:
-        req = urllib.request.Request("https://appleid.apple.com/auth/keys", headers={"User-Agent": "CutVelo/1.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            jwks = json.loads(resp.read().decode("utf-8"))
-        kids = {k.get("kid") for k in jwks.get("keys", [])}
-        if kid and kids and kid not in kids:
-            raise ValueError("Apple token signing key is not recognized.")
-    except urllib.error.URLError:
-        # Allow claim validation to proceed if outbound Apple JWKS is temporarily unreachable
-        pass
 
     return {"sub": sub, "email": str(claims.get("email") or "").strip().lower()}
 
@@ -229,6 +285,7 @@ def install_user_auth(app, store):
         return tok
 
     def _extract_user_token() -> str:
+        from security_guard import is_media_query_token_path
         tok = (request.headers.get("X-User-Token") or "").strip()
         if tok:
             return tok
@@ -237,7 +294,7 @@ def install_user_auth(app, store):
             cand = auth[7:].strip()
             if cand.startswith("cvu_"):
                 return cand
-        if request.method in ("GET", "HEAD"):
+        if request.method in ("GET", "HEAD") and is_media_query_token_path(request.path):
             q = (request.args.get("token") or "").strip()
             if q.startswith("cvu_"):
                 return q
@@ -410,6 +467,13 @@ def install_user_auth(app, store):
 
     @app.post("/api/auth/signup")
     def auth_signup():
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "auth_signup", limit=6, window_sec=900,
+            message="Too many sign-up attempts from this network. Please wait a few minutes.",
+        )
+        if limited is not None:
+            return limited
         body = request.get_json(silent=True) or {}
         email = str(body.get("email") or "").strip().lower()
         password = str(body.get("password") or "")
@@ -448,6 +512,13 @@ def install_user_auth(app, store):
 
     @app.post("/api/auth/login")
     def auth_login():
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "auth_login", limit=12, window_sec=300,
+            message="Too many login attempts. Please wait a few minutes and try again.",
+        )
+        if limited is not None:
+            return limited
         body = request.get_json(silent=True) or {}
         identifier = str(body.get("email") or body.get("identifier") or "").strip().lower()
         password = str(body.get("password") or "")
@@ -516,6 +587,13 @@ def install_user_auth(app, store):
 
     @app.post("/api/auth/forgot-password")
     def auth_forgot_password():
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "auth_forgot", limit=5, window_sec=900,
+            message="Too many password reset requests. Please wait a few minutes.",
+        )
+        if limited is not None:
+            return limited
         body = request.get_json(silent=True) or {}
         email = str(body.get("email") or "").strip().lower()
         if not _EMAIL_RE.match(email):
@@ -553,6 +631,13 @@ def install_user_auth(app, store):
 
     @app.post("/api/auth/reset-password")
     def auth_reset_password():
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "auth_reset", limit=8, window_sec=900,
+            message="Too many reset code attempts. Please wait a few minutes.",
+        )
+        if limited is not None:
+            return limited
         body = request.get_json(silent=True) or {}
         email = str(body.get("email") or "").strip().lower()
         code = re.sub(r"\D+", "", str(body.get("code") or ""))
@@ -691,6 +776,13 @@ def install_user_auth(app, store):
     @app.post("/api/auth/apple")
     def auth_apple():
         """Backup Apple Sign-In endpoint — activates immediately once APPLE_CLIENT_ID is set."""
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "auth_apple", limit=12, window_sec=300,
+            message="Too many Apple Sign-In attempts. Please wait a few minutes.",
+        )
+        if limited is not None:
+            return limited
         apple_client_id = os.environ.get("APPLE_CLIENT_ID", "").strip()
         if not apple_client_id:
             return jsonify(
@@ -715,6 +807,13 @@ def install_user_auth(app, store):
     @app.post("/api/auth/google")
     def auth_google():
         """Direct Google ID-token Sign-In endpoint."""
+        from security_guard import flask_rate_limit
+        limited = flask_rate_limit(
+            request, jsonify, "auth_google", limit=12, window_sec=300,
+            message="Too many Google Sign-In attempts. Please wait a few minutes.",
+        )
+        if limited is not None:
+            return limited
         google_client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
         if not google_client_id:
             return jsonify(
