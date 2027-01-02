@@ -942,6 +942,8 @@
     const moments = src.moments || [];
     const exportsList = src.exports || [];
     const videoUrl = mediaUrl(`/api/studio/${src.id}/video`);
+    const posterUrl = mediaUrl(`/api/studio/${src.id}/poster`);
+    const hasPlayableVideo = Boolean((src.info && Number(src.info.duration) > 0) || (src.state && !["downloading", "importing", "queued"].includes(src.state)));
     const savedCapStyle = localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
     const savedCapDensity = localStorage.getItem("cutvelo_studio_caption_density") || "keywords";
     const savedFraming = localStorage.getItem("cutvelo_studio_framing_mode") || "auto";
@@ -1027,7 +1029,9 @@
             <div class="budget-bar"><div class="budget-bar-fill" style="width:${Math.max(8, Math.min(100, Math.round(src.progress_pct || 10)))}%"></div></div>
           </div>` : ""}
         <div id="studio-transcript-drawer" class="transcript-box" hidden></div>
-        <div data-studio-video-slot="${esc(src.id)}"></div>
+        ${hasPlayableVideo
+          ? `<div data-studio-video-slot="${esc(src.id)}"></div>`
+          : `<div class="studio-video" style="display:flex;align-items:center;justify-content:center;min-height:180px;color:var(--muted);font-size:13px">Preparing video preview…</div>`}
 
         <div class="studio-render-bar">
           <div>
@@ -1214,13 +1218,16 @@
     // Skip DOM rebuild completely when nothing changed (zero repaint / zero GPU flash)
     if (_htmlCache.get(detailEl) === detailHtml) return;
 
-    // Rescue live <video> nodes, open transcript drawer, and prompt caret before updating DOM
-    const liveSrcVideo = detailEl.querySelector(`video.studio-video[data-src-id="${CSS.escape(src.id)}"]`);
+    // Rescue ONLY healthy, already-loaded <video> nodes (never rescue an errored or black/unloaded decoder!)
+    const rawLiveSrcVideo = detailEl.querySelector(`video.studio-video[data-src-id="${CSS.escape(src.id)}"]`);
+    const liveSrcVideo = (rawLiveSrcVideo && !rawLiveSrcVideo.error && rawLiveSrcVideo.readyState >= 1) ? rawLiveSrcVideo : null;
     if (liveSrcVideo) liveSrcVideo.remove();
     const liveExportVideos = new Map();
     detailEl.querySelectorAll("video[data-export-vid]").forEach((v) => {
-      liveExportVideos.set(v.dataset.exportVid, v);
-      v.remove();
+      if (!v.error && v.readyState >= 1) {
+        liveExportVideos.set(v.dataset.exportVid, v);
+        v.remove();
+      }
     });
     const prevDrawer = $("studio-transcript-drawer");
     const keepDrawer = prevDrawer && !prevDrawer.hidden && prevDrawer.dataset.sid === src.id ? prevDrawer.innerHTML : null;
@@ -1232,7 +1239,7 @@
     detailEl.innerHTML = detailHtml;
     _htmlCache.set(detailEl, detailHtml);
 
-    // Re-attach live source <video> synchronously (never tears down hardware video decoder surface)
+    // Re-attach live source <video> synchronously (or build fresh with poster + preload=auto so it never shows black)
     const srcSlot = detailEl.querySelector("[data-studio-video-slot]");
     if (srcSlot) {
       let vid = liveSrcVideo;
@@ -1240,25 +1247,39 @@
         vid = document.createElement("video");
         vid.className = "studio-video";
         vid.controls = true;
-        vid.preload = "metadata";
+        vid.playsInline = true;
+        vid.preload = "auto";
+        vid.poster = posterUrl;
         vid.dataset.srcId = src.id;
         vid.src = videoUrl;
+        vid.addEventListener("loadeddata", () => {
+          if (vid.paused && vid.currentTime < 0.05 && Number.isFinite(vid.duration) && vid.duration > 0.4) {
+            try { vid.currentTime = Math.min(0.15, vid.duration * 0.05); } catch {}
+          }
+        }, { once: true });
       }
       srcSlot.replaceWith(vid);
     }
 
-    // Re-attach live export <video> nodes synchronously
+    // Re-attach live export <video> nodes synchronously (recreating if URL changed or previous load failed)
     detailEl.querySelectorAll("[data-export-video-slot]").forEach((slot) => {
       const exId = slot.dataset.exportVideoSlot;
       const exUrl = slot.dataset.exportVideoUrl;
       let vid = liveExportVideos.get(exId);
-      if (!vid) {
+      if (!vid || vid.dataset.exportUrl !== exUrl) {
         vid = document.createElement("video");
         vid.controls = true;
-        vid.preload = "metadata";
+        vid.playsInline = true;
+        vid.preload = "auto";
         vid.dataset.exportVid = exId;
+        vid.dataset.exportUrl = exUrl;
         vid.style.cssText = "width:100%;aspect-ratio:9/16;border-radius:8px;background:#040705";
         vid.src = exUrl;
+        vid.addEventListener("loadeddata", () => {
+          if (vid.paused && vid.currentTime < 0.05 && Number.isFinite(vid.duration) && vid.duration > 0.4) {
+            try { vid.currentTime = Math.min(0.15, vid.duration * 0.05); } catch {}
+          }
+        }, { once: true });
       }
       slot.replaceWith(vid);
     });
@@ -2039,6 +2060,20 @@
 
   // ==================== MODALS ====================
   let previewMomentBounds = null;
+  let _previewSeekCleanup = null;
+  function _resetPreviewVideo(vid, srcUrl, posterUrl = "") {
+    if (_previewSeekCleanup) { try { _previewSeekCleanup(); } catch {} _previewSeekCleanup = null; }
+    vid.pause();
+    vid.removeAttribute("src");
+    if (posterUrl) vid.poster = posterUrl;
+    else vid.removeAttribute("poster");
+    vid.load();
+    vid.preload = "auto";
+    vid.playsInline = true;
+    vid.src = srcUrl;
+    vid.load();
+  }
+
   function openPreview(clipId) {
     const clip = (state.appState?.clips || []).find((c) => c.id === clipId);
     if (!clip) return;
@@ -2047,7 +2082,8 @@
     if ($("preview-subtitle")) $("preview-subtitle").hidden = true;
     if ($("preview-moment-bar")) $("preview-moment-bar").hidden = true;
     const vid = $("preview-video");
-    vid.src = mediaUrl(`/api/clips/${clip.id}/video`);
+    const coverSrc = mediaUrl(`/api/clips/${clip.id}/cover?v=${clip.cover_version || 0}`);
+    _resetPreviewVideo(vid, mediaUrl(`/api/clips/${clip.id}/video`), coverSrc);
     $("modal-preview").showModal();
     vid.play().catch(() => {});
   }
@@ -2067,14 +2103,23 @@
       $("preview-moment-bar").hidden = false;
     }
     const vid = $("preview-video");
-    vid.src = mediaUrl(`/api/studio/${srcId}/video`);
+    const targetUrl = mediaUrl(`/api/studio/${srcId}/video`);
+    const posterUrl = mediaUrl(`/api/studio/${srcId}/poster`);
+    _resetPreviewVideo(vid, targetUrl, posterUrl);
+    let sought = false;
     const seekAndPlay = () => {
+      if (sought) return;
+      sought = true;
       try { vid.currentTime = start; } catch {}
       vid.play().catch(() => {});
     };
     vid.addEventListener("loadedmetadata", seekAndPlay, { once: true });
+    vid.addEventListener("canplay", seekAndPlay, { once: true });
+    _previewSeekCleanup = () => {
+      vid.removeEventListener("loadedmetadata", seekAndPlay);
+      vid.removeEventListener("canplay", seekAndPlay);
+    };
     $("modal-preview").showModal();
-    if (vid.readyState >= 1) seekAndPlay();
   }
 
   function renderEditThumbOptions(clip) {

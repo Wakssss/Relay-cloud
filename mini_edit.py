@@ -551,7 +551,7 @@ def _sample_video_rgb_frames(video_path: Path, timestamps: list[float], target_w
                         bgr = cv2.resize(bgr, (target_w, nh), interpolation=cv2.INTER_AREA)
                     out[t] = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             cap.release()
-            if out:
+            if len(out) >= max(1, len(timestamps) // 2):
                 return out
     except Exception:
         pass
@@ -1256,6 +1256,8 @@ def apply_mini_edit_to_file(
     cues=None,
     clip_start=0.0,
     clip_end=None,
+    source_clip_start=None,
+    source_clip_end=None,
     audio_source_video=None,
     full_source_video=None,
 ):
@@ -1356,14 +1358,16 @@ def apply_mini_edit_to_file(
 
     # Select main character / subject hero sections from across the ENTIRE video for every post-drop beat!
     full_src_path = Path(full_source_video) if (full_source_video and Path(full_source_video).is_file()) else None
+    eff_src_start = float(source_clip_start) if source_clip_start is not None else float(clip_start or 0.0)
+    eff_src_end = float(source_clip_end) if source_clip_end is not None else (float(clip_end) if clip_end is not None else None)
     subject_plan = _select_subject_beat_sections(
         src_path=src_path,
         duration=duration,
         drop_sec=drop_sec,
         beat_durs=beat_durs,
         full_source_video=full_src_path,
-        clip_start=float(clip_start or 0.0),
-        clip_end=(float(clip_end) if clip_end is not None else None),
+        clip_start=eff_src_start,
+        clip_end=eff_src_end,
     )
 
     # Plan beat-locked stylistic xfade transitions between Hook -> Beat 0 -> Beat 1 -> ... -> Beat N
@@ -1790,16 +1794,43 @@ def _resolve_clip_parent_context(clip, data_dir) -> dict:
     sid = str(prov.get("source_id") or "").strip()
     if not sid:
         return ctx
-    studio_dir = Path(data_dir) / "studio" / sid
-    if not studio_dir.is_dir():
-        return ctx
-    meta_file = studio_dir / "source.json"
-    if meta_file.is_file():
+    data_root = Path(data_dir)
+    studio_dir = data_root / "studio" / sid
+
+    # 1. Primary source of truth: SQLite `studio` table in publisher.sqlite3
+    sj = None
+    db_path = data_root / "publisher.sqlite3"
+    if db_path.is_file():
         try:
-            sj = json.loads(meta_file.read_text(encoding="utf-8"))
-            vp = Path(str(sj.get("video") or ""))
-            if vp.is_file():
-                ctx["video"] = vp
+            import sqlite3
+            conn = sqlite3.connect(str(db_path), timeout=10)
+            try:
+                row = conn.execute("SELECT body FROM studio WHERE id=?", (sid,)).fetchone()
+                if row and row[0]:
+                    sj = json.loads(row[0])
+            finally:
+                conn.close()
+        except Exception:
+            sj = None
+
+    # 2. Legacy / test fallback: source.json inside studio/<sid>/
+    if sj is None and studio_dir.is_dir():
+        meta_file = studio_dir / "source.json"
+        if meta_file.is_file():
+            try:
+                sj = json.loads(meta_file.read_text(encoding="utf-8"))
+            except Exception:
+                sj = None
+
+    if isinstance(sj, dict):
+        try:
+            raw_vp = str(sj.get("video") or "").strip()
+            if raw_vp:
+                vp = Path(raw_vp)
+                if vp.is_file():
+                    ctx["video"] = vp
+                elif studio_dir.is_dir() and (studio_dir / vp.name).is_file():
+                    ctx["video"] = studio_dir / vp.name
             if isinstance(sj.get("cues"), list) and sj["cues"]:
                 ctx["cues"] = sj["cues"]
             mid = str(prov.get("moment_id") or "").strip()
@@ -1822,11 +1853,27 @@ def _resolve_clip_parent_context(clip, data_dir) -> dict:
                     ctx["clip_end"] = float(matched_m["end"])
         except Exception:
             pass
-    if ctx["video"] is None:
-        for cand in (studio_dir / "source.mp4", studio_dir / "source.mov"):
-            if cand.is_file():
-                ctx["video"] = cand
-                break
+
+    # 3. Directory scan fallback: pick the largest top-level source video file in data/studio/<sid>/
+    if ctx["video"] is None and studio_dir.is_dir():
+        video_exts = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
+        best_vid = None
+        best_size = -1
+        try:
+            for item in studio_dir.iterdir():
+                if not item.is_file() or item.suffix.lower() not in video_exts:
+                    continue
+                low = item.name.lower()
+                if low.startswith("preview-") or low.startswith("trimmed-") or "-pre-" in low:
+                    continue
+                sz = item.stat().st_size
+                if sz > best_size:
+                    best_size = sz
+                    best_vid = item
+        except Exception:
+            pass
+        if best_vid is not None:
+            ctx["video"] = best_vid
     return ctx
 
 

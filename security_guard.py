@@ -162,6 +162,7 @@ def is_media_query_token_path(path: str) -> bool:
         p.endswith(sfx)
         for sfx in (
             "/cover",
+            "/poster",
             "/video",
             "/audio",
             "/file",

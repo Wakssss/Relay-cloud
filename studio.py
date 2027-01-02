@@ -1248,11 +1248,14 @@ def render_pair(source, moment, folder, with_captions=True):
                         cues=source.get('cues'),
                         clip_start=moment['start'],
                         clip_end=moment['end'],
-                        full_source_video=source.get('video'),
+                        source_clip_start=orig_moment['start'],
+                        source_clip_end=orig_moment['end'],
+                        full_source_video=orig_source.get('video'),
                     )
                     moment['mini_edit_result'] = me_meta
                     orig_moment['mini_edit_result'] = me_meta
-                    warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
+                    mode_tag = "full-video montage" if me_meta.get("montage_mode") == "full_video" else "highlight cuts"
+                    warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits, {mode_tag}).")
             raw_co = moment.get('cold_open')
             co_explicitly_on = isinstance(raw_co, dict) and raw_co.get('enabled') is True
             co_explicitly_off = (raw_co is False) or (isinstance(raw_co, dict) and raw_co.get('enabled') is False)
@@ -2211,11 +2214,92 @@ def install_studio(app, store, data, import_export, vault=None):
             source=get(id);require_idle(source);source.update(state="inspecting",error="");save(source)
         executor.submit(task,id,lambda:inspect(id));return jsonify(ok=True),202
 
+    def _browser_playable_source_video(src_obj: dict) -> Path:
+        raw_p = Path(str(src_obj.get("video") or ""))
+        if not raw_p.is_file():
+            abort(404)
+        ext = raw_p.suffix.lower()
+        info = src_obj.get("info") if isinstance(src_obj.get("info"), dict) else {}
+        codec = str(info.get("codec") or "").strip().lower()
+        pix_fmt = str(info.get("pix_fmt") or "").strip().lower()
+        if not codec:
+            try:
+                pr = json.loads(
+                    run([
+                        "ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=codec_name,pix_fmt", "-of", "json", str(raw_p),
+                    ], timeout=12)
+                )
+                st0 = (pr.get("streams") or [{}])[0]
+                codec = str(st0.get("codec_name") or "").strip().lower()
+                pix_fmt = str(st0.get("pix_fmt") or "").strip().lower()
+            except Exception:
+                pass
+        # Windows Edge WebView2 & Chrome render HEVC/H.265, 10-bit H.264, AV1, or MKV as a black screen
+        is_10bit = ("10" in pix_fmt) or ("12" in pix_fmt) or ("p010" in pix_fmt)
+        needs_proxy = (
+            ext in (".mkv", ".avi", ".flv", ".ts")
+            or codec in ("hevc", "h265", "av1", "av01", "mpeg4", "prores", "dnxhd")
+            or is_10bit
+        )
+        if not needs_proxy:
+            return raw_p
+        proxy_p = raw_p.parent / "preview-h264.mp4"
+        if proxy_p.is_file() and proxy_p.stat().st_size > 1024 and proxy_p.stat().st_mtime >= raw_p.stat().st_mtime:
+            return proxy_p
+        tmp_proxy = raw_p.parent / "preview-h264.tmp.mp4"
+        try:
+            run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-i", str(raw_p),
+                "-vf", "scale='min(1280,iw)':-2:flags=fast_bilinear,format=yuv420p",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                "-movflags", "+faststart", str(tmp_proxy),
+            ], timeout=240)
+            if tmp_proxy.is_file() and tmp_proxy.stat().st_size > 1024:
+                os.replace(tmp_proxy, proxy_p)
+                return proxy_p
+        except Exception:
+            tmp_proxy.unlink(missing_ok=True)
+        return raw_p
+
     @app.get("/api/studio/<id>/video")
     def source_video(id):
-        path = Path(get(id)["video"])
-        mime = {".mov": "video/quicktime", ".m4v": "video/x-m4v"}.get(path.suffix.lower(), "video/mp4")
+        src_obj = get(id)
+        path = _browser_playable_source_video(src_obj)
+        mime = {
+            ".mov": "video/quicktime",
+            ".m4v": "video/x-m4v",
+            ".webm": "video/webm",
+            ".mkv": "video/x-matroska",
+        }.get(path.suffix.lower(), "video/mp4")
         return send_file(path, mimetype=mime, conditional=True)
+
+    @app.get("/api/studio/<id>/poster")
+    def source_poster(id):
+        src_obj = get(id)
+        raw_p = Path(str(src_obj.get("video") or ""))
+        if not raw_p.is_file():
+            abort(404)
+        poster_p = raw_p.parent / "poster.jpg"
+        if not (poster_p.is_file() and poster_p.stat().st_size > 512 and poster_p.stat().st_mtime >= raw_p.stat().st_mtime):
+            dur = float((src_obj.get("info") or {}).get("duration") or 0.0)
+            seek_t = min(2.5, max(0.1, dur * 0.15)) if dur > 0 else 0.5
+            tmp_jpg = raw_p.parent / "poster.tmp.jpg"
+            try:
+                run([
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                    "-ss", f"{seek_t:.2f}", "-i", str(raw_p),
+                    "-frames:v", "1", "-vf", "scale='min(960,iw)':-2", "-q:v", "4", str(tmp_jpg),
+                ], timeout=20)
+                if tmp_jpg.is_file() and tmp_jpg.stat().st_size > 512:
+                    os.replace(tmp_jpg, poster_p)
+            except Exception:
+                tmp_jpg.unlink(missing_ok=True)
+        if not poster_p.is_file():
+            abort(404)
+        return send_file(poster_p, mimetype="image/jpeg", conditional=True)
 
     def ensure_energy(source):
         energy=source.get('audio_energy')
@@ -3310,6 +3394,9 @@ def install_studio(app, store, data, import_export, vault=None):
             if not moment or moment.get("feedback") != "keep": raise ValueError("Save this moment with Keep before rendering.")
             if body.get('editorial_review') is not True:raise ValueError('Watch the complete cut and confirm: engaging opening, funny or active action moment, and a clean ending before exporting.')
             raw_me = body.get('mini_edit') if isinstance(body.get('mini_edit'), dict) else None
+            recipe = moment.get('render_recipe') if isinstance(moment.get('render_recipe'), dict) else {}
+            if raw_me is None and recipe.get('mini_edit_enabled') and not music_block_reason(source.get('campaign')):
+                raw_me = {'enabled': True, 'style': str(recipe.get('mini_edit_style') or 'beat_drop')}
             me_enabled = bool(raw_me and raw_me.get('enabled'))
             with_captions=False if (me_enabled and raw_me.get('pure_no_captions')) else (body.get("captions",True) is not False)
             editorial_review={'confirmed_at':datetime.now(timezone.utc).isoformat(),'criteria':'Engaging opening, funny or active action moment, clean ending','kind':'owner_review'}
