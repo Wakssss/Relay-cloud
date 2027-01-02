@@ -1233,16 +1233,18 @@ def render_pair(source, moment, folder, with_captions=True):
                     impact_text=mini_edit_cfg.get('impact_text', ''),
                     cues=source.get('cues'),
                     clip_start=moment['start'],
+                    clip_end=moment['end'],
                     full_source_video=source.get('video'),
                 )
                 moment['mini_edit_result'] = me_meta
                 orig_moment['mini_edit_result'] = me_meta
                 warnings.append(f"{variant}: Hook -> {me_meta['style_name']} Mini-Edit applied at {me_meta['drop_time']:.1f}s ({me_meta['beat_cuts']} beat hits).")
             raw_co = moment.get('cold_open')
+            co_explicitly_on = isinstance(raw_co, dict) and raw_co.get('enabled') is True
             co_explicitly_off = (raw_co is False) or (isinstance(raw_co, dict) and raw_co.get('enabled') is False)
             clip_dur_now = float(probe(folder / f"{variant}.mp4").get("duration") or 0.0)
             pure_clean = bool(mini_edit_cfg and mini_edit_cfg.get('pure_no_captions'))
-            if not co_explicitly_off and not pure_clean and clip_dur_now >= 8.5:
+            if not co_explicitly_off and not pure_clean and (not mini_edit_cfg or co_explicitly_on) and clip_dur_now >= 8.5:
                 try:
                     from cold_open import apply_cold_open_to_file
                     from sound_effects import forbidden as sfx_forbidden

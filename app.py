@@ -2468,7 +2468,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.get("/api/clips/<id>/mini-edit/analyze")
     def clip_mini_edit_analyze_route(id):
-        from mini_edit import MINI_EDIT_STYLES, detect_clip_hook_drop, detect_song_drop
+        from mini_edit import MINI_EDIT_STYLES, detect_clip_hook_drop, detect_song_drop, _resolve_clip_parent_context
         with lock_for(id):
             clip = require_clip(id)
             if not Path(clip.get("video") or "").is_file() and clip.get("drive_file_id"):
@@ -2479,7 +2479,13 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
             if not scan_path.is_file():
                 raise ValueError("Clip video file is missing.")
             cues = clip.get("library_transcript") if isinstance(clip.get("library_transcript"), list) else None
-            hook_det = detect_clip_hook_drop(scan_path, cues=cues)
+            clip_start = 0.0
+            if not cues:
+                pctx = _resolve_clip_parent_context(clip, data)
+                if pctx.get("cues"):
+                    cues = pctx["cues"]
+                    clip_start = float(pctx.get("clip_start") or 0.0)
+            hook_det = detect_clip_hook_drop(scan_path, cues=cues, clip_start=clip_start)
             track_id = (request.args.get("track_id") or "").strip()
             song_info = None
             if track_id:

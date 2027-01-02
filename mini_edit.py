@@ -195,17 +195,18 @@ def _decode_mono_f32(media_path, sr=11025, start=0.0, max_seconds=65.0):
 
 
 def detect_clip_hook_drop(video_path, cues=None, clip_start=0.0, clip_duration=None):
-    """Auto-detect the ideal post-hook drop second (typically 3.0s–6.5s) from cues or audio energy."""
+    """Auto-detect when the character finishes their opening quote / hook so the beat drop hits right after."""
     if clip_duration is None:
         info = probe(video_path)
         clip_duration = float(info.get("duration") or 12.0)
     dur = max(3.0, float(clip_duration))
-    lo = min(2.4, max(1.2, dur * 0.20))
-    hi = min(6.8, max(lo + 1.0, dur * 0.55))
-    if dur - hi < 2.2:
-        hi = max(lo + 0.5, dur - 2.2)
+    lo = min(2.2, max(1.1, dur * 0.16))
+    # Leave enough runway (at least 36% or 2.4s) for the post-drop full-video montage edit
+    hi = min(8.8, max(lo + 1.0, dur * 0.58))
+    if dur - hi < max(2.4, dur * 0.36):
+        hi = max(lo + 0.5, dur - max(2.4, dur * 0.36))
 
-    # 1. Prefer natural sentence/hook boundary in transcript cues if available
+    # 1. Prefer natural end of the character's spoken quote in transcript cues if available
     if cues:
         rel_cues = []
         for c in cues:
@@ -221,19 +222,19 @@ def detect_clip_hook_drop(video_path, cues=None, clip_start=0.0, clip_duration=N
         for i, (cs, ce, txt) in enumerate(rel_cues):
             if not (lo <= ce <= hi):
                 continue
-            gap = (rel_cues[i + 1][0] - ce) if (i + 1 < len(rel_cues)) else 0.35
-            punct_bonus = 1.6 if re.search(r"[.!?]$", txt) else 0.0
-            gap_bonus = min(1.5, max(0.0, gap) * 3.0)
-            # Sweet spot around 3.6s - 5.2s
-            dist_penalty = abs(ce - 4.2) * 0.28
+            gap = (rel_cues[i + 1][0] - ce) if (i + 1 < len(rel_cues)) else 0.45
+            punct_bonus = 2.4 if re.search(r"[.!?\"'”]$", txt) else (0.5 if re.search(r"[,;:\u2014-]$", txt) else 0.0)
+            gap_bonus = min(1.8, max(0.0, gap) * 3.5)
+            # Sweet spot around 3.4s - 6.0s so the full quote finishes cleanly before the edit erupts
+            dist_penalty = abs(ce - 4.6) * 0.22
             score = 2.0 + punct_bonus + gap_bonus - dist_penalty
             if score > best_score:
                 best_score = score
-                best_cand = round(ce + min(0.08, max(0.0, gap * 0.4)), 2)
+                best_cand = round(ce + min(0.08, max(0.0, gap * 0.35)), 2)
         if best_cand is not None:
             return {
                 "drop_time": best_cand,
-                "reason": f"Hook sentence ends cleanly at {best_cand:.1f}s",
+                "reason": f"Character quote finishes cleanly at {best_cand:.1f}s",
                 "duration": round(dur, 2),
             }
 
@@ -563,7 +564,7 @@ def _sample_video_rgb_frames(video_path: Path, timestamps: list[float], target_w
         me_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
-            for idx, t in enumerate(timestamps[:24]):
+            for idx, t in enumerate(timestamps[:48]):
                 img_p = td_p / f"f_{idx:03d}.jpg"
                 subprocess.run(
                     [
@@ -581,26 +582,70 @@ def _sample_video_rgb_frames(video_path: Path, timestamps: list[float], target_w
     return out
 
 
+def _map_chapter_timestamps(intervals: list[tuple[float, float]], n_chapters: int, cands_per_chapter: int) -> list[list[float]]:
+    """Map `n_chapters` evenly across `intervals` (covering the ENTIRE video), returning candidate timestamps per chapter."""
+    clean_ivs = [(float(a), float(b)) for a, b in intervals if b - a >= 0.4]
+    total_span = sum(b - a for a, b in clean_ivs)
+    if total_span <= 0.1 or n_chapters <= 0:
+        return []
+
+    def _pos_to_time(u: float) -> float:
+        target = max(0.0, min(total_span - 0.01, u * total_span))
+        acc = 0.0
+        for a, b in clean_ivs:
+            seg = b - a
+            if target <= acc + seg or (a, b) == clean_ivs[-1]:
+                return round(min(b - 0.05, a + (target - acc)), 2)
+            acc += seg
+        return round(clean_ivs[-1][0], 2)
+
+    chapters: list[list[float]] = []
+    for ch in range(n_chapters):
+        u0 = ch / float(n_chapters)
+        u1 = (ch + 1) / float(n_chapters)
+        pts = []
+        for k in range(max(1, cands_per_chapter)):
+            frac = (k + 0.5) / float(max(1, cands_per_chapter))
+            ts = _pos_to_time(u0 + (u1 - u0) * frac)
+            if ts not in pts:
+                pts.append(ts)
+        chapters.append(pts)
+    return chapters
+
+
+def _has_cv2() -> bool:
+    try:
+        import cv2  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _select_subject_beat_sections(
     src_path: Path,
     duration: float,
     drop_sec: float,
     beat_durs: list[float],
     full_source_video: Path | None = None,
+    clip_start: float = 0.0,
+    clip_end: float | None = None,
 ) -> list[dict]:
-    """Select character / main-subject hero sections for every post-drop beat cut.
+    """Build a true post-quote / post-drop montage of small character sections from across the ENTIRE video.
 
-    1. Learns the main character / subject from the Hook (0 -> drop_sec).
-    2. Scans the post-drop clip AND (when available) the full parent source video for sharp,
-       high-action shots of that main character / subject.
-    3. Places the #1 hero shot right on Beat 0 (the beat drop) and sequences diverse angles
-       across Beats 1..N with per-cut subject center (cx, cy) for tight framing.
+    1. Learns the main character / subject from the Hook quote (`0 -> drop_sec`).
+    2. When `full_source_video` is available, EXCLUDES the transcribed talking clip window
+       `[clip_start - 1.5, clip_end + 1.5]` and splits the ENTIRE rest of the video into N
+       chapters (start -> middle -> climax -> end), picking the sharpest, highest-action
+       character hero snippet from EVERY chapter so 100% of the post-drop edit is fresh
+       montage footage from across the whole video (never reusing the transcribed talking clip!).
+    3. Places the #1 hero moment from the entire video right on Beat 0 (the beat drop / quote end)
+       and sequences the remaining whole-video chapters across Beats 1..N with tight `(cx, cy)` lock.
     """
     n_beats = len(beat_durs)
     if n_beats <= 0:
         return []
 
-    # Default linear fallback plan (used only if frame scanning yields nothing)
+    # Default fallback plan (used only if frame scanning yields nothing at all)
     linear_plan = []
     rel = 0.0
     for d in beat_durs:
@@ -615,7 +660,7 @@ def _select_subject_beat_sections(
         rel += d
 
     try:
-        # 1. Learn Hook's main character/subject color signature
+        # 1. Learn Hook's main character/subject color signature from the spoken quote section
         hook_ts = [round(max(0.15, min(drop_sec - 0.15, drop_sec * frac)), 2) for frac in (0.25, 0.55, 0.82)]
         hook_frames = _sample_video_rgb_frames(src_path, sorted(set(hook_ts)))
         hook_hists = []
@@ -628,132 +673,166 @@ def _select_subject_beat_sections(
             avg_h = np.mean(hook_hists, axis=0)
             hook_hist = avg_h / (float(np.linalg.norm(avg_h)) + 1e-6)
 
-        # 2. Build candidate pools: (A) post-drop clip itself + (B) full parent source video if present
-        candidates: list[dict] = []
-        max_clip_cands = 14 if _is_cloud() else 24
-        post_span = max(0.5, duration - drop_sec - 0.45)
-        step_clip = max(0.45, post_span / max(1, max_clip_cands))
-        clip_ts = []
-        t = drop_sec
-        while t < duration - 0.42 and len(clip_ts) < max_clip_cands:
-            clip_ts.append(round(t, 2))
-            t += step_clip
-        if clip_ts:
-            all_ts = sorted(set(clip_ts + [round(min(duration - 0.25, x + 0.18), 2) for x in clip_ts]))
-            frames = _sample_video_rgb_frames(src_path, all_ts)
-            for ct in clip_ts:
-                rgb = frames.get(ct)
-                if rgb is None:
-                    continue
-                nxt = frames.get(round(min(duration - 0.25, ct + 0.18), 2))
-                an = _analyze_frame_subject(rgb, hook_hist=hook_hist, next_rgb=nxt)
-                if an["score"] > 0.2:
-                    candidates.append({
-                        "source": src_path,
-                        "file_dur": duration,
-                        "start": ct,
-                        "cx": an["cx"],
-                        "cy": an["cy"],
-                        "is_full_src": False,
-                        "score": an["score"] + 0.15,  # slight affinity for the chosen clip's own continuity
-                        "has_face": an["has_face"],
-                    })
+        max_seg_tail = max(1.35, max(beat_durs) + 0.55)
+        use_motion_pairs = _has_cv2()
 
-        # Also scan full parent source video (when distinct & longer) for epic extra character hero shots!
+        # 2. PRIMARY MODE: Full-Video Chapter Montage (pulls 100% of post-drop edits from across the ENTIRE source video!)
         if full_source_video and Path(full_source_video).is_file():
             fsp = Path(full_source_video)
             try:
                 same_file = fsp.resolve() == src_path.resolve()
             except Exception:
                 same_file = False
-            if not same_file:
-                fs_dur = _probe_any_duration(fsp)
-                if fs_dur >= max(8.0, duration + 3.0):
-                    max_fs_cands = 12 if _is_cloud() else 26
-                    lo_fs = min(2.0, fs_dur * 0.04)
-                    hi_fs = max(lo_fs + 2.0, fs_dur - 2.0)
-                    fs_ts = [round(lo_fs + (hi_fs - lo_fs) * (i + 0.5) / max_fs_cands, 2) for i in range(max_fs_cands)]
-                    fs_all = sorted(set(fs_ts + [round(min(fs_dur - 0.3, x + 0.18), 2) for x in fs_ts]))
-                    fs_frames = _sample_video_rgb_frames(fsp, fs_all)
-                    for ct in fs_ts:
-                        rgb = fs_frames.get(ct)
-                        if rgb is None:
-                            continue
-                        nxt = fs_frames.get(round(min(fs_dur - 0.3, ct + 0.18), 2))
-                        an = _analyze_frame_subject(rgb, hook_hist=hook_hist, next_rgb=nxt)
-                        if an["score"] > 0.5:
-                            candidates.append({
+            fs_dur = _probe_any_duration(fsp) if not same_file else duration
+            if (not same_file and fs_dur >= max(6.0, duration + 1.5)) or (same_file and fs_dur >= max(16.0, drop_sec + 8.0)):
+                lo_fs = min(2.0, fs_dur * 0.025)
+                hi_fs = max(lo_fs + 2.0, fs_dur - max_seg_tail)
+                c_start = max(0.0, float(clip_start or 0.0))
+                c_end = float(clip_end) if (clip_end is not None and float(clip_end) > c_start) else (c_start + duration)
+                excl_lo = max(lo_fs, c_start - 1.5)
+                excl_hi = min(hi_fs, c_end + 1.5)
+
+                # Build valid intervals covering the ENTIRE source video OUTSIDE the transcribed clip
+                valid_ivs: list[tuple[float, float]] = []
+                if excl_lo - lo_fs >= 1.2:
+                    valid_ivs.append((lo_fs, excl_lo))
+                if hi_fs - excl_hi >= 1.2:
+                    valid_ivs.append((excl_hi, hi_fs))
+
+                # If source is barely longer than the transcribed clip, narrow exclusion to just the spoken hook quote
+                min_needed_span = max(3.0, n_beats * 0.65)
+                if sum(b - a for a, b in valid_ivs) < min_needed_span:
+                    hook_lo = max(lo_fs, c_start - 0.5)
+                    hook_hi = min(hi_fs, c_start + drop_sec + 0.8)
+                    valid_ivs = []
+                    if hook_lo - lo_fs >= 0.8:
+                        valid_ivs.append((lo_fs, hook_lo))
+                    if hi_fs - hook_hi >= 0.8:
+                        valid_ivs.append((hook_hi, hi_fs))
+                if sum(b - a for a, b in valid_ivs) < 2.0:
+                    valid_ivs = [(lo_fs, hi_fs)]
+
+                cands_per_ch = 2 if _is_cloud() else 3
+                chapters = _map_chapter_timestamps(valid_ivs, n_beats, cands_per_ch)
+                flat_ts = sorted({ts for ch in chapters for ts in ch})
+                if flat_ts:
+                    if use_motion_pairs:
+                        sample_ts = sorted(set(flat_ts + [round(min(fs_dur - 0.3, x + 0.18), 2) for x in flat_ts]))
+                    else:
+                        sample_ts = flat_ts
+                    fs_frames = _sample_video_rgb_frames(fsp, sample_ts)
+
+                    chapter_winners: list[dict] = []
+                    for ch_idx, ch_pts in enumerate(chapters):
+                        best_cand = None
+                        for ct in ch_pts:
+                            rgb = fs_frames.get(ct)
+                            if rgb is None:
+                                continue
+                            nxt = fs_frames.get(round(min(fs_dur - 0.3, ct + 0.18), 2)) if use_motion_pairs else None
+                            an = _analyze_frame_subject(rgb, hook_hist=hook_hist, next_rgb=nxt)
+                            if best_cand is None or an["score"] > best_cand["score"]:
+                                best_cand = {
+                                    "source": fsp,
+                                    "file_dur": fs_dur,
+                                    "start": ct,
+                                    "cx": an["cx"],
+                                    "cy": an["cy"],
+                                    "is_full_src": not same_file,
+                                    "score": an["score"],
+                                    "has_face": an["has_face"],
+                                    "chapter": ch_idx,
+                                }
+                        if best_cand is not None:
+                            chapter_winners.append(best_cand)
+                        elif ch_pts:
+                            chapter_winners.append({
                                 "source": fsp,
                                 "file_dur": fs_dur,
-                                "start": ct,
-                                "cx": an["cx"],
-                                "cy": an["cy"],
-                                "is_full_src": True,
-                                "score": an["score"],
-                                "has_face": an["has_face"],
+                                "start": ch_pts[len(ch_pts) // 2],
+                                "cx": 0.5,
+                                "cy": 0.45,
+                                "is_full_src": not same_file,
+                                "score": 0.0,
+                                "has_face": False,
+                                "chapter": ch_idx,
                             })
 
-        if not candidates:
+                    if len(chapter_winners) >= max(2, n_beats // 2):
+                        # Beat 0 (THE BEAT DROP / RIGHT WHEN QUOTE ENDS) = #1 highest-scoring hero shot from the entire video!
+                        hero_idx = max(range(len(chapter_winners)), key=lambda i: chapter_winners[i]["score"])
+                        hero0 = chapter_winners[hero_idx]
+                        rest = [c for i, c in enumerate(chapter_winners) if i != hero_idx]
+                        # Interleave early/late chapters for high-energy montage pacing across the entire video
+                        half = len(rest) // 2
+                        early_r, late_r = rest[:half], rest[half:]
+                        paced: list[dict] = []
+                        while early_r or late_r:
+                            if early_r:
+                                paced.append(early_r.pop(0))
+                            if late_r:
+                                paced.append(late_r.pop(0))
+                        ordered = [hero0] + paced
+                        result = [ordered[i % len(ordered)] for i in range(n_beats)]
+                        return result
+
+        # 3. STANDALONE CLIP FALLBACK (no separate full source video):
+        # Still never linearly replay the talking clip — jump-cut best character/action chapters across the clip!
+        post_lo = min(duration - 0.8, drop_sec + 0.35)
+        post_hi = max(post_lo + 0.6, duration - max(0.65, min(1.2, max(beat_durs) * 0.7)))
+        cands_per_ch = 2 if _is_cloud() else 3
+        chapters = _map_chapter_timestamps([(post_lo, post_hi)], n_beats, cands_per_ch)
+        flat_ts = sorted({ts for ch in chapters for ts in ch})
+        if not flat_ts:
             return linear_plan
 
-        # 3. Pick diverse, non-overlapping top character/subject hero sections
-        ranked = sorted(candidates, key=lambda c: c["score"], reverse=True)
-        picked: list[dict] = []
-        min_sep = max(1.1, (sum(beat_durs) / max(1, n_beats)) * 1.15)
-        for cand in ranked:
-            if len(picked) >= n_beats:
-                break
-            # Ensure enough tail footage exists in that source file
-            need_d = max(beat_durs[len(picked)], 0.8) + 0.4
-            if cand["start"] + need_d > cand["file_dur"]:
-                continue
-            too_close = any(
-                (p["source"] == cand["source"] and abs(p["start"] - cand["start"]) < min_sep)
-                for p in picked
-            )
-            if too_close:
-                continue
-            picked.append(cand)
-
-        # Relax spacing if clip is very short so we still fill all beat slots with the best character frames
-        if len(picked) < n_beats:
-            for cand in ranked:
-                if len(picked) >= n_beats:
-                    break
-                need_d = max(beat_durs[len(picked)], 0.5) + 0.35
-                if cand["start"] + need_d > cand["file_dur"]:
+        sample_ts = (
+            sorted(set(flat_ts + [round(min(duration - 0.25, x + 0.18), 2) for x in flat_ts]))
+            if use_motion_pairs
+            else flat_ts
+        )
+        frames = _sample_video_rgb_frames(src_path, sample_ts)
+        chapter_winners = []
+        for ch_idx, ch_pts in enumerate(chapters):
+            best_cand = None
+            for ct in ch_pts:
+                rgb = frames.get(ct)
+                if rgb is None:
                     continue
-                if any(p["source"] == cand["source"] and abs(p["start"] - cand["start"]) < 0.45 for p in picked):
-                    continue
-                picked.append(cand)
+                nxt = frames.get(round(min(duration - 0.25, ct + 0.18), 2)) if use_motion_pairs else None
+                an = _analyze_frame_subject(rgb, hook_hist=hook_hist, next_rgb=nxt)
+                if best_cand is None or an["score"] > best_cand["score"]:
+                    best_cand = {
+                        "source": src_path,
+                        "file_dur": duration,
+                        "start": ct,
+                        "cx": an["cx"],
+                        "cy": an["cy"],
+                        "is_full_src": False,
+                        "score": an["score"],
+                        "has_face": an["has_face"],
+                        "chapter": ch_idx,
+                    }
+            if best_cand is not None:
+                chapter_winners.append(best_cand)
 
-        if not picked:
+        if not chapter_winners:
             return linear_plan
 
-        # Beat 0 (THE BEAT DROP) = #1 highest-scoring character/subject hero moment!
-        # Beats 1..N = remaining picks ordered cleanly for cinematic flow (chronological per source, interleaved)
-        hero0 = picked[0]
-        rest = sorted(picked[1:], key=lambda c: (0 if not c["is_full_src"] else 1, c["start"]))
-        if any(c["is_full_src"] for c in rest) and any(not c["is_full_src"] for c in rest):
-            clip_only = [c for c in rest if not c["is_full_src"]]
-            src_only = [c for c in rest if c["is_full_src"]]
-            interleaved = []
-            while clip_only or src_only:
-                if src_only:
-                    interleaved.append(src_only.pop(0))
-                if clip_only:
-                    interleaved.append(clip_only.pop(0))
-            rest = interleaved
-
-        ordered = [hero0] + rest
-        # Pad if short clip had fewer unique candidates than beats
-        result = []
-        for i in range(n_beats):
-            if i < len(ordered):
-                result.append(ordered[i])
-            else:
-                result.append(linear_plan[i])
-        return result
+        hero_idx = max(range(len(chapter_winners)), key=lambda i: chapter_winners[i]["score"])
+        hero0 = chapter_winners[hero_idx]
+        rest = [c for i, c in enumerate(chapter_winners) if i != hero_idx]
+        # Reverse-interleave so the edit immediately jumps across different moments instead of playing straight through
+        half = len(rest) // 2
+        early_r, late_r = rest[:half], rest[half:]
+        paced = []
+        while early_r or late_r:
+            if late_r:
+                paced.append(late_r.pop(0))
+            if early_r:
+                paced.append(early_r.pop(0))
+        ordered = [hero0] + paced
+        return [ordered[i % len(ordered)] for i in range(n_beats)]
     except Exception:
         return linear_plan
 
@@ -1177,6 +1256,7 @@ def apply_mini_edit_to_file(
     impact_text="",
     cues=None,
     clip_start=0.0,
+    clip_end=None,
     audio_source_video=None,
     full_source_video=None,
 ):
@@ -1275,7 +1355,7 @@ def apply_mini_edit_to_file(
     cut_points = _select_cut_beats(rel_beats, edit_span, style_id=style_id, bpm=bpm)
     beat_durs = [max(0.38, round(cut_points[i + 1] - cut_points[i], 3)) for i in range(len(cut_points) - 1)]
 
-    # Select main character / subject hero sections for every post-drop beat!
+    # Select main character / subject hero sections from across the ENTIRE video for every post-drop beat!
     full_src_path = Path(full_source_video) if (full_source_video and Path(full_source_video).is_file()) else None
     subject_plan = _select_subject_beat_sections(
         src_path=src_path,
@@ -1283,6 +1363,8 @@ def apply_mini_edit_to_file(
         drop_sec=drop_sec,
         beat_durs=beat_durs,
         full_source_video=full_src_path,
+        clip_start=float(clip_start or 0.0),
+        clip_end=(float(clip_end) if clip_end is not None else None),
     )
 
     # Plan beat-locked stylistic xfade transitions between Hook -> Beat 0 -> Beat 1 -> ... -> Beat N
@@ -1460,7 +1542,12 @@ def apply_mini_edit_to_file(
             af_parts = []
             mix_labels = []
             fade_out_st = max(0.0, round(total_out_dur - 0.42, 3))
-            clip_post_gain = round(clip_vol / 100.0, 4)
+            # Once the character's quote finishes and the edit switches to fresh full-video montage footage
+            # with a beat-drop song, cleanly fade out the old talking clip voice so it doesn't ramble over the edit!
+            if full_src_cuts > 0 and song_a_idx is not None and clip_vol <= 45.0:
+                clip_post_gain = 0.0
+            else:
+                clip_post_gain = round(clip_vol / 100.0, 4)
             music_post_gain = round(music_vol / 100.0, 4)
 
             if clip_a_idx is not None:
@@ -1680,6 +1767,7 @@ def apply_mini_edit_to_file(
         "transitions_used": transitions_applied,
         "subject_sections_used": len(subject_plan),
         "full_source_hero_cuts": full_src_cuts,
+        "montage_mode": "full_video" if full_src_cuts > 0 else "clip_highlights",
         "edit_music_volume": round(music_vol),
         "edit_clip_volume": round(clip_vol),
         "hook_music_volume": round(hook_music_vol),
@@ -1692,32 +1780,60 @@ def apply_mini_edit_to_file(
     return meta, new_info
 
 
-def _resolve_clip_parent_source(clip, data_dir) -> Path | None:
-    """If a Library clip originated in Clip Studio, locate its full parent source video for richer character hero cuts."""
+def _resolve_clip_parent_context(clip, data_dir) -> dict:
+    """Resolve full parent source video + transcribed [clip_start, clip_end] + cues for Library clips from Studio."""
+    ctx = {"video": None, "clip_start": 0.0, "clip_end": None, "cues": None}
     if not data_dir or not isinstance(clip, dict):
-        return None
+        return ctx
     prov = clip.get("studio_provenance")
     if not isinstance(prov, dict):
-        return None
+        return ctx
     sid = str(prov.get("source_id") or "").strip()
     if not sid:
-        return None
+        return ctx
     studio_dir = Path(data_dir) / "studio" / sid
     if not studio_dir.is_dir():
-        return None
+        return ctx
     meta_file = studio_dir / "source.json"
     if meta_file.is_file():
         try:
             sj = json.loads(meta_file.read_text(encoding="utf-8"))
             vp = Path(str(sj.get("video") or ""))
             if vp.is_file():
-                return vp
+                ctx["video"] = vp
+            if isinstance(sj.get("cues"), list) and sj["cues"]:
+                ctx["cues"] = sj["cues"]
+            mid = str(prov.get("moment_id") or "").strip()
+            eid = str(prov.get("export_id") or "").strip()
+            matched_m = None
+            if eid and isinstance(sj.get("exports"), list):
+                for ex in sj["exports"]:
+                    if str(ex.get("id") or "") == eid and isinstance(ex.get("moment"), dict):
+                        matched_m = ex["moment"]
+                        break
+            if matched_m is None and mid and isinstance(sj.get("moments"), list):
+                for m in sj["moments"]:
+                    if str(m.get("id") or "") == mid:
+                        matched_m = m
+                        break
+            if isinstance(matched_m, dict):
+                if matched_m.get("start") is not None:
+                    ctx["clip_start"] = float(matched_m["start"])
+                if matched_m.get("end") is not None:
+                    ctx["clip_end"] = float(matched_m["end"])
         except Exception:
             pass
-    for cand in (studio_dir / "source.mp4", studio_dir / "source.mov"):
-        if cand.is_file():
-            return cand
-    return None
+    if ctx["video"] is None:
+        for cand in (studio_dir / "source.mp4", studio_dir / "source.mov"):
+            if cand.is_file():
+                ctx["video"] = cand
+                break
+    return ctx
+
+
+def _resolve_clip_parent_source(clip, data_dir) -> Path | None:
+    """If a Library clip originated in Clip Studio, locate its full parent source video for full-video montage cuts."""
+    return _resolve_clip_parent_context(clip, data_dir).get("video")
 
 
 def apply_mini_edit_to_clip(clip, data_dir, **kwargs):
@@ -1733,7 +1849,14 @@ def apply_mini_edit_to_clip(clip, data_dir, **kwargs):
     # If clip previously had background_music mixed and user is picking a Mini-Edit song, use clean voice source
     no_music_path = video_path.parent / "video-no-music.mp4"
     audio_src = no_music_path if (kwargs.get("track_id") and no_music_path.is_file()) else backup_path
-    full_src = kwargs.pop("full_source_video", None) or _resolve_clip_parent_source(clip, data_dir)
+    parent_ctx = _resolve_clip_parent_context(clip, data_dir)
+    full_src = kwargs.pop("full_source_video", None) or parent_ctx.get("video")
+    if "clip_start" not in kwargs or kwargs.get("clip_start") is None:
+        kwargs["clip_start"] = parent_ctx.get("clip_start", 0.0)
+    if "clip_end" not in kwargs or kwargs.get("clip_end") is None:
+        kwargs["clip_end"] = parent_ctx.get("clip_end")
+    if not kwargs.get("cues") and parent_ctx.get("cues"):
+        kwargs["cues"] = parent_ctx["cues"]
 
     meta, new_info = apply_mini_edit_to_file(
         src_video=backup_path,
