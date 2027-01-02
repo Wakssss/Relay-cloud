@@ -2143,15 +2143,29 @@
   }
 
   const DEFAULT_MINI_EDIT_PRESETS = [
-    { id: "beat_drop", name: "Beat Drop Punch", badge: "Recommended", summary: "Raw hook, then white impact flash, beat-synced zoom punches & crisp contrast on the drop.", default_clip_vol: 35, default_music_vol: 85, default_hook_music_vol: 14 },
-    { id: "velocity_drop", name: "Velocity Ramp", badge: "TikTok Edit", summary: "Raw hook, then alternating slow-mo (0.65x) & speed-ramp (1.42x) cuts locked to song beats.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
-    { id: "dark_aura", name: "Dark Aura / Phonk", badge: "Hard Edit", summary: "Raw hook, then moody dark grade, vignette, bass-shake & heavy flash hits on every beat.", default_clip_vol: 20, default_music_vol: 90, default_hook_music_vol: 14 },
-    { id: "square_cinema", name: "Square Cinema 1:1", badge: "Anime Edit", summary: "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, soft speech bed & beat-synced velocity drop.", default_clip_vol: 0, default_music_vol: 100, default_hook_music_vol: 14 },
+    { id: "beat_drop", name: "Beat Drop Punch", badge: "Recommended", summary: "Raw hook, then white impact flash into beat-synced character/subject hero cuts with whip, zoom & diagonal transitions.", default_clip_vol: 35, default_music_vol: 85, default_hook_music_vol: 14 },
+    { id: "focal_zoom", name: "Keyframe Zoom-Through", badge: "Mask / Face Lock", summary: "Locks onto the mask, face, or focal keyframe, dives straight in for the transition, then whips zoom-out into the next scene on every beat.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
+    { id: "whip_pan_kinetic", name: "Whip-Pan & Match-Zoom", badge: "Kinetic Flow", summary: "High-speed directional whip-pans paired with focal keyframe zoom-throughs across the entire video.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
+    { id: "portal_warp", name: "Portal Vortex Warp", badge: "VFX / 3D", summary: "Deep keyframe tunnel-zooms into radial, circle & squeeze vortex transitions with elastic snap-out reveals.", default_clip_vol: 15, default_music_vol: 95, default_hook_music_vol: 14 },
+    { id: "glitch_flash_cut", name: "Glitch Strobe Zoom", badge: "AMV / Hard", summary: "Sharp keyframe strobe zoom-ins into glitch pixelize, slice & exposure flash cuts with hard bass shake.", default_clip_vol: 15, default_music_vol: 95, default_hook_music_vol: 14 },
+    { id: "velocity_drop", name: "Velocity Ramp", badge: "TikTok Edit", summary: "Raw hook, then alternating slow-mo (0.68x) & speed-ramp (1.42x) cuts locked to song beats.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
+    { id: "dark_aura", name: "Dark Aura / Phonk", badge: "Hard Edit", summary: "Raw hook, then moody dark grade, vignette, bass-shake & glitch/pixelize/radial flash transitions on every beat.", default_clip_vol: 20, default_music_vol: 90, default_hook_music_vol: 14 },
+    { id: "square_cinema", name: "Square Cinema 1:1", badge: "Anime Edit", summary: "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, soft speech bed & beat-synced character montage.", default_clip_vol: 0, default_music_vol: 100, default_hook_music_vol: 14 },
     { id: "hopecore_cinema", name: "Hopecore Cinema", badge: "Emotional", summary: "Tall full-screen framing, warm golden halation glow, whisper-soft music under speech & loud clean-cut drop montage.", default_clip_vol: 0, default_music_vol: 115, default_hook_music_vol: 14 },
     { id: "clean_punch", name: "Clean Punch", badge: "Brand Safe", summary: "Zero flash — crisp beat-synced zoom punches & subtle color pop after the hook.", default_clip_vol: 45, default_music_vol: 75, default_hook_music_vol: 14 },
   ];
 
+  const DEFAULT_TRANSITION_PRESETS = [
+    { id: "auto", name: "Style Default", summary: "Uses the selected Mini-Edit style's signature transition mix." },
+    { id: "focal_zoom", name: "Keyframe Zoom-Through (Mask / Face Lock)", summary: "Zooms straight into the visual keyframe (mask, face, or focal object), then whips zoom-out into the next scene." },
+    { id: "whip_pan_kinetic", name: "Whip-Pan & Match-Zoom", summary: "Alternates directional whip sweeps (left/right/up/down) with keyframe zoom-ins & snap-outs." },
+    { id: "portal_warp", name: "Portal Vortex Zoom", summary: "Tunnel-zooms into the focal keyframe through radial, circle & squeeze vortex warps." },
+    { id: "glitch_flash_cut", name: "Glitch Flash & Slice Zoom", summary: "Strobe keyframe zoom-ins into pixelize, split-slice & white exposure flash transitions." },
+    { id: "smooth_cinema", name: "Smooth Cinema Drift", summary: "Gentle focal push-ins bridged by silky dissolves and smooth directional glides." },
+  ];
+
   let _miniEditPresetsCache = [...DEFAULT_MINI_EDIT_PRESETS];
+  let _transitionPresetsCache = [...DEFAULT_TRANSITION_PRESETS];
   let _miniEditSuggestedDrop = 4.0;
   let _miniEditClipDuration = 30.0;
   let _studioRenderSongDrop = null;
@@ -2221,6 +2235,24 @@
     }
   }
 
+  function populateTransitionPresetSelect(sel, presets, selectedId = "auto") {
+    if (!sel) return;
+    const list = Array.isArray(presets) && presets.length ? presets : _transitionPresetsCache;
+    sel.innerHTML = list.map((p) => {
+      const id = p.id || "auto";
+      return `<option value="${esc(id)}">${esc(p.name || id)}</option>`;
+    }).join("");
+    if (selectedId && list.some((p) => p.id === selectedId)) {
+      sel.value = selectedId;
+    }
+  }
+
+  function syncMiniEditTransitionDesc() {
+    const id = $("me-transition-preset")?.value || "auto";
+    const meta = _transitionPresetsCache.find((p) => p.id === id) || _transitionPresetsCache[0];
+    if ($("me-transition-desc")) $("me-transition-desc").textContent = meta?.summary || "";
+  }
+
   async function ensureMusicTracksLoaded() {
     try {
       const res = await apiFetch("/api/music-library?builtin=1");
@@ -2234,6 +2266,9 @@
       const res = await apiFetch("/api/mini-edit/presets");
       if (Array.isArray(res.presets) && res.presets.length) {
         _miniEditPresetsCache = res.presets;
+      }
+      if (Array.isArray(res.transition_presets) && res.transition_presets.length) {
+        _transitionPresetsCache = res.transition_presets;
       }
     } catch {}
     return _miniEditPresetsCache;
@@ -2318,6 +2353,8 @@
     const cur = c.mini_edit && typeof c.mini_edit === "object" ? c.mini_edit : null;
     populateMiniEditStyleSelect($("me-style-select"), _miniEditPresetsCache, cur?.style || "beat_drop");
     syncMiniEditStyleDesc(false);
+    populateTransitionPresetSelect($("me-transition-preset"), _transitionPresetsCache, cur?.transition_preset || "auto");
+    syncMiniEditTransitionDesc();
 
     const initDur = Math.max(3, Number(c.info?.duration || 20));
     _miniEditClipDuration = initDur;
@@ -2355,6 +2392,11 @@
         _miniEditPresetsCache = anRes.presets;
         populateMiniEditStyleSelect($("me-style-select"), _miniEditPresetsCache, (anRes.current?.style || cur?.style || "beat_drop"));
         syncMiniEditStyleDesc(false);
+      }
+      if (Array.isArray(anRes.transition_presets) && anRes.transition_presets.length) {
+        _transitionPresetsCache = anRes.transition_presets;
+        populateTransitionPresetSelect($("me-transition-preset"), _transitionPresetsCache, (anRes.current?.transition_preset || cur?.transition_preset || "auto"));
+        syncMiniEditTransitionDesc();
       }
       if (typeof anRes.duration === "number" && anRes.duration > 2) {
         _miniEditClipDuration = anRes.duration;
@@ -2440,6 +2482,10 @@
         _miniEditPresetsCache = res.presets;
         populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, $("sr-me-style").value || "beat_drop");
       }
+      if (Array.isArray(res.transition_presets) && res.transition_presets.length) {
+        _transitionPresetsCache = res.transition_presets;
+        populateTransitionPresetSelect($("sr-me-transition-preset"), _transitionPresetsCache, $("sr-me-transition-preset")?.value || "auto");
+      }
       if (typeof res.suggested_drop_time === "number") {
         _studioRenderSuggestedDrop = res.suggested_drop_time;
         $("sr-me-drop").value = _studioRenderSuggestedDrop.toFixed(1);
@@ -2495,9 +2541,10 @@
     $("sr-autosend").checked = true;
 
     const preMe = m.mini_edit && typeof m.mini_edit === "object" ? m.mini_edit : null;
-    $("sr-me-enabled").checked = Boolean(preMe?.enabled);
-    $("sr-me-fields").hidden = !Boolean(preMe?.enabled);
-    populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, preMe?.style || "beat_drop");
+    $("sr-me-enabled").checked = Boolean(preMe?.enabled || recipe.mini_edit_enabled);
+    $("sr-me-fields").hidden = !$("sr-me-enabled").checked;
+    populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, preMe?.style || recipe.mini_edit_style || "beat_drop");
+    populateTransitionPresetSelect($("sr-me-transition-preset"), _transitionPresetsCache, preMe?.transition_preset || "auto");
     $("sr-me-capmode").value = preMe?.pure_no_captions ? "none" : (preMe?.hide_captions_after_drop === false ? "all" : "hook_only");
     const maxDropSr = Math.max(1.5, Math.round((dur - 0.5) * 10) / 10);
     $("sr-me-drop").max = String(maxDropSr);
@@ -2520,7 +2567,8 @@
 
     const [presets, tracks] = await Promise.all([ensureMiniEditPresets(), ensureMusicTracksLoaded()]);
     if (token !== _srOpenToken || !$("modal-studio-render").open) return;
-    populateMiniEditStyleSelect($("sr-me-style"), presets, preMe?.style || "beat_drop");
+    populateMiniEditStyleSelect($("sr-me-style"), presets, preMe?.style || recipe.mini_edit_style || "beat_drop");
+    populateTransitionPresetSelect($("sr-me-transition-preset"), _transitionPresetsCache, preMe?.transition_preset || "auto");
     $("sr-me-track").innerHTML = renderTrackSelectOptions(tracks, true);
     if (preMe?.track_id) $("sr-me-track").value = preMe.track_id;
     if ($("sr-me-enabled").checked) {
@@ -3498,6 +3546,7 @@
 
     // Full iOS-Parity Mini-Edit Studio Modal (Library Clips)
     $("me-style-select")?.addEventListener("change", () => syncMiniEditStyleDesc(true));
+    $("me-transition-preset")?.addEventListener("change", () => syncMiniEditTransitionDesc());
     $("me-drop-range")?.addEventListener("input", (e) => setMiniEditDropVal(e.target.value));
     $("me-drop-time")?.addEventListener("input", (e) => {
       const v = Number(e.target.value);
@@ -3548,6 +3597,7 @@
       const hookCapDur = Number($("me-hook-caption-dur").value || 6);
       const body = {
         style: $("me-style-select").value || "beat_drop",
+        transition_preset: $("me-transition-preset")?.value || "auto",
         drop_time: Number.isFinite(dropVal) ? dropVal : undefined,
         track_id: trackId,
         song_drop_sec: trackId && songDropRaw !== "" && Number.isFinite(Number(songDropRaw)) ? Number(songDropRaw) : undefined,
@@ -3643,6 +3693,7 @@
         payload.mini_edit = {
           enabled: true,
           style: $("sr-me-style").value || "beat_drop",
+          transition_preset: $("sr-me-transition-preset")?.value || "auto",
           drop_time: Number.isFinite(dropNum) ? dropNum : undefined,
           track_id: trackId,
           song_drop_sec: trackId && typeof _studioRenderSongDrop === "number" ? _studioRenderSongDrop : undefined,

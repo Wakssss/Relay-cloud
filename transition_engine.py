@@ -54,8 +54,31 @@ BUILTIN_TRANSITIONS: list[dict] = [
     {"id": "xf_fadeblack", "name": "Blackout Pulse", "kind": "xfade", "xfade": "fadeblack", "energy": "mid", "duration": 0.14, "builtin": True, "enabled": True},
     {"id": "xf_dissolve", "name": "Soft Cinema Blend", "kind": "xfade", "xfade": "dissolve", "energy": "low", "duration": 0.20, "builtin": True, "enabled": True},
     {"id": "xf_horzopen", "name": "Cinema Curtain Open", "kind": "xfade", "xfade": "horzopen", "energy": "low", "duration": 0.18, "builtin": True, "enabled": True},
+    {"id": "xf_radial", "name": "Radial Vortex Spin", "kind": "xfade", "xfade": "radial", "energy": "drop", "duration": 0.14, "builtin": True, "enabled": True},
+    {"id": "xf_circleopen", "name": "Portal Iris Open", "kind": "xfade", "xfade": "circleopen", "energy": "high", "duration": 0.14, "builtin": True, "enabled": True},
+    {"id": "xf_pixelize", "name": "Glitch Pixelize Warp", "kind": "xfade", "xfade": "pixelize", "energy": "drop", "duration": 0.13, "builtin": True, "enabled": True},
 
     # ---- camera shifts (parametric motion curves) ----
+    {
+        "id": "sh_keyframe_zoom_through", "name": "Keyframe Zoom-Through (Mask / Face Lock)", "kind": "camera_shift", "energy": "drop",
+        "zoom_start": 1.68, "zoom_end": 1.02, "pan_x": 0.0, "pan_y": -0.04, "shake_px": 7.0,
+        "flash": 0.24, "chromatic": 8, "blur_px": 18, "duration": 0.22, "builtin": True, "enabled": True,
+    },
+    {
+        "id": "sh_whip_match_zoom", "name": "Whip-Pan Match-Zoom", "kind": "camera_shift", "energy": "high",
+        "zoom_start": 1.48, "zoom_end": 1.04, "pan_x": -0.10, "pan_y": 0.0, "shake_px": 6.0,
+        "flash": 0.16, "chromatic": 8, "blur_px": 18, "duration": 0.18, "builtin": True, "enabled": True,
+    },
+    {
+        "id": "sh_portal_vortex_zoom", "name": "Portal Vortex Snap-Out", "kind": "camera_shift", "energy": "drop",
+        "zoom_start": 1.72, "zoom_end": 1.00, "pan_x": 0.02, "pan_y": -0.03, "shake_px": 9.0,
+        "flash": 0.30, "chromatic": 12, "blur_px": 16, "duration": 0.20, "builtin": True, "enabled": True,
+    },
+    {
+        "id": "sh_glitch_strobe_zoom", "name": "Glitch Strobe Keyframe Slam", "kind": "camera_shift", "energy": "drop",
+        "zoom_start": 1.56, "zoom_end": 1.02, "pan_x": 0.0, "pan_y": 0.04, "shake_px": 13.0,
+        "flash": 0.38, "chromatic": 15, "blur_px": 14, "duration": 0.17, "builtin": True, "enabled": True,
+    },
     {
         "id": "sh_punch_slam", "name": "Punch Zoom + Impact Shake", "kind": "camera_shift", "energy": "drop",
         "zoom_start": 1.20, "zoom_end": 1.00, "pan_x": 0.0, "pan_y": 0.0, "shake_px": 11.0,

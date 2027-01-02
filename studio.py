@@ -1234,6 +1234,7 @@ def render_pair(source, moment, folder, with_captions=True):
                         out_video=variant_mp4,
                         data_dir=data_root,
                         style=mini_edit_cfg.get('style', 'beat_drop'),
+                        transition_preset=mini_edit_cfg.get('transition_preset', 'auto'),
                         drop_time=eff_drop,
                         track_id=mini_edit_cfg.get('track_id'),
                         song_drop_sec=mini_edit_cfg.get('song_drop_sec'),
@@ -2697,6 +2698,7 @@ def install_studio(app, store, data, import_export, vault=None):
             me_cfg = {
                 "enabled": True,
                 "style": me_style,
+                "transition_preset": str(raw_me.get("transition_preset") or "auto").strip().lower(),
                 "drop_time": round(float(me_drop), 2),
                 "track_id": me_track_id,
                 "song_drop_sec": raw_me.get("song_drop_sec"),
@@ -3382,7 +3384,7 @@ def install_studio(app, store, data, import_export, vault=None):
 
     @app.get("/api/studio/<id>/mini-edit/analyze")
     def studio_mini_edit_analyze(id):
-        from mini_edit import MINI_EDIT_STYLES, detect_clip_hook_drop, detect_song_drop
+        from mini_edit import MINI_EDIT_STYLES, TRANSITION_PRESETS, detect_clip_hook_drop, detect_song_drop
         source = get(id)
         moment_id = (request.args.get("moment_id") or "").strip()
         moment = next((m for m in source.get("moments", []) if m.get("id") == moment_id), None)
@@ -3412,6 +3414,7 @@ def install_studio(app, store, data, import_export, vault=None):
             drop_reason=hook_det["reason"],
             song=song_info,
             presets=MINI_EDIT_STYLES,
+            transition_presets=TRANSITION_PRESETS,
         )
 
     @app.post("/api/studio/<id>/render")
@@ -3506,6 +3509,7 @@ def install_studio(app, store, data, import_export, vault=None):
                 me_cfg = {
                     'enabled': True,
                     'style': me_style,
+                    'transition_preset': str(raw_me.get('transition_preset') or 'auto').strip().lower(),
                     'drop_time': round(me_drop, 2),
                     'track_id': me_track_id,
                     'song_drop_sec': raw_me.get('song_drop_sec'),

@@ -2454,7 +2454,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
 
     @app.get("/api/mini-edit/presets")
     def mini_edit_presets_route():
-        from mini_edit import MINI_EDIT_STYLES, detect_song_drop
+        from mini_edit import MINI_EDIT_STYLES, TRANSITION_PRESETS, detect_song_drop
         track_id = (request.args.get("track_id") or "").strip()
         song_info = None
         if track_id:
@@ -2464,11 +2464,11 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 song_info = detect_song_drop(track["path"])
                 song_info["track_id"] = track["id"]
                 song_info["track_title"] = track["title"]
-        return jsonify(ok=True, presets=MINI_EDIT_STYLES, song=song_info)
+        return jsonify(ok=True, presets=MINI_EDIT_STYLES, transition_presets=TRANSITION_PRESETS, song=song_info)
 
     @app.get("/api/clips/<id>/mini-edit/analyze")
     def clip_mini_edit_analyze_route(id):
-        from mini_edit import MINI_EDIT_STYLES, detect_clip_hook_drop, detect_song_drop, _resolve_clip_parent_context
+        from mini_edit import MINI_EDIT_STYLES, TRANSITION_PRESETS, detect_clip_hook_drop, detect_song_drop, _resolve_clip_parent_context
         with lock_for(id):
             clip = require_clip(id)
             if not Path(clip.get("video") or "").is_file() and clip.get("drive_file_id"):
@@ -2502,6 +2502,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 drop_reason=hook_det["reason"],
                 song=song_info,
                 presets=MINI_EDIT_STYLES,
+                transition_presets=TRANSITION_PRESETS,
                 current=clip.get("mini_edit"),
                 can_revert=backup_path.is_file(),
             )
@@ -2539,6 +2540,7 @@ def create_app(directory=None, provider_factory=DirectPublisher, oauth_session=N
                 clip,
                 data,
                 style=body.get("style", "beat_drop"),
+                transition_preset=body.get("transition_preset", "auto"),
                 drop_time=body.get("drop_time"),
                 track_id=track_id,
                 song_drop_sec=body.get("song_drop_sec"),

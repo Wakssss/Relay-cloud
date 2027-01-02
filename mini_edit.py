@@ -27,6 +27,38 @@ MINI_EDIT_STYLES = [
         "default_music_vol": 85,
     },
     {
+        "id": "focal_zoom",
+        "name": "Keyframe Zoom-Through",
+        "badge": "Mask / Face Lock",
+        "summary": "Locks onto the mask, face, or focal keyframe, dives straight in for the transition, then whips zoom-out into the next scene on every beat.",
+        "default_clip_vol": 15,
+        "default_music_vol": 92,
+    },
+    {
+        "id": "whip_pan_kinetic",
+        "name": "Whip-Pan & Match-Zoom",
+        "badge": "Kinetic Flow",
+        "summary": "High-speed directional whip-pans paired with focal keyframe zoom-throughs across the entire video.",
+        "default_clip_vol": 15,
+        "default_music_vol": 92,
+    },
+    {
+        "id": "portal_warp",
+        "name": "Portal Vortex Warp",
+        "badge": "VFX / 3D",
+        "summary": "Deep keyframe tunnel-zooms into radial, circle & squeeze vortex transitions with elastic snap-out reveals.",
+        "default_clip_vol": 15,
+        "default_music_vol": 95,
+    },
+    {
+        "id": "glitch_flash_cut",
+        "name": "Glitch Strobe Zoom",
+        "badge": "AMV / Hard",
+        "summary": "Sharp keyframe strobe zoom-ins into glitch pixelize, slice & exposure flash cuts with hard bass shake.",
+        "default_clip_vol": 15,
+        "default_music_vol": 95,
+    },
+    {
         "id": "velocity_drop",
         "name": "Velocity Ramp",
         "badge": "TikTok Edit",
@@ -72,12 +104,68 @@ MINI_EDIT_STYLES = [
 
 VALID_STYLE_IDS = frozenset(s["id"] for s in MINI_EDIT_STYLES)
 
+# Selectable transition choreography presets (combinable with ANY Mini-Edit style!)
+TRANSITION_PRESETS = [
+    {
+        "id": "auto",
+        "name": "Style Default",
+        "summary": "Uses the selected Mini-Edit style's signature transition mix.",
+    },
+    {
+        "id": "focal_zoom",
+        "name": "Keyframe Zoom-Through (Mask / Face Lock)",
+        "summary": "Zooms straight into the visual keyframe (mask, face, or focal object), then whips zoom-out into the next scene.",
+    },
+    {
+        "id": "whip_pan_kinetic",
+        "name": "Whip-Pan & Match-Zoom",
+        "summary": "Alternates directional whip sweeps (left/right/up/down) with keyframe zoom-ins & snap-outs.",
+    },
+    {
+        "id": "portal_warp",
+        "name": "Portal Vortex Zoom",
+        "summary": "Tunnel-zooms into the focal keyframe through radial, circle & squeeze vortex warps.",
+    },
+    {
+        "id": "glitch_flash_cut",
+        "name": "Glitch Flash & Slice Zoom",
+        "summary": "Strobe keyframe zoom-ins into pixelize, split-slice & white exposure flash transitions.",
+    },
+    {
+        "id": "smooth_cinema",
+        "name": "Smooth Cinema Drift",
+        "summary": "Gentle focal push-ins bridged by silky dissolves and smooth directional glides.",
+    },
+]
+
+VALID_TRANSITION_PRESETS = frozenset(t["id"] for t in TRANSITION_PRESETS)
+
 # Curated FFmpeg xfade transition palettes (index 0 = Hook -> Beat Drop impact; 1..N = post-drop beat transitions)
 STYLE_TRANSITIONS: dict[str, list[str]] = {
     "beat_drop": [
         "fadewhite", "zoomin", "slideleft", "slideright", "diagtl",
         "slideup", "circleopen", "smoothleft", "diagbr", "slidedown",
         "hblur", "smoothright", "diagtr", "coverleft",
+    ],
+    "focal_zoom": [
+        "zoomin", "hblur", "zoomin", "circleopen", "zoomin",
+        "radial", "hblur", "zoomin", "fadewhite", "circleclose",
+        "zoomin", "hblur", "radial", "zoomin",
+    ],
+    "whip_pan_kinetic": [
+        "fadewhite", "slideleft", "zoomin", "slideright", "hblur",
+        "slideup", "diagtl", "slidedown", "zoomin", "smoothleft",
+        "diagbr", "smoothright", "hblur", "slideleft",
+    ],
+    "portal_warp": [
+        "fadewhite", "circleopen", "radial", "zoomin", "circleclose",
+        "squeezeh", "radial", "squeezev", "circleopen", "pixelize",
+        "zoomin", "radial", "squeezeh", "circleopen",
+    ],
+    "glitch_flash_cut": [
+        "fadewhite", "pixelize", "vuslice", "hblur", "vdslice",
+        "zoomin", "rectcrop", "fadewhite", "pixelize", "radial",
+        "vuslice", "hblur", "diagtl", "vdslice",
     ],
     "velocity_drop": [
         "fadewhite", "zoomin", "smoothleft", "smoothright", "diagbr",
@@ -103,6 +191,16 @@ STYLE_TRANSITIONS: dict[str, list[str]] = {
         "smoothdown", "circleopen", "slideleft", "smoothright", "zoomin",
     ],
 }
+
+TRANSITION_PRESET_PALETTES: dict[str, list[str]] = {
+    "focal_zoom": STYLE_TRANSITIONS["focal_zoom"],
+    "whip_pan_kinetic": STYLE_TRANSITIONS["whip_pan_kinetic"],
+    "portal_warp": STYLE_TRANSITIONS["portal_warp"],
+    "glitch_flash_cut": STYLE_TRANSITIONS["glitch_flash_cut"],
+    "smooth_cinema": STYLE_TRANSITIONS["hopecore_cinema"],
+}
+
+KEYFRAME_ZOOM_PRESETS = frozenset({"focal_zoom", "whip_pan_kinetic", "portal_warp", "glitch_flash_cut"})
 
 
 def _ffmpeg():
@@ -836,9 +934,34 @@ def _select_subject_beat_sections(
         return linear_plan
 
 
-def _pick_beat_transitions(style_id: str, n_transitions: int) -> list[str]:
-    """Return `n_transitions` diverse FFmpeg xfade names tailored to `style_id` (no consecutive repeats)."""
-    palette = STYLE_TRANSITIONS.get(style_id) or STYLE_TRANSITIONS["beat_drop"]
+def _resolve_transition_preset(style_id: str, transition_preset: str | None) -> str:
+    """Resolve effective transition choreography preset from explicit override or style default."""
+    tp = str(transition_preset or "auto").strip().lower()
+    if tp in TRANSITION_PRESET_PALETTES:
+        return tp
+    if style_id in KEYFRAME_ZOOM_PRESETS:
+        return style_id
+    return "auto"
+
+
+def _detect_focal_keyframe_at(video_path: Path, t_sec: float) -> tuple[float, float]:
+    """Detect the dominant visual keyframe (mask, face, or salient focal object) at timestamp `t_sec`."""
+    try:
+        t_clean = round(max(0.05, float(t_sec)), 2)
+        frames = _sample_video_rgb_frames(video_path, [t_clean])
+        rgb = frames.get(t_clean)
+        if rgb is not None:
+            an = _analyze_frame_subject(rgb)
+            return (float(an["cx"]), float(an["cy"]))
+    except Exception:
+        pass
+    return (0.5, 0.44)
+
+
+def _pick_beat_transitions(style_id: str, n_transitions: int, transition_preset: str = "auto") -> list[str]:
+    """Return `n_transitions` diverse FFmpeg xfade names tailored to `transition_preset` or `style_id`."""
+    eff_tp = _resolve_transition_preset(style_id, transition_preset)
+    palette = TRANSITION_PRESET_PALETTES.get(eff_tp) or STYLE_TRANSITIONS.get(style_id) or STYLE_TRANSITIONS["beat_drop"]
     out = []
     for i in range(max(0, n_transitions)):
         name = palette[i % len(palette)]
@@ -1018,13 +1141,29 @@ def _segment_vf(
     subject_cx=0.5,
     subject_cy=0.45,
     seg_dur=1.0,
+    transition_preset="auto",
+    zoom_out_next=False,
+    out_cx=None,
+    out_cy=None,
+    logical_dur=None,
 ):
-    """Build subject-centered, kinetic per-frame FFmpeg filter for a single post-drop beat segment."""
+    """Build subject-centered, kinetic per-frame FFmpeg filter with optional focal keyframe zoom-in -> zoom-out transitions."""
     is_drop = seg_idx == 0
     direction = 1 if (seg_idx % 2 == 0) else -1
     cx = max(0.18, min(0.82, float(subject_cx)))
     cy = max(0.20, min(0.75, float(subject_cy)))
+    ocx = max(0.18, min(0.82, float(out_cx if out_cx is not None else cx)))
+    ocy = max(0.20, min(0.75, float(out_cy if out_cy is not None else cy)))
     dur_safe = max(0.35, float(seg_dur))
+    log_d = max(0.35, float(logical_dur if logical_dur is not None else dur_safe))
+    eff_tp = _resolve_transition_preset(style_id, transition_preset)
+    is_kf_zoom = eff_tp in KEYFRAME_ZOOM_PRESETS
+    # Cap peak dive zoom cleanly for 4K or 512MB Render Cloud while staying dramatic (~1.85x) on 1080p Local PC
+    z_dive = 0.56 if (_is_cloud() or width >= 2160) else 0.78
+    out_win = min(0.30, max(0.16, log_d * 0.36))
+    t_out0 = max(0.16, log_d - out_win)
+    out_span = max(0.14, dur_safe - t_out0)
+    p_out_expr = f"clip((t-{t_out0:.3f})/{out_span:.3f},0,1)"
     move_kind = 0 if is_drop else (1 + ((seg_idx - 1) % 4))  # 0=drop_slam, 1=push_in, 2=pull_reveal, 3=whip_left, 4=whip_right
 
     if style_id == "square_cinema":
@@ -1033,7 +1172,6 @@ def _segment_vf(
         base_z = 1.06
         z_amp = 0.28 if is_drop else 0.18
         z_decay = 9.0 if is_drop else 12.0
-        # Alternating directional whip-shift anchored on the character inside the 1:1 viewport
         whip_axis = seg_idx % 4
         if whip_axis == 0:
             sx, sy = (34 if is_drop else 24) * direction, 12
@@ -1055,7 +1193,10 @@ def _segment_vf(
             f"crop={sq}:{sq}:'clip(iw*{cx:.3f}-{sq}/2,0,iw-{sq})':'clip(ih*{cy:.3f}-{sq}/2,0,ih-{sq})',setsar=1"
         )
         tail_sq = (int(sq * base_z) // 2) * 2
-        if move_kind == 1:
+        if is_kf_zoom:
+            out_term = f"+{z_dive:.3f}*pow({p_out_expr},3)" if zoom_out_next else ""
+            z_expr = f"({base_z:.3f}+{z_dive:.3f}*exp(-9.5*t){out_term})"
+        elif move_kind == 1:
             z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f}))"
         elif move_kind == 2:
             z_expr = f"({base_z + 0.14:.3f}-0.11*min(1,t/{dur_safe:.3f}))"
@@ -1092,8 +1233,11 @@ def _segment_vf(
         return ",".join(parts)
 
     if style_id == "hopecore_cinema":
-        # Emotional slow push/pull anchored on the character + warm golden-hour halation glow
-        hc_z = f"(1.03+0.07*min(1,t/{dur_safe:.3f}))" if (seg_idx % 2 == 0) else f"(1.10-0.07*min(1,t/{dur_safe:.3f}))"
+        if is_kf_zoom:
+            out_term = f"+{z_dive * 0.72:.3f}*pow({p_out_expr},3)" if zoom_out_next else ""
+            hc_z = f"(1.04+{z_dive * 0.72:.3f}*exp(-8.5*t){out_term})"
+        else:
+            hc_z = f"(1.03+0.07*min(1,t/{dur_safe:.3f}))" if (seg_idx % 2 == 0) else f"(1.10-0.07*min(1,t/{dur_safe:.3f}))"
         return (
             f"setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -1117,6 +1261,45 @@ def _segment_vf(
         flash = 0.44 if is_drop else 0.16
         f_decay = 16.0 if is_drop else 22.0
         grade = f"cas=0.45,curves=master='0/0 0.15/0.09 0.50/0.51 0.85/0.92 1/1',eq=contrast=1.20:saturation=0.92:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.05,-0.05)':eval=frame,unsharp=5:5:0.60:5:5:0.0,vignette=PI/3.8"
+    elif style_id == "focal_zoom":
+        base_z = 1.05
+        z_amp = z_dive
+        z_decay = 9.5
+        sx = (12 if is_drop else 7) * direction
+        sy = 8 if is_drop else 5
+        flash = 0.32 if is_drop else 0.14
+        f_decay = 16.0 if is_drop else 21.0
+        out_glow = f"+0.12*pow({p_out_expr},3)" if zoom_out_next else ""
+        grade = f"cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.15:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t),0){out_glow}':eval=frame,unsharp=5:5:0.60:5:5:0.0"
+    elif style_id == "whip_pan_kinetic":
+        base_z = 1.05
+        z_amp = z_dive * 0.72
+        z_decay = 10.5
+        sx = (20 if is_drop else 14) * direction
+        sy = 12 if is_drop else 8
+        flash = 0.34 if is_drop else 0.14
+        f_decay = 16.0 if is_drop else 22.0
+        grade = f"cas=0.46,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.14:saturation=1.20:brightness='if(lt(t,0.32),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,unsharp=5:5:0.55:5:5:0.0"
+    elif style_id == "portal_warp":
+        base_z = 1.05
+        z_amp = z_dive
+        z_decay = 9.0
+        sx = (14 if is_drop else 8) * direction
+        sy = 10 if is_drop else 6
+        flash = 0.38 if is_drop else 0.16
+        f_decay = 15.0 if is_drop else 20.0
+        out_glow = f"+0.15*pow({p_out_expr},3)" if zoom_out_next else ""
+        grade = f"cas=0.46,curves=master='0/0 0.14/0.09 0.50/0.52 0.84/0.92 1/1',colorbalance=bs=0.05:bm=0.03:rs=0.02:rh=0.04,eq=contrast=1.17:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.02,-0.02){out_glow}':eval=frame,unsharp=5:5:0.62:5:5:0.0,vignette=PI/4.2"
+    elif style_id == "glitch_flash_cut":
+        base_z = 1.05
+        z_amp = z_dive * 0.88
+        z_decay = 11.0
+        sx = (24 if is_drop else 15) * direction
+        sy = 16 if is_drop else 10
+        flash = 0.46 if is_drop else 0.22
+        f_decay = 18.0 if is_drop else 24.0
+        out_glow = f"+0.18*pow({p_out_expr},3)" if zoom_out_next else ""
+        grade = f"cas=0.50,curves=master='0/0 0.15/0.09 0.50/0.52 0.85/0.93 1/1',eq=contrast=1.22:saturation=1.16:brightness='if(lt(t,0.30),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.02,-0.02){out_glow}':eval=frame,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.4"
     elif style_id == "velocity_drop":
         base_z = 1.05
         z_amp = 0.19 if is_drop else 0.12
@@ -1155,38 +1338,75 @@ def _segment_vf(
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={width}:{height}:'clip(iw*{cx:.3f}-{width}/2,0,iw-{width})':'clip(ih*{cy:.3f}-{height}/2,0,ih-{height})',setsar=1"
         )
-        # First crop already centered the subject inside the vertical frame
+        # First crop already centered the incoming subject; map outgoing shift gently around center
         zcx, zcy = 0.5, 0.48
+        ozcx = max(0.26, min(0.74, 0.5 + (ocx - cx) * 0.65))
+        ozcy = max(0.26, min(0.70, 0.48 + (ocy - cy) * 0.65))
     else:
         parts.append("setsar=1")
         zcx, zcy = cx, cy
+        ozcx, ozcy = ocx, ocy
 
-    # Rotate across 5 dynamic kinetic camera moves per beat locked onto the character!
-    if move_kind == 1:
-        # Aggressive push-in toward the character's face/subject
-        z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f})+0.06*exp(-14*t))"
-        x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.36),{sx}*sin(46*t)*exp(-13*t),0),0,iw-{width})"
-        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.36),{sy}*cos(42*t)*exp(-13*t),0),0,ih-{height})"
-    elif move_kind == 2:
-        # Pull-back reveal: starts tight on character -> pulls out smoothly on the beat
-        z_expr = f"({base_z + 0.14:.3f}-0.10*min(1,t/{dur_safe:.3f})+0.05*exp(-15*t))"
-        x_expr = f"clip((iw-{width})*{zcx:.3f},0,iw-{width})"
-        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*sin(44*t)*exp(-14*t),0),0,ih-{height})"
-    elif move_kind == 3:
-        # Kinetic whip sweep left -> lock on character
-        z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
-        x_expr = f"clip((iw-{width})*{zcx:.3f}-if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
-        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
-    elif move_kind == 4:
-        # Kinetic whip sweep right -> lock on character
-        z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
-        x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
-        y_expr = f"clip((ih-{height})*{zcy:.3f}-if(lt(t,0.34),{sy}*sin(46*t)*exp(-14*t),0),0,ih-{height})"
+    if is_kf_zoom:
+        # TRUE VISUAL KEYFRAME MATCH-ZOOM CHOREOGRAPHY:
+        # 1. Incoming Head (0 -> 0.32s): opens zoomed tight on the new scene's visual keyframe (mask/face) and whips OUT!
+        # 2. Outgoing Tail (last ~0.28s): accelerates cubically INTO the outgoing visual keyframe right into the cut!
+        if eff_tp == "whip_pan_kinetic":
+            in_amp = z_dive * 0.72
+            out_amp = z_dive * 0.72 if zoom_out_next else 0.0
+            whip_px = int(width * 0.09) * direction
+            whip_exit = f"+{whip_px}*pow({p_out_expr},3)" if zoom_out_next else ""
+            z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-10.5*t)+{out_amp:.3f}*pow({p_out_expr},3))"
+            ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
+            ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
+            x_expr = f"clip((iw-{width})*{ax_expr}-{whip_px}*exp(-10*t){whip_exit},0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.34),{sy}*cos(44*t)*exp(-13*t),0),0,ih-{height})"
+        elif eff_tp == "glitch_flash_cut":
+            in_amp = z_dive * 0.88
+            out_amp = z_dive * 0.88 if zoom_out_next else 0.0
+            z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-11.0*t)+{out_amp:.3f}*pow({p_out_expr},3))"
+            ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
+            ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
+            x_expr = f"clip((iw-{width})*{ax_expr}+if(lt(t,0.36),{sx}*sin(60*t)*exp(-13*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.36),{sy}*cos(54*t)*exp(-13*t),0),0,ih-{height})"
+        elif eff_tp == "portal_warp":
+            in_amp = z_dive
+            out_amp = z_dive if zoom_out_next else 0.0
+            z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-9.0*t)+0.04*sin(18*t)*exp(-6*t)+{out_amp:.3f}*pow({p_out_expr},3))"
+            ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
+            ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
+            x_expr = f"clip((iw-{width})*{ax_expr}+if(lt(t,0.34),{sx}*sin(42*t)*exp(-12*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.34),{sy}*cos(42*t)*exp(-12*t),0),0,ih-{height})"
+        else:  # focal_zoom (Spider-Man Mask / Face Lock Match-Zoom!)
+            in_amp = z_dive
+            out_amp = z_dive if zoom_out_next else 0.0
+            z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-9.5*t)+{out_amp:.3f}*pow({p_out_expr},3))"
+            ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
+            ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
+            x_expr = f"clip((iw-{width})*{ax_expr}+if(lt(t,0.32),{sx}*sin(48*t)*exp(-14*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.32),{sy}*cos(44*t)*exp(-14*t),0),0,ih-{height})"
     else:
-        # Drop Slam (Beat 0): explosive impact zoom punch + bass shake on character!
-        z_expr = f"if(lt(t,0.42),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
-        x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.38),{sx}*sin(52*t)*exp(-14*t),0),0,iw-{width})"
-        y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.38),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
+        # Rotate across 5 dynamic kinetic camera moves per beat locked onto the character!
+        if move_kind == 1:
+            z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f})+0.06*exp(-14*t))"
+            x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.36),{sx}*sin(46*t)*exp(-13*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.36),{sy}*cos(42*t)*exp(-13*t),0),0,ih-{height})"
+        elif move_kind == 2:
+            z_expr = f"({base_z + 0.14:.3f}-0.10*min(1,t/{dur_safe:.3f})+0.05*exp(-15*t))"
+            x_expr = f"clip((iw-{width})*{zcx:.3f},0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*sin(44*t)*exp(-14*t),0),0,ih-{height})"
+        elif move_kind == 3:
+            z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
+            x_expr = f"clip((iw-{width})*{zcx:.3f}-if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
+        elif move_kind == 4:
+            z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
+            x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{zcy:.3f}-if(lt(t,0.34),{sy}*sin(46*t)*exp(-14*t),0),0,ih-{height})"
+        else:
+            z_expr = f"if(lt(t,0.42),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
+            x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.38),{sx}*sin(52*t)*exp(-14*t),0),0,iw-{width})"
+            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.38),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
 
     min_w = (int(width * base_z) // 2) * 2
     min_h = (int(height * base_z) // 2) * 2
@@ -1260,8 +1480,9 @@ def apply_mini_edit_to_file(
     source_clip_end=None,
     audio_source_video=None,
     full_source_video=None,
+    transition_preset="auto",
 ):
-    """Apply a Hook -> Beat Drop Mini-Edit with character/subject hero cuts & stylistic beat transitions."""
+    """Apply a Hook -> Beat Drop Mini-Edit with character/subject hero cuts & visual keyframe transitions."""
     ffmpeg = _ffmpeg()
     src_path = Path(src_video)
     if not src_path.is_file():
@@ -1270,6 +1491,10 @@ def apply_mini_edit_to_file(
     style_id = str(style or "beat_drop").strip().lower()
     if style_id not in VALID_STYLE_IDS:
         raise ValueError("Choose a valid Mini-Edit style.")
+    req_tp = str(transition_preset or "auto").strip().lower()
+    if req_tp not in VALID_TRANSITION_PRESETS:
+        req_tp = "auto"
+    eff_tp = _resolve_transition_preset(style_id, req_tp)
 
     song_mode = "drop_only" if str(song_mode or "").strip().lower() == "drop_only" else "buildup"
     has_music_track = bool(track_id and str(track_id).strip())
@@ -1372,9 +1597,9 @@ def apply_mini_edit_to_file(
 
     # Plan beat-locked stylistic xfade transitions between Hook -> Beat 0 -> Beat 1 -> ... -> Beat N
     n_transitions = len(beat_durs)  # 1 transition for Hook->Beat0 + (len(beat_durs)-1) between post-drop beats
-    transitions = _pick_beat_transitions(style_id, n_transitions)
-    base_td_drop = 0.22 if style_id == "hopecore_cinema" else 0.16
-    base_td_beat = 0.20 if style_id == "hopecore_cinema" else 0.14
+    transitions = _pick_beat_transitions(style_id, n_transitions, transition_preset=eff_tp)
+    base_td_drop = 0.22 if (style_id == "hopecore_cinema" or eff_tp == "smooth_cinema") else (0.14 if eff_tp in KEYFRAME_ZOOM_PRESETS else 0.16)
+    base_td_beat = 0.20 if (style_id == "hopecore_cinema" or eff_tp == "smooth_cinema") else (0.12 if eff_tp in KEYFRAME_ZOOM_PRESETS else 0.14)
     trans_durs: list[float] = []
     for t_i in range(n_transitions):
         prev_d = drop_sec if t_i == 0 else beat_durs[t_i - 1]
@@ -1412,10 +1637,24 @@ def apply_mini_edit_to_file(
         cap_dur = round(max(1.2, min(drop_sec - 0.1, cap_dur)), 2)
 
         # Part 0: Raw, clean Hook (0 -> drop_sec + trans_durs[0] overlap tail for drop xfade)
+        # When a keyframe zoom preset is active, the final 0.30s dives straight into the Hook's focal keyframe (mask/face)!
         hook_part = tmp_dir / "part_000.mp4"
         hook_tail = trans_durs[0] if trans_durs else 0.0
         hook_render_dur = round(drop_sec + hook_tail + (0.04 if hook_tail > 0 else 0.0), 3)
         use_fc_hook = False
+        hook_kf_dive = ""
+        if eff_tp in KEYFRAME_ZOOM_PRESETS and drop_sec >= 1.2:
+            h_cx, h_cy = _detect_focal_keyframe_at(src_path, max(0.2, drop_sec - 0.18))
+            hz_dive = 0.54 if (_is_cloud() or width >= 2160) else 0.76
+            ht0 = max(0.25, round(drop_sec - 0.30, 3))
+            hspan = max(0.16, round(hook_render_dur - ht0, 3))
+            hp = f"clip((t-{ht0:.3f})/{hspan:.3f},0,1)"
+            hz_expr = f"(1.0+{hz_dive:.3f}*pow({hp},3))"
+            hook_kf_dive = (
+                f",scale=w='max({width},trunc({width}*{hz_expr}/2)*2)':"
+                f"h='max({height},trunc({height}*{hz_expr}/2)*2)':eval=frame:flags=fast_bilinear,"
+                f"crop={width}:{height}:'clip((iw-{width})*{h_cx:.3f},0,iw-{width})':'clip((ih-{height})*{h_cy:.3f},0,ih-{height})'"
+            )
         if style_id == "square_cinema":
             sq = (min(width, height) // 2) * 2
             y_pad = max(0, (height - sq) // 2)
@@ -1423,7 +1662,7 @@ def apply_mini_edit_to_file(
                 f"scale={sq}:{sq}:force_original_aspect_ratio=increase,crop={sq}:{sq},setsar=1,"
                 f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
                 f"eq=contrast=1.13:saturation=1.06,unsharp=5:5:0.70:5:5:0.0,vignette=PI/4.6,"
-                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
+                f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1{hook_kf_dive},tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
             )
         elif style_id == "hopecore_cinema":
             use_fc_hook = True
@@ -1432,13 +1671,13 @@ def apply_mini_edit_to_file(
                 "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
                 "eq=contrast=1.07:saturation=1.16:brightness=0.015,unsharp=5:5:0.45:5:5:0.0,"
                 "split=2[hb][hh];[hh]lutyuv=y='if(gt(val,158),(val-158)*2.2,0)',gblur=sigma=14[hg];"
-                f"[hb][hg]blend=all_mode=screen:all_opacity=0.24,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
+                f"[hb][hg]blend=all_mode=screen:all_opacity=0.24{hook_kf_dive},tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
             )
         else:
             hook_vf = (
-                f"setsar=1,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
+                f"setsar=1{hook_kf_dive},tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
                 if already_sized
-                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
+                else f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1{hook_kf_dive},tpad=stop_mode=clone:stop_duration=0.35,fps={fps}"
             )
 
         hook_cmd = [
@@ -1474,7 +1713,7 @@ def apply_mini_edit_to_file(
         part_files.append(hook_part)
         part_logical_durs.append(drop_sec)
 
-        # Parts 1..N: Beat-synced character / main-subject hero sections with varied camera choreography
+        # Parts 1..N: Beat-synced character / main-subject hero sections with focal keyframe transitions
         actual_edit_dur = 0.0
         full_src_cuts = 0
         for idx, seg_dur in enumerate(beat_durs):
@@ -1492,6 +1731,7 @@ def apply_mini_edit_to_file(
             # Add outgoing overlap tail for xfade to the next beat cut (last beat has 0 tail)
             out_tail = trans_durs[idx + 1] if (idx + 1) < len(trans_durs) else 0.0
             render_seg_dur = round(seg_dur + out_tail + (0.04 if out_tail > 0 else 0.0), 3)
+            has_next_cut = idx < (len(beat_durs) - 1)
 
             if style_id == "velocity_drop":
                 speed = 0.68 if (idx % 2 == 0) else 1.42
@@ -1500,6 +1740,12 @@ def apply_mini_edit_to_file(
             else:
                 speed = 1.0
             read_dur = max(0.35, render_seg_dur * speed + 0.25)
+
+            # For keyframe zoom presets, lock onto the exact visual keyframe (mask/face/hero) at the tail of this cut!
+            out_cx, out_cy = seg_cx, seg_cy
+            if eff_tp in KEYFRAME_ZOOM_PRESETS and has_next_cut:
+                tail_sample_t = seg_start + max(0.18, seg_dur * speed - 0.14)
+                out_cx, out_cy = _detect_focal_keyframe_at(seg_src, tail_sample_t)
 
             seg_file = tmp_dir / f"part_{idx + 1:03d}.mp4"
             vf_spec = _segment_vf(
@@ -1510,6 +1756,11 @@ def apply_mini_edit_to_file(
                 subject_cx=seg_cx,
                 subject_cy=seg_cy,
                 seg_dur=render_seg_dur,
+                transition_preset=eff_tp,
+                zoom_out_next=has_next_cut,
+                out_cx=out_cx,
+                out_cy=out_cy,
+                logical_dur=seg_dur,
             )
             cmd = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -1767,6 +2018,7 @@ def apply_mini_edit_to_file(
         "song_mode": song_mode,
         "bpm": round(float(bpm), 1),
         "beat_cuts": max(1, len(beat_durs)),
+        "transition_preset": eff_tp,
         "transitions_used": transitions_applied,
         "subject_sections_used": len(subject_plan),
         "full_source_hero_cuts": full_src_cuts,
