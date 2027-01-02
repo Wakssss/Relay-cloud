@@ -2144,9 +2144,9 @@
 
   const DEFAULT_MINI_EDIT_PRESETS = [
     { id: "beat_drop", name: "Beat Drop Punch", badge: "Recommended", summary: "Raw hook, then white impact flash into beat-synced character/subject hero cuts with whip, zoom & diagonal transitions.", default_clip_vol: 35, default_music_vol: 85, default_hook_music_vol: 14 },
-    { id: "focal_zoom", name: "Keyframe Zoom-Through", badge: "Mask / Face Lock", summary: "Locks onto the mask, face, or focal keyframe, dives straight in for the transition, then whips zoom-out into the next scene on every beat.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
+    { id: "focal_zoom", name: "Keyframe Zoom-Through", badge: "Eye / Mask / Hole", summary: "Locks onto the character's eye, mask eye lens (Spider-Man), or dark hole/portal, dives straight through for the transition, then whips zoom-out into the next scene.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
     { id: "whip_pan_kinetic", name: "Whip-Pan & Match-Zoom", badge: "Kinetic Flow", summary: "High-speed directional whip-pans paired with focal keyframe zoom-throughs across the entire video.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
-    { id: "portal_warp", name: "Portal Vortex Warp", badge: "VFX / 3D", summary: "Deep keyframe tunnel-zooms into radial, circle & squeeze vortex transitions with elastic snap-out reveals.", default_clip_vol: 15, default_music_vol: 95, default_hook_music_vol: 14 },
+    { id: "portal_warp", name: "Portal Vortex Warp", badge: "VFX / 3D", summary: "Deep tunnel-zooms through eyes, mask lenses & dark holes into radial, circle & squeeze vortex transitions with elastic snap-out reveals.", default_clip_vol: 15, default_music_vol: 95, default_hook_music_vol: 14 },
     { id: "glitch_flash_cut", name: "Glitch Strobe Zoom", badge: "AMV / Hard", summary: "Sharp keyframe strobe zoom-ins into glitch pixelize, slice & exposure flash cuts with hard bass shake.", default_clip_vol: 15, default_music_vol: 95, default_hook_music_vol: 14 },
     { id: "velocity_drop", name: "Velocity Ramp", badge: "TikTok Edit", summary: "Raw hook, then alternating slow-mo (0.68x) & speed-ramp (1.42x) cuts locked to song beats.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
     { id: "dark_aura", name: "Dark Aura / Phonk", badge: "Hard Edit", summary: "Raw hook, then moody dark grade, vignette, bass-shake & glitch/pixelize/radial flash transitions on every beat.", default_clip_vol: 20, default_music_vol: 90, default_hook_music_vol: 14 },
@@ -2157,7 +2157,7 @@
 
   const DEFAULT_TRANSITION_PRESETS = [
     { id: "auto", name: "Style Default", summary: "Uses the selected Mini-Edit style's signature transition mix." },
-    { id: "focal_zoom", name: "Keyframe Zoom-Through (Mask / Face Lock)", summary: "Zooms straight into the visual keyframe (mask, face, or focal object), then whips zoom-out into the next scene." },
+    { id: "focal_zoom", name: "Keyframe Zoom-Through (Eye / Mask / Hole)", summary: "Dives straight through the character's eye, mask eye lens (Spider-Man), or dark hole/portal, then whips zoom-out into the next scene." },
     { id: "whip_pan_kinetic", name: "Whip-Pan & Match-Zoom", summary: "Alternates directional whip sweeps (left/right/up/down) with keyframe zoom-ins & snap-outs." },
     { id: "portal_warp", name: "Portal Vortex Zoom", summary: "Tunnel-zooms into the focal keyframe through radial, circle & squeeze vortex warps." },
     { id: "glitch_flash_cut", name: "Glitch Flash & Slice Zoom", summary: "Strobe keyframe zoom-ins into pixelize, split-slice & white exposure flash transitions." },

@@ -29,8 +29,8 @@ MINI_EDIT_STYLES = [
     {
         "id": "focal_zoom",
         "name": "Keyframe Zoom-Through",
-        "badge": "Mask / Face Lock",
-        "summary": "Locks onto the mask, face, or focal keyframe, dives straight in for the transition, then whips zoom-out into the next scene on every beat.",
+        "badge": "Eye / Mask / Hole",
+        "summary": "Locks onto the character's eye, mask eye lens (e.g. Spider-Man), or dark hole/portal — dives straight through it, then zooms out into the next scene.",
         "default_clip_vol": 15,
         "default_music_vol": 92,
     },
@@ -113,8 +113,8 @@ TRANSITION_PRESETS = [
     },
     {
         "id": "focal_zoom",
-        "name": "Keyframe Zoom-Through (Mask / Face Lock)",
-        "summary": "Zooms straight into the visual keyframe (mask, face, or focal object), then whips zoom-out into the next scene.",
+        "name": "Keyframe Zoom-Through (Eye / Mask / Hole)",
+        "summary": "Dives straight through the character's eye, mask lens (e.g. Spider-Man), or dark hole/portal, then zooms out into the next scene.",
     },
     {
         "id": "whip_pan_kinetic",
@@ -527,6 +527,27 @@ def _get_haar_cascades():
     return cascades
 
 
+def _get_eye_cascades():
+    """Lazily load OpenCV Haar eye cascades (optional; graceful empty list if unavailable)."""
+    if "eyes_loaded" in _HAAR_CACHE:
+        return _HAAR_CACHE.get("eye_cascades") or []
+    _HAAR_CACHE["eyes_loaded"] = True
+    eyes = []
+    try:
+        import cv2
+        base = Path(cv2.data.haarcascades)
+        for name in ("haarcascade_eye.xml", "haarcascade_eye_tree_eyeglasses.xml"):
+            p = base / name
+            if p.is_file():
+                clf = cv2.CascadeClassifier(str(p))
+                if not clf.empty():
+                    eyes.append(clf)
+    except Exception:
+        eyes = []
+    _HAAR_CACHE["eye_cascades"] = eyes
+    return eyes
+
+
 def _subject_rgb_hist(rgb: np.ndarray, cx: float, cy: float) -> np.ndarray:
     """Compute L2-normalized 8x8x8 RGB histogram around the detected character/subject region."""
     h, w = rgb.shape[:2]
@@ -552,7 +573,7 @@ def _analyze_frame_subject(rgb: np.ndarray, hook_hist: np.ndarray | None = None,
     gray = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]).astype(np.float32)
     mean_luma = float(np.mean(gray))
     if mean_luma < 15.0 or mean_luma > 243.0:
-        return {"score": -5.0, "cx": 0.5, "cy": 0.45, "has_face": False}
+        return {"score": -5.0, "cx": 0.5, "cy": 0.45, "has_face": False, "face_box": None}
 
     # Gradient / edge energy map (catches anime characters, silhouettes, game heroes & sharp details)
     gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
@@ -583,6 +604,7 @@ def _analyze_frame_subject(rgb: np.ndarray, hook_hist: np.ndarray | None = None,
     face_score = 0.0
     cx, cy = sal_cx, sal_cy
     has_face = False
+    face_box = None
     cascades = _get_haar_cascades()
     if cascades:
         try:
@@ -597,8 +619,10 @@ def _analyze_frame_subject(rgb: np.ndarray, hook_hist: np.ndarray | None = None,
                         face_score = cand_score
                         best_area = area
                         cx = (bx + bw * 0.5) / float(w)
-                        cy = (by + bh * 0.46) / float(h)
+                        cy = (by + bh * 0.40) / float(h)
                         has_face = True
+                        if wt >= 0.8:  # true face (frontal or profile), not broad upperbody
+                            face_box = (int(bx), int(by), int(bw), int(bh))
                 if has_face and face_score >= 1.3:
                     break
         except Exception:
@@ -627,7 +651,263 @@ def _analyze_frame_subject(rgb: np.ndarray, hook_hist: np.ndarray | None = None,
         + min(1.4, motion * 9.0) * 1.10
         + float(np.mean(sat)) * 0.65
     )
-    return {"score": round(score, 4), "cx": round(cx, 3), "cy": round(cy, 3), "has_face": has_face}
+    return {"score": round(score, 4), "cx": round(cx, 3), "cy": round(cy, 3), "has_face": has_face, "face_box": face_box}
+
+
+def _box_mean_map(arr: np.ndarray, r: int) -> np.ndarray:
+    """Fast O(H*W) 2D box-filter mean of radius `r` using pure NumPy integral images."""
+    r = max(1, int(r))
+    padded = np.pad(arr.astype(np.float32), ((r, r), (r, r)), mode="edge")
+    cs = np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0.0)
+    cs = np.cumsum(np.cumsum(cs, axis=0), axis=1)
+    k = 2 * r + 1
+    h, w = arr.shape[:2]
+    sums = cs[k : k + h, k : k + w] - cs[0:h, k : k + w] - cs[k : k + h, 0:w] + cs[0:h, 0:w]
+    return sums / float(k * k)
+
+
+def _extract_top_peaks(score_map: np.ndarray, n_peaks: int = 8, min_dist: int = 10, thresh: float = 20.0) -> list[tuple[float, int, int]]:
+    """Greedy non-maximum suppression returning [(val, y, x), ...] above `thresh`."""
+    work = score_map.copy()
+    h, w = work.shape[:2]
+    peaks: list[tuple[float, int, int]] = []
+    for _ in range(n_peaks):
+        flat_idx = int(np.argmax(work))
+        val = float(work.ravel()[flat_idx])
+        if val < thresh:
+            break
+        py, px = divmod(flat_idx, w)
+        peaks.append((val, py, px))
+        y0, y1 = max(0, py - min_dist), min(h, py + min_dist + 1)
+        x0, x1 = max(0, px - min_dist), min(w, px + min_dist + 1)
+        work[y0:y1, x0:x1] = -1e9
+    return peaks
+
+
+def _detect_eye_or_portal_target(rgb: np.ndarray) -> dict:
+    """Lock onto a character's eye, masked hero eye lens (e.g. Spider-Man), or dark hole/portal for zoom-through transitions.
+
+    Priority:
+      1. Eye inside detected face (OpenCV eye cascade or anatomical left/right eye-band contrast lock).
+      2. Symmetric high-contrast eye-lens pair (catches Spider-Man white mask eyes, Iron Man, Deadpool, Batman, anime eyes).
+      3. High-contrast circular dark hole / tunnel / doorway / glowing portal aperture.
+      4. Upper-subject focal fallback.
+    """
+    h, w = rgb.shape[:2]
+    an = _analyze_frame_subject(rgb)
+    gray = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]).astype(np.float32)
+
+    # Multi-scale center-vs-surround Difference-of-Boxes (fast ~2ms)
+    bright_blob = np.zeros((h, w), dtype=np.float32)
+    dark_blob = np.zeros((h, w), dtype=np.float32)
+    for r in (4, 8, 13, 20):
+        if r * 3 >= min(h, w):
+            continue
+        inner = _box_mean_map(gray, r)
+        outer_full = _box_mean_map(gray, r * 2)
+        # Ring mean excluding inner core
+        ring = (outer_full * ((4 * r + 1) ** 2) - inner * ((2 * r + 1) ** 2)) / float(max(1, (4 * r + 1) ** 2 - (2 * r + 1) ** 2))
+        diff = inner - ring
+        bright_blob = np.maximum(bright_blob, diff)
+        dark_blob = np.maximum(dark_blob, -diff)
+
+    # 1. If a face bounding box was detected, lock directly onto one of the character's EYES!
+    fbox = an.get("face_box")
+    if fbox is not None:
+        bx, by, bw, bh = fbox
+        ey0 = max(0, by + int(bh * 0.15))
+        ey1 = min(h, by + int(bh * 0.54))
+        ex0 = max(0, bx + int(bw * 0.10))
+        ex1 = min(w, bx + int(bw * 0.90))
+        # 1A: Try OpenCV eye cascades inside upper face ROI when available
+        eye_clfs = _get_eye_cascades()
+        if eye_clfs and (ey1 - ey0) >= 12 and (ex1 - ex0) >= 16:
+            roi8 = np.clip(gray[ey0:ey1, ex0:ex1], 0, 255).astype(np.uint8)
+            best_eye = None
+            for eclf in eye_clfs:
+                try:
+                    eboxes = eclf.detectMultiScale(roi8, scaleFactor=1.12, minNeighbors=3, minSize=(8, 8))
+                except Exception:
+                    eboxes = ()
+                for (rx, ry, rw, rh) in eboxes:
+                    ecx_px = ex0 + rx + rw * 0.5
+                    ecy_px = ey0 + ry + rh * 0.5
+                    c_val = float(max(dark_blob[int(min(h - 1, ecy_px)), int(min(w - 1, ecx_px))], bright_blob[int(min(h - 1, ecy_px)), int(min(w - 1, ecx_px))]))
+                    if best_eye is None or c_val > best_eye[0]:
+                        pol = "bright" if bright_blob[int(min(h - 1, ecy_px)), int(min(w - 1, ecx_px))] > dark_blob[int(min(h - 1, ecy_px)), int(min(w - 1, ecx_px))] else "dark"
+                        best_eye = (c_val, ecx_px / float(w), ecy_px / float(h), pol)
+                if best_eye is not None:
+                    break
+            if best_eye is not None:
+                return {
+                    "cx": round(max(0.14, min(0.86, best_eye[1])), 3),
+                    "cy": round(max(0.14, min(0.82, best_eye[2])), 3),
+                    "kind": "eye",
+                    "polarity": best_eye[3],
+                }
+        # 1B: Anatomical left/right eye-zone radial contrast lock (works even without eye XML cascades!)
+        best_e = None
+        for lx0_f, lx1_f in ((0.18, 0.45), (0.55, 0.82)):
+            zx0 = max(0, min(w - 2, bx + int(bw * lx0_f)))
+            zx1 = max(zx0 + 2, min(w, bx + int(bw * lx1_f)))
+            zy0 = max(0, min(h - 2, by + int(bh * 0.24)))
+            zy1 = max(zy0 + 2, min(h, by + int(bh * 0.48)))
+            sub_d = dark_blob[zy0:zy1, zx0:zx1]
+            sub_b = bright_blob[zy0:zy1, zx0:zx1]
+            sub_max = np.maximum(sub_d, sub_b)
+            if sub_max.size:
+                idx = int(np.argmax(sub_max))
+                val = float(sub_max.ravel()[idx])
+                sy, sx = divmod(idx, sub_max.shape[1])
+                py, px = zy0 + sy, zx0 + sx
+                pol = "bright" if float(sub_b[sy, sx]) > float(sub_d[sy, sx]) else "dark"
+                if best_e is None or val > best_e[0]:
+                    best_e = (val, px / float(w), py / float(h), pol)
+        if best_e is not None:
+            return {
+                "cx": round(max(0.14, min(0.86, best_e[1])), 3),
+                "cy": round(max(0.14, min(0.82, best_e[2])), 3),
+                "kind": "eye",
+                "polarity": best_e[3],
+            }
+
+    # Restrict non-face eye/portal search to interior framing so black bars/corners never trigger
+    mask_roi = np.zeros((h, w), dtype=np.float32)
+    mask_roi[int(h * 0.12) : int(h * 0.72), int(w * 0.14) : int(w * 0.86)] = 1.0
+    # Slight bias toward the detected main subject region
+    yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+    subj_prox = 0.60 + 0.40 * np.exp(-(((xx - an["cx"]) / 0.34) ** 2 + ((yy - an["cy"]) / 0.34) ** 2))
+
+    def _patch_mean(cy_p: int, cx_p: int, rad: int = 2) -> float:
+        y0p, y1p = max(0, cy_p - rad), min(h, cy_p + rad + 1)
+        x0p, x1p = max(0, cx_p - rad), min(w, cx_p + rad + 1)
+        return float(gray[y0p:y1p, x0p:x1p].mean())
+
+    def _is_isolated_eye_blob(cy_p: int, cx_p: int, center_lum: float, pol: str) -> bool:
+        """True eyes/mask lenses contrast against the face/mask both ABOVE and BELOW (rejects flat walls flanking a hole)."""
+        for step in (max(5, int(h * 0.045)), max(9, int(h * 0.085)), max(14, int(h * 0.13))):
+            if cy_p - step < 0 or cy_p + step >= h:
+                continue
+            up_l = _patch_mean(cy_p - step, cx_p, 2)
+            dn_l = _patch_mean(cy_p + step, cx_p, 2)
+            if pol == "bright":
+                if (center_lum - up_l) >= 18.0 and (center_lum - dn_l) >= 18.0:
+                    return True
+            else:
+                if (up_l - center_lum) >= 18.0 and (dn_l - center_lum) >= 18.0:
+                    return True
+        return False
+
+    # 2. Symmetric eye-lens pair detection (Spider-Man white mask eyes, Iron Man, Deadpool, Batman, anime eyes!)
+    best_pair = None
+    min_sep_x = max(8, int(w * 0.06))
+    max_sep_x = max(min_sep_x + 8, int(w * 0.38))
+    max_dy = max(5, int(h * 0.07))
+    for pol, blob_map in (("bright", bright_blob), ("dark", dark_blob)):
+        scored_map = blob_map * mask_roi * subj_prox
+        peaks = _extract_top_peaks(scored_map, n_peaks=10, min_dist=max(7, int(w * 0.045)), thresh=22.0)
+        valid_peaks = []
+        for v, py_k, px_k in peaks:
+            lum_k = _patch_mean(py_k, px_k, 2)
+            if _is_isolated_eye_blob(py_k, px_k, lum_k, pol):
+                valid_peaks.append((v, py_k, px_k, lum_k))
+        for i in range(len(valid_peaks)):
+            v1, y1, x1, l1 = valid_peaks[i]
+            for j in range(i + 1, len(valid_peaks)):
+                v2, y2, x2, l2 = valid_peaks[j]
+                dx = abs(x1 - x2)
+                dy = abs(y1 - y2)
+                if min_sep_x <= dx <= max_sep_x and dy <= max_dy:
+                    # True eyes MUST have a nose bridge of opposite contrast between them (rejects single holes/blobs!)
+                    mid_l = _patch_mean((y1 + y2) // 2, (x1 + x2) // 2, 2)
+                    bridge_sep = (min(l1, l2) - mid_l) if pol == "bright" else (mid_l - max(l1, l2))
+                    if bridge_sep < 24.0:
+                        continue
+                    # Pair score rewards strong, balanced, horizontally aligned eyes
+                    balance = min(v1, v2) / max(1.0, max(v1, v2))
+                    pair_score = (v1 + v2) * (0.65 + 0.35 * balance)
+                    if best_pair is None or pair_score > best_pair[0]:
+                        # Pick the sharper / more prominent eye to dive right through!
+                        if v1 >= v2:
+                            tx, ty = x1 / float(w), y1 / float(h)
+                        else:
+                            tx, ty = x2 / float(w), y2 / float(h)
+                        best_pair = (pair_score, tx, ty, pol)
+    if best_pair is not None:
+        return {
+            "cx": round(max(0.14, min(0.86, best_pair[1])), 3),
+            "cy": round(max(0.14, min(0.76, best_pair[2])), 3),
+            "kind": "mask_eye",
+            "polarity": best_pair[3],
+        }
+
+    # 3. High-contrast dark hole / tunnel / doorway / circular portal aperture!
+    portal_roi = np.zeros((h, w), dtype=np.float32)
+    portal_roi[int(h * 0.14) : int(h * 0.84), int(w * 0.14) : int(w * 0.86)] = 1.0
+
+    def _refine_core_centroid(py0: int, px0: int, core_bool: np.ndarray) -> tuple[float, float]:
+        win = max(14, int(min(h, w) * 0.16))
+        ry0, ry1 = max(0, py0 - win), min(h, py0 + win + 1)
+        rx0, rx1 = max(0, px0 - win), min(w, px0 + win + 1)
+        sub = core_bool[ry0:ry1, rx0:rx1]
+        ys, xs = np.nonzero(sub)
+        if xs.size >= 8:
+            return (rx0 + float(xs.mean())) / float(w), (ry0 + float(ys.mean())) / float(h)
+        return px0 / float(w), py0 / float(h)
+
+    def _is_enclosed_aperture(py0: int, px0: int, center_lum: float, pol: str) -> bool:
+        """True dark hole or bright portal contrasts against its rim on at least 3 of 4 sides (rejects wall edge halos)."""
+        for step in (max(8, int(min(h, w) * 0.09)), max(15, int(min(h, w) * 0.17)), max(24, int(min(h, w) * 0.25))):
+            hits = 0
+            for dy_s, dx_s in ((-step, 0), (step, 0), (0, -step), (0, step)):
+                ny_s, nx_s = py0 + dy_s, px0 + dx_s
+                if 0 <= ny_s < h and 0 <= nx_s < w:
+                    rim_l = _patch_mean(ny_s, nx_s, 2)
+                    if pol == "dark" and (rim_l - center_lum) >= 24.0:
+                        hits += 1
+                    elif pol == "bright" and (center_lum - rim_l) >= 24.0:
+                        hits += 1
+            if hits >= 3:
+                return True
+        return False
+
+    # Compare enclosed dark hole/tunnel vs glowing bright portal and pick strongest true aperture
+    best_portal = None
+    dark_core_bool = gray < 68.0
+    hole_map = dark_blob * dark_core_bool.astype(np.float32) * portal_roi * subj_prox
+    for v_h, py, px in _extract_top_peaks(hole_map, n_peaks=5, min_dist=12, thresh=28.0):
+        hx, hy = _refine_core_centroid(py, px, dark_core_bool)
+        cpy, cpx = int(min(h - 1, max(0, round(hy * h)))), int(min(w - 1, max(0, round(hx * w))))
+        if _is_enclosed_aperture(cpy, cpx, _patch_mean(cpy, cpx, 2), "dark"):
+            best_portal = (v_h * 1.15, hx, hy, "dark")  # slight preference for dark holes/tunnels
+            break
+
+    bright_core_bool = gray > 180.0
+    glow_map = bright_blob * bright_core_bool.astype(np.float32) * portal_roi * subj_prox
+    for v_g, py, px in _extract_top_peaks(glow_map, n_peaks=5, min_dist=12, thresh=34.0):
+        gx, gy = _refine_core_centroid(py, px, bright_core_bool)
+        cpy, cpx = int(min(h - 1, max(0, round(gy * h)))), int(min(w - 1, max(0, round(gx * w))))
+        if _is_enclosed_aperture(cpy, cpx, _patch_mean(cpy, cpx, 2), "bright"):
+            if best_portal is None or v_g > best_portal[0]:
+                best_portal = (v_g, gx, gy, "bright")
+            break
+
+    if best_portal is not None:
+        return {
+            "cx": round(max(0.14, min(0.86, best_portal[1])), 3),
+            "cy": round(max(0.14, min(0.82, best_portal[2])), 3),
+            "kind": "portal_hole",
+            "polarity": best_portal[3],
+        }
+
+    # 4. Fallback: upper-subject head/eye-biased focal point
+    return {
+        "cx": round(max(0.18, min(0.82, float(an["cx"]))), 3),
+        "cy": round(max(0.20, min(0.72, float(an["cy"]) - 0.05)), 3),
+        "kind": "subject",
+        "polarity": "dark",
+    }
 
 
 def _sample_video_rgb_frames(video_path: Path, timestamps: list[float], target_w: int = 224) -> dict[float, np.ndarray]:
@@ -944,18 +1224,43 @@ def _resolve_transition_preset(style_id: str, transition_preset: str | None) -> 
     return "auto"
 
 
-def _detect_focal_keyframe_at(video_path: Path, t_sec: float) -> tuple[float, float]:
-    """Detect the dominant visual keyframe (mask, face, or salient focal object) at timestamp `t_sec`."""
+def _detect_focal_keyframe_at(video_path: Path, t_sec: float) -> dict:
+    """Detect the best pass-through visual keyframe (eye, mask eye lens, dark hole/portal, or upper subject) at `t_sec`."""
     try:
         t_clean = round(max(0.05, float(t_sec)), 2)
         frames = _sample_video_rgb_frames(video_path, [t_clean])
         rgb = frames.get(t_clean)
         if rgb is not None:
-            an = _analyze_frame_subject(rgb)
-            return (float(an["cx"]), float(an["cy"]))
+            res = _detect_eye_or_portal_target(rgb)
+            res["aspect"] = round(float(rgb.shape[1]) / max(1.0, float(rgb.shape[0])), 4)
+            return res
     except Exception:
         pass
-    return (0.5, 0.44)
+    return {"cx": 0.5, "cy": 0.42, "kind": "subject", "polarity": "dark", "aspect": 0.0}
+
+
+def _map_point_after_cover_crop(
+    px: float,
+    py: float,
+    crop_cx: float,
+    crop_cy: float,
+    src_aspect: float,
+    out_aspect: float,
+) -> tuple[float, float]:
+    """Map normalized source point (px, py) into output frame after scale(increase)+crop centered at (crop_cx, crop_cy)."""
+    if src_aspect <= 0.05 or out_aspect <= 0.05:
+        return max(0.08, min(0.92, px)), max(0.08, min(0.92, py))
+    if src_aspect > out_aspect * 1.01:
+        scale_w = src_aspect / out_aspect
+        x0 = max(0.0, min(scale_w - 1.0, scale_w * crop_cx - 0.5))
+        nx = max(0.08, min(0.92, scale_w * px - x0))
+        return nx, max(0.08, min(0.92, py))
+    if src_aspect < out_aspect * 0.99:
+        scale_h = out_aspect / src_aspect
+        y0 = max(0.0, min(scale_h - 1.0, scale_h * crop_cy - 0.5))
+        ny = max(0.08, min(0.92, scale_h * py - y0))
+        return max(0.08, min(0.92, px)), ny
+    return max(0.08, min(0.92, px)), max(0.08, min(0.92, py))
 
 
 def _pick_beat_transitions(style_id: str, n_transitions: int, transition_preset: str = "auto") -> list[str]:
@@ -1146,24 +1451,35 @@ def _segment_vf(
     out_cx=None,
     out_cy=None,
     logical_dur=None,
+    out_polarity="dark",
+    src_aspect=0.0,
 ):
-    """Build subject-centered, kinetic per-frame FFmpeg filter with optional focal keyframe zoom-in -> zoom-out transitions."""
+    """Build subject-centered, kinetic per-frame FFmpeg filter with eye / mask-lens / hole zoom-through transitions."""
     is_drop = seg_idx == 0
     direction = 1 if (seg_idx % 2 == 0) else -1
-    cx = max(0.18, min(0.82, float(subject_cx)))
-    cy = max(0.20, min(0.75, float(subject_cy)))
-    ocx = max(0.18, min(0.82, float(out_cx if out_cx is not None else cx)))
-    ocy = max(0.20, min(0.75, float(out_cy if out_cy is not None else cy)))
+    cx = max(0.10, min(0.90, float(subject_cx)))
+    cy = max(0.10, min(0.88, float(subject_cy)))
+    ocx = max(0.10, min(0.90, float(out_cx if out_cx is not None else cx)))
+    ocy = max(0.10, min(0.88, float(out_cy if out_cy is not None else cy)))
     dur_safe = max(0.35, float(seg_dur))
     log_d = max(0.35, float(logical_dur if logical_dur is not None else dur_safe))
     eff_tp = _resolve_transition_preset(style_id, transition_preset)
     is_kf_zoom = eff_tp in KEYFRAME_ZOOM_PRESETS
-    # Cap peak dive zoom cleanly for 4K or 512MB Render Cloud while staying dramatic (~1.85x) on 1080p Local PC
-    z_dive = 0.56 if (_is_cloud() or width >= 2160) else 0.78
-    out_win = min(0.30, max(0.16, log_d * 0.36))
+    # Deep pass-through dive into the eye / mask lens / dark hole (~2.20x on 1080p Local PC, ~1.83x on 4K/Cloud)
+    if eff_tp in ("focal_zoom", "portal_warp"):
+        z_dive = 0.78 if (_is_cloud() or width >= 2160) else 1.15
+    else:
+        z_dive = 0.56 if (_is_cloud() or width >= 2160) else 0.78
+    out_win = min(0.32, max(0.18, log_d * 0.38))
     t_out0 = max(0.16, log_d - out_win)
     out_span = max(0.14, dur_safe - t_out0)
     p_out_expr = f"clip((t-{t_out0:.3f})/{out_span:.3f},0,1)"
+    # Polarity-matched pass-through plunge: bright white lens bloom (Spider-Man mask eye) vs dark pupil/hole tunnel!
+    pol_plunge = (
+        (f"+0.24*pow({p_out_expr},4)" if str(out_polarity) == "bright" else f"-0.22*pow({p_out_expr},5)")
+        if (zoom_out_next and eff_tp in ("focal_zoom", "portal_warp"))
+        else ""
+    )
     move_kind = 0 if is_drop else (1 + ((seg_idx - 1) % 4))  # 0=drop_slam, 1=push_in, 2=pull_reveal, 3=whip_left, 4=whip_right
 
     if style_id == "square_cinema":
@@ -1194,28 +1510,33 @@ def _segment_vf(
         )
         tail_sq = (int(sq * base_z) // 2) * 2
         if is_kf_zoom:
+            sq_zcx, sq_zcy = _map_point_after_cover_crop(cx, cy, cx, cy, float(src_aspect), 1.0)
+            sq_ozcx, sq_ozcy = _map_point_after_cover_crop(ocx, ocy, cx, cy, float(src_aspect), 1.0)
+            sq_ax = f"({sq_zcx:.3f}+({sq_ozcx - sq_zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{sq_zcx:.3f}"
+            sq_ay = f"({sq_zcy:.3f}+({sq_ozcy - sq_zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{sq_zcy:.3f}"
             out_term = f"+{z_dive:.3f}*pow({p_out_expr},3)" if zoom_out_next else ""
             z_expr = f"({base_z:.3f}+{z_dive:.3f}*exp(-9.5*t){out_term})"
-        elif move_kind == 1:
-            z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f}))"
-        elif move_kind == 2:
-            z_expr = f"({base_z + 0.14:.3f}-0.11*min(1,t/{dur_safe:.3f}))"
+            sq_x_expr = f"clip(iw*{sq_ax}-{sq}/2+if(lt(t,0.34),{sx}*sin(44*t)*exp(-12*t),0),0,iw-{sq})"
+            sq_y_expr = f"clip(ih*{sq_ay}-{sq}/2+if(lt(t,0.34),{sy}*cos(40*t)*exp(-12*t),0),0,ih-{sq})"
         else:
-            z_expr = f"if(lt(t,0.44),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
+            if move_kind == 1:
+                z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f}))"
+            elif move_kind == 2:
+                z_expr = f"({base_z + 0.14:.3f}-0.11*min(1,t/{dur_safe:.3f}))"
+            else:
+                z_expr = f"if(lt(t,0.44),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
+            sq_x_expr = f"clip((iw-{sq})/2+if(lt(t,0.38),{sx}*sin(44*t)*exp(-11*t),0),0,iw-{sq})"
+            sq_y_expr = f"clip((ih-{sq})/2+if(lt(t,0.38),{sy}*cos(40*t)*exp(-11*t),0),0,ih-{sq})"
         parts.append(
             f"scale=w='max({tail_sq},trunc({sq}*{z_expr}/2)*2)':"
             f"h='max({tail_sq},trunc({sq}*{z_expr}/2)*2)':eval=frame:flags=fast_bilinear"
         )
-        parts.append(
-            f"crop={sq}:{sq}:"
-            f"'clip((iw-{sq})/2+if(lt(t,0.38),{sx}*sin(44*t)*exp(-11*t),0),0,iw-{sq})':"
-            f"'clip((ih-{sq})/2+if(lt(t,0.38),{sy}*cos(40*t)*exp(-11*t),0),0,ih-{sq})'"
-        )
+        parts.append(f"crop={sq}:{sq}:'{sq_x_expr}':'{sq_y_expr}'")
         parts.append(
             f"cas=0.45,"
             f"curves=master='0/0 0.14/0.10 0.50/0.52 0.85/0.91 1/1',"
             f"colorbalance=bs=0.06:bm=0.04:bh=0.05:gs=0.01:rs=-0.04:rm=-0.02,"
-            f"eq=contrast=1.16:saturation=1.14:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01)':eval=frame,"
+            f"eq=contrast=1.16:saturation=1.14:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.01,-0.01){pol_plunge}':eval=frame,"
             f"unsharp=5:5:0.75:5:5:0.0,vignette=PI/4.6"
         )
         parts.append(f"pad={width}:{height}:(ow-iw)/2:{y_pad}:color=black,setsar=1")
@@ -1233,20 +1554,27 @@ def _segment_vf(
         return ",".join(parts)
 
     if style_id == "hopecore_cinema":
+        out_asp = float(width) / max(1.0, float(height))
         if is_kf_zoom:
+            hc_zcx, hc_zcy = _map_point_after_cover_crop(cx, cy, cx, cy, float(src_aspect), out_asp)
+            hc_ozcx, hc_ozcy = _map_point_after_cover_crop(ocx, ocy, cx, cy, float(src_aspect), out_asp)
+            hc_ax = f"({hc_zcx:.3f}+({hc_ozcx - hc_zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{hc_zcx:.3f}"
+            hc_ay = f"({hc_zcy:.3f}+({hc_ozcy - hc_zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{hc_zcy:.3f}"
             out_term = f"+{z_dive * 0.72:.3f}*pow({p_out_expr},3)" if zoom_out_next else ""
             hc_z = f"(1.04+{z_dive * 0.72:.3f}*exp(-8.5*t){out_term})"
+            hc_crop = f"crop={width}:{height}:'clip(iw*{hc_ax}-{width}/2,0,iw-{width})':'clip(ih*{hc_ay}-{height}/2,0,ih-{height})'"
         else:
             hc_z = f"(1.03+0.07*min(1,t/{dur_safe:.3f}))" if (seg_idx % 2 == 0) else f"(1.10-0.07*min(1,t/{dur_safe:.3f}))"
+            hc_crop = f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2"
         return (
             f"setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={width}:{height}:'clip(iw*{cx:.3f}-{width}/2,0,iw-{width})':'clip(ih*{cy:.3f}-{height}/2,0,ih-{height})',setsar=1,"
             f"scale=w='max({width},trunc({width}*{hc_z}/2)*2)':h='max({height},trunc({height}*{hc_z}/2)*2)':eval=frame:flags=fast_bilinear,"
-            f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2,"
+            f"{hc_crop},"
             "cas=0.45,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',"
             "colorbalance=rs=0.04:rm=0.05:rh=0.05:gs=0.01:gm=0.02:bs=-0.03:bm=-0.02,"
-            "eq=contrast=1.12:saturation=1.22:brightness=0.012,unsharp=5:5:0.55:5:5:0.0,"
+            f"eq=contrast=1.12:saturation=1.22:brightness='0.012{pol_plunge}':eval=frame,unsharp=5:5:0.55:5:5:0.0,"
             "split=2[hbase][hhi];"
             "[hhi]lutyuv=y='if(gt(val,156),(val-156)*2.3,0)',gblur=sigma=14[hglow];"
             f"[hbase][hglow]blend=all_mode=screen:all_opacity=0.26,fps={fps},format=yuv420p"
@@ -1260,17 +1588,16 @@ def _segment_vf(
         sy = 12 if is_drop else 7
         flash = 0.44 if is_drop else 0.16
         f_decay = 16.0 if is_drop else 22.0
-        grade = f"cas=0.45,curves=master='0/0 0.15/0.09 0.50/0.51 0.85/0.92 1/1',eq=contrast=1.20:saturation=0.92:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.05,-0.05)':eval=frame,unsharp=5:5:0.60:5:5:0.0,vignette=PI/3.8"
+        grade = f"cas=0.45,curves=master='0/0 0.15/0.09 0.50/0.51 0.85/0.92 1/1',eq=contrast=1.20:saturation=0.92:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.05,-0.05){pol_plunge}':eval=frame,unsharp=5:5:0.60:5:5:0.0,vignette=PI/3.8"
     elif style_id == "focal_zoom":
         base_z = 1.05
         z_amp = z_dive
         z_decay = 9.5
         sx = (12 if is_drop else 7) * direction
         sy = 8 if is_drop else 5
-        flash = 0.32 if is_drop else 0.14
+        flash = 0.30 if is_drop else 0.12
         f_decay = 16.0 if is_drop else 21.0
-        out_glow = f"+0.12*pow({p_out_expr},3)" if zoom_out_next else ""
-        grade = f"cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.15:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t),0){out_glow}':eval=frame,unsharp=5:5:0.60:5:5:0.0"
+        grade = f"cas=0.48,curves=master='0/0 0.14/0.10 0.50/0.52 0.84/0.91 1/1',eq=contrast=1.15:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t),0){pol_plunge}':eval=frame,unsharp=5:5:0.60:5:5:0.0"
     elif style_id == "whip_pan_kinetic":
         base_z = 1.05
         z_amp = z_dive * 0.72
@@ -1286,10 +1613,9 @@ def _segment_vf(
         z_decay = 9.0
         sx = (14 if is_drop else 8) * direction
         sy = 10 if is_drop else 6
-        flash = 0.38 if is_drop else 0.16
+        flash = 0.36 if is_drop else 0.15
         f_decay = 15.0 if is_drop else 20.0
-        out_glow = f"+0.15*pow({p_out_expr},3)" if zoom_out_next else ""
-        grade = f"cas=0.46,curves=master='0/0 0.14/0.09 0.50/0.52 0.84/0.92 1/1',colorbalance=bs=0.05:bm=0.03:rs=0.02:rh=0.04,eq=contrast=1.17:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.02,-0.02){out_glow}':eval=frame,unsharp=5:5:0.62:5:5:0.0,vignette=PI/4.2"
+        grade = f"cas=0.46,curves=master='0/0 0.14/0.09 0.50/0.52 0.84/0.92 1/1',colorbalance=bs=0.05:bm=0.03:rs=0.02:rh=0.04,eq=contrast=1.17:saturation=1.22:brightness='if(lt(t,0.34),{flash:.2f}*exp(-{f_decay:.1f}*t)-0.02,-0.02){pol_plunge}':eval=frame,unsharp=5:5:0.62:5:5:0.0,vignette=PI/4.2"
     elif style_id == "glitch_flash_cut":
         base_z = 1.05
         z_amp = z_dive * 0.88
@@ -1332,25 +1658,30 @@ def _segment_vf(
     else:
         parts.append("setpts=PTS-STARTPTS")
 
+    out_asp = float(width) / max(1.0, float(height))
     # Frame tightly around the detected main character / subject (handles both vertical & landscape source pulls!)
     if not already_sized:
         parts.append(
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={width}:{height}:'clip(iw*{cx:.3f}-{width}/2,0,iw-{width})':'clip(ih*{cy:.3f}-{height}/2,0,ih-{height})',setsar=1"
         )
-        # First crop already centered the incoming subject; map outgoing shift gently around center
-        zcx, zcy = 0.5, 0.48
-        ozcx = max(0.26, min(0.74, 0.5 + (ocx - cx) * 0.65))
-        ozcy = max(0.26, min(0.70, 0.48 + (ocy - cy) * 0.65))
+        # Map incoming & outgoing eye/mask/hole coordinates exactly into the cropped output frame!
+        if float(src_aspect) > 0.05:
+            zcx, zcy = _map_point_after_cover_crop(cx, cy, cx, cy, float(src_aspect), out_asp)
+            ozcx, ozcy = _map_point_after_cover_crop(ocx, ocy, cx, cy, float(src_aspect), out_asp)
+        else:
+            zcx, zcy = 0.5, cy
+            ozcx = max(0.12, min(0.88, 0.5 + (ocx - cx) * 0.85))
+            ozcy = max(0.12, min(0.88, ocy))
     else:
         parts.append("setsar=1")
         zcx, zcy = cx, cy
         ozcx, ozcy = ocx, ocy
 
     if is_kf_zoom:
-        # TRUE VISUAL KEYFRAME MATCH-ZOOM CHOREOGRAPHY:
-        # 1. Incoming Head (0 -> 0.32s): opens zoomed tight on the new scene's visual keyframe (mask/face) and whips OUT!
-        # 2. Outgoing Tail (last ~0.28s): accelerates cubically INTO the outgoing visual keyframe right into the cut!
+        # TRUE VISUAL KEYFRAME MATCH-ZOOM CHOREOGRAPHY (pixel-centered on eye / mask lens / hole):
+        # 1. Incoming Head (0 -> 0.32s): opens zoomed tight on the new scene's eye/mask/hole and whips OUT!
+        # 2. Outgoing Tail (last ~0.32s): accelerates cubically straight THROUGH the outgoing eye/mask/hole!
         if eff_tp == "whip_pan_kinetic":
             in_amp = z_dive * 0.72
             out_amp = z_dive * 0.72 if zoom_out_next else 0.0
@@ -1359,54 +1690,54 @@ def _segment_vf(
             z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-10.5*t)+{out_amp:.3f}*pow({p_out_expr},3))"
             ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
             ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
-            x_expr = f"clip((iw-{width})*{ax_expr}-{whip_px}*exp(-10*t){whip_exit},0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.34),{sy}*cos(44*t)*exp(-13*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{ax_expr}-{width}/2-{whip_px}*exp(-10*t){whip_exit},0,iw-{width})"
+            y_expr = f"clip(ih*{ay_expr}-{height}/2+if(lt(t,0.34),{sy}*cos(44*t)*exp(-13*t),0),0,ih-{height})"
         elif eff_tp == "glitch_flash_cut":
             in_amp = z_dive * 0.88
             out_amp = z_dive * 0.88 if zoom_out_next else 0.0
             z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-11.0*t)+{out_amp:.3f}*pow({p_out_expr},3))"
             ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
             ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
-            x_expr = f"clip((iw-{width})*{ax_expr}+if(lt(t,0.36),{sx}*sin(60*t)*exp(-13*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.36),{sy}*cos(54*t)*exp(-13*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{ax_expr}-{width}/2+if(lt(t,0.36),{sx}*sin(60*t)*exp(-13*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{ay_expr}-{height}/2+if(lt(t,0.36),{sy}*cos(54*t)*exp(-13*t),0),0,ih-{height})"
         elif eff_tp == "portal_warp":
             in_amp = z_dive
             out_amp = z_dive if zoom_out_next else 0.0
             z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-9.0*t)+0.04*sin(18*t)*exp(-6*t)+{out_amp:.3f}*pow({p_out_expr},3))"
             ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
             ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
-            x_expr = f"clip((iw-{width})*{ax_expr}+if(lt(t,0.34),{sx}*sin(42*t)*exp(-12*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.34),{sy}*cos(42*t)*exp(-12*t),0),0,ih-{height})"
-        else:  # focal_zoom (Spider-Man Mask / Face Lock Match-Zoom!)
+            x_expr = f"clip(iw*{ax_expr}-{width}/2+if(lt(t,0.34),{sx}*sin(42*t)*exp(-12*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{ay_expr}-{height}/2+if(lt(t,0.34),{sy}*cos(42*t)*exp(-12*t),0),0,ih-{height})"
+        else:  # focal_zoom (Eye / Mask-Eye / Portal Hole Pass-Through!)
             in_amp = z_dive
             out_amp = z_dive if zoom_out_next else 0.0
             z_expr = f"({base_z:.3f}+{in_amp:.3f}*exp(-9.5*t)+{out_amp:.3f}*pow({p_out_expr},3))"
             ax_expr = f"({zcx:.3f}+({ozcx - zcx:.3f})*{p_out_expr})" if zoom_out_next else f"{zcx:.3f}"
             ay_expr = f"({zcy:.3f}+({ozcy - zcy:.3f})*{p_out_expr})" if zoom_out_next else f"{zcy:.3f}"
-            x_expr = f"clip((iw-{width})*{ax_expr}+if(lt(t,0.32),{sx}*sin(48*t)*exp(-14*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{ay_expr}+if(lt(t,0.32),{sy}*cos(44*t)*exp(-14*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{ax_expr}-{width}/2+if(lt(t,0.32),{sx}*sin(48*t)*exp(-14*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{ay_expr}-{height}/2+if(lt(t,0.32),{sy}*cos(44*t)*exp(-14*t),0),0,ih-{height})"
     else:
         # Rotate across 5 dynamic kinetic camera moves per beat locked onto the character!
         if move_kind == 1:
             z_expr = f"({base_z:.3f}+0.11*min(1,t/{dur_safe:.3f})+0.06*exp(-14*t))"
-            x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.36),{sx}*sin(46*t)*exp(-13*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.36),{sy}*cos(42*t)*exp(-13*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{zcx:.3f}-{width}/2+if(lt(t,0.36),{sx}*sin(46*t)*exp(-13*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{zcy:.3f}-{height}/2+if(lt(t,0.36),{sy}*cos(42*t)*exp(-13*t),0),0,ih-{height})"
         elif move_kind == 2:
             z_expr = f"({base_z + 0.14:.3f}-0.10*min(1,t/{dur_safe:.3f})+0.05*exp(-15*t))"
-            x_expr = f"clip((iw-{width})*{zcx:.3f},0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*sin(44*t)*exp(-14*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{zcx:.3f}-{width}/2,0,iw-{width})"
+            y_expr = f"clip(ih*{zcy:.3f}-{height}/2+if(lt(t,0.34),{sy}*sin(44*t)*exp(-14*t),0),0,ih-{height})"
         elif move_kind == 3:
             z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
-            x_expr = f"clip((iw-{width})*{zcx:.3f}-if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.34),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{zcx:.3f}-{width}/2-if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{zcy:.3f}-{height}/2+if(lt(t,0.34),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
         elif move_kind == 4:
             z_expr = f"({base_z + 0.05:.3f}+if(lt(t,0.38),{z_amp:.3f}*exp(-{z_decay:.1f}*t),0))"
-            x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{zcy:.3f}-if(lt(t,0.34),{sy}*sin(46*t)*exp(-14*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{zcx:.3f}-{width}/2+if(lt(t,0.35),{int(width * 0.045)}*exp(-11*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{zcy:.3f}-{height}/2-if(lt(t,0.34),{sy}*sin(46*t)*exp(-14*t),0),0,ih-{height})"
         else:
             z_expr = f"if(lt(t,0.42),{base_z:.3f}+{z_amp:.3f}*exp(-{z_decay:.1f}*t),{base_z:.3f})"
-            x_expr = f"clip((iw-{width})*{zcx:.3f}+if(lt(t,0.38),{sx}*sin(52*t)*exp(-14*t),0),0,iw-{width})"
-            y_expr = f"clip((ih-{height})*{zcy:.3f}+if(lt(t,0.38),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
+            x_expr = f"clip(iw*{zcx:.3f}-{width}/2+if(lt(t,0.38),{sx}*sin(52*t)*exp(-14*t),0),0,iw-{width})"
+            y_expr = f"clip(ih*{zcy:.3f}-{height}/2+if(lt(t,0.38),{sy}*cos(46*t)*exp(-14*t),0),0,ih-{height})"
 
     min_w = (int(width * base_z) // 2) * 2
     min_h = (int(height * base_z) // 2) * 2
@@ -1637,23 +1968,44 @@ def apply_mini_edit_to_file(
         cap_dur = round(max(1.2, min(drop_sec - 0.1, cap_dur)), 2)
 
         # Part 0: Raw, clean Hook (0 -> drop_sec + trans_durs[0] overlap tail for drop xfade)
-        # When a keyframe zoom preset is active, the final 0.30s dives straight into the Hook's focal keyframe (mask/face)!
+        # When a keyframe zoom preset is active, the final 0.32s dives straight through the character's eye / mask eye / hole!
         hook_part = tmp_dir / "part_000.mp4"
         hook_tail = trans_durs[0] if trans_durs else 0.0
         hook_render_dur = round(drop_sec + hook_tail + (0.04 if hook_tail > 0 else 0.0), 3)
         use_fc_hook = False
         hook_kf_dive = ""
+        focal_targets: list[str] = []
         if eff_tp in KEYFRAME_ZOOM_PRESETS and drop_sec >= 1.2:
-            h_cx, h_cy = _detect_focal_keyframe_at(src_path, max(0.2, drop_sec - 0.18))
-            hz_dive = 0.54 if (_is_cloud() or width >= 2160) else 0.76
-            ht0 = max(0.25, round(drop_sec - 0.30, 3))
+            htgt = _detect_focal_keyframe_at(src_path, max(0.2, drop_sec - 0.18))
+            h_cx, h_cy = float(htgt["cx"]), float(htgt["cy"])
+            h_asp = float(htgt.get("aspect") or 0.0)
+            if style_id == "square_cinema":
+                sq_h = (min(width, height) // 2) * 2
+                yp_h = max(0, (height - sq_h) // 2)
+                sx_h, sy_h = _map_point_after_cover_crop(h_cx, h_cy, 0.5, 0.5, h_asp, 1.0)
+                h_cx = sx_h
+                h_cy = max(0.08, min(0.92, (yp_h + sy_h * sq_h) / max(1.0, float(height))))
+            elif (not already_sized) and h_asp > 0.05:
+                h_cx, h_cy = _map_point_after_cover_crop(h_cx, h_cy, 0.5, 0.5, h_asp, float(width) / max(1.0, float(height)))
+            h_pol = str(htgt.get("polarity") or "dark")
+            focal_targets.append(str(htgt.get("kind") or "subject"))
+            if eff_tp in ("focal_zoom", "portal_warp"):
+                hz_dive = 0.76 if (_is_cloud() or width >= 2160) else 1.12
+            else:
+                hz_dive = 0.54 if (_is_cloud() or width >= 2160) else 0.76
+            ht0 = max(0.25, round(drop_sec - 0.32, 3))
             hspan = max(0.16, round(hook_render_dur - ht0, 3))
             hp = f"clip((t-{ht0:.3f})/{hspan:.3f},0,1)"
             hz_expr = f"(1.0+{hz_dive:.3f}*pow({hp},3))"
+            h_plunge_filter = ""
+            if eff_tp in ("focal_zoom", "portal_warp"):
+                h_br = f"0.22*pow({hp},4)" if h_pol == "bright" else f"-0.20*pow({hp},5)"
+                h_plunge_filter = f",eq=brightness='{h_br}':eval=frame"
             hook_kf_dive = (
                 f",scale=w='max({width},trunc({width}*{hz_expr}/2)*2)':"
                 f"h='max({height},trunc({height}*{hz_expr}/2)*2)':eval=frame:flags=fast_bilinear,"
-                f"crop={width}:{height}:'clip((iw-{width})*{h_cx:.3f},0,iw-{width})':'clip((ih-{height})*{h_cy:.3f},0,ih-{height})'"
+                f"crop={width}:{height}:'clip(iw*{h_cx:.3f}-{width}/2,0,iw-{width})':'clip(ih*{h_cy:.3f}-{height}/2,0,ih-{height})'"
+                f"{h_plunge_filter}"
             )
         if style_id == "square_cinema":
             sq = (min(width, height) // 2) * 2
@@ -1713,7 +2065,7 @@ def apply_mini_edit_to_file(
         part_files.append(hook_part)
         part_logical_durs.append(drop_sec)
 
-        # Parts 1..N: Beat-synced character / main-subject hero sections with focal keyframe transitions
+        # Parts 1..N: Beat-synced character / main-subject hero sections with eye / mask-lens / hole transitions
         actual_edit_dur = 0.0
         full_src_cuts = 0
         for idx, seg_dur in enumerate(beat_durs):
@@ -1741,11 +2093,22 @@ def apply_mini_edit_to_file(
                 speed = 1.0
             read_dur = max(0.35, render_seg_dur * speed + 0.25)
 
-            # For keyframe zoom presets, lock onto the exact visual keyframe (mask/face/hero) at the tail of this cut!
-            out_cx, out_cy = seg_cx, seg_cy
-            if eff_tp in KEYFRAME_ZOOM_PRESETS and has_next_cut:
-                tail_sample_t = seg_start + max(0.18, seg_dur * speed - 0.14)
-                out_cx, out_cy = _detect_focal_keyframe_at(seg_src, tail_sample_t)
+            # Lock incoming zoom-out & outgoing zoom-through directly onto the eye, mask lens, or dark hole/portal!
+            out_cx, out_cy, out_pol = seg_cx, seg_cy, "dark"
+            seg_src_aspect = 0.0
+            if eff_tp in KEYFRAME_ZOOM_PRESETS:
+                in_tgt = _detect_focal_keyframe_at(seg_src, seg_start + 0.06)
+                seg_src_aspect = float(in_tgt.get("aspect") or 0.0)
+                if in_tgt.get("kind") in ("eye", "mask_eye", "portal_hole"):
+                    seg_cx, seg_cy = float(in_tgt["cx"]), float(in_tgt["cy"])
+                if has_next_cut:
+                    tail_sample_t = seg_start + max(0.18, seg_dur * speed - 0.14)
+                    out_tgt = _detect_focal_keyframe_at(seg_src, tail_sample_t)
+                    out_cx, out_cy = float(out_tgt["cx"]), float(out_tgt["cy"])
+                    out_pol = str(out_tgt.get("polarity") or "dark")
+                    if seg_src_aspect <= 0.05:
+                        seg_src_aspect = float(out_tgt.get("aspect") or 0.0)
+                    focal_targets.append(str(out_tgt.get("kind") or "subject"))
 
             seg_file = tmp_dir / f"part_{idx + 1:03d}.mp4"
             vf_spec = _segment_vf(
@@ -1761,6 +2124,8 @@ def apply_mini_edit_to_file(
                 out_cx=out_cx,
                 out_cy=out_cy,
                 logical_dur=seg_dur,
+                out_polarity=out_pol,
+                src_aspect=seg_src_aspect,
             )
             cmd = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -2020,6 +2385,7 @@ def apply_mini_edit_to_file(
         "beat_cuts": max(1, len(beat_durs)),
         "transition_preset": eff_tp,
         "transitions_used": transitions_applied,
+        "focal_targets": focal_targets,
         "subject_sections_used": len(subject_plan),
         "full_source_hero_cuts": full_src_cuts,
         "montage_mode": "full_video" if full_src_cuts > 0 else "clip_highlights",

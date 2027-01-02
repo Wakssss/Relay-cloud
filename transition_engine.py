@@ -60,7 +60,7 @@ BUILTIN_TRANSITIONS: list[dict] = [
 
     # ---- camera shifts (parametric motion curves) ----
     {
-        "id": "sh_keyframe_zoom_through", "name": "Keyframe Zoom-Through (Mask / Face Lock)", "kind": "camera_shift", "energy": "drop",
+        "id": "sh_keyframe_zoom_through", "name": "Keyframe Zoom-Through (Eye / Mask / Hole)", "kind": "camera_shift", "energy": "drop",
         "zoom_start": 1.68, "zoom_end": 1.02, "pan_x": 0.0, "pan_y": -0.04, "shake_px": 7.0,
         "flash": 0.24, "chromatic": 8, "blur_px": 18, "duration": 0.22, "builtin": True, "enabled": True,
     },
