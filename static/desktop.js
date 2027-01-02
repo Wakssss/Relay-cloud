@@ -1193,6 +1193,7 @@
                   ${ex.error ? `<p class="error-text" style="margin:0">${esc(ex.error)}</p>` : ""}
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
                     ${ready ? `<button type="button" class="btn btn-primary btn-xs" data-send-export="${esc(ex.id)}">Send to Library ↗</button>` : ""}
+                    ${ex.state === "rendering" ? `<button type="button" class="btn btn-secondary btn-xs" data-cancel-export="${esc(ex.id)}">✕ Cancel</button>` : ""}
                     ${isErr ? `<button type="button" class="btn btn-secondary btn-xs" data-retry-export="${esc(ex.id)}">Retry</button>` : ""}
                     <button type="button" class="btn btn-danger btn-xs" data-del-export="${esc(ex.id)}">Delete</button>
                   </div>
@@ -2597,15 +2598,21 @@
         listEl.innerHTML = `<p class="muted">No tracks uploaded yet. Drop MP3/WAV files above.</p>`;
         return;
       }
-      listEl.innerHTML = state.musicTracks.map((t) => `
+      listEl.innerHTML = sortMusicTracksForEdit(state.musicTracks).map((t) => {
+        const metaParts = [];
+        if (typeof t.duration === "number" && t.duration > 0) metaParts.push(fmtDur(t.duration));
+        if (typeof t.bpm === "number" && t.bpm > 0) metaParts.push(`${Math.round(t.bpm)} BPM`);
+        return `
         <div class="account-row">
           <div style="min-width:0;flex:1">
-            <strong style="font-size:13px">${esc(t.name || t.filename || t.id)}</strong>
-            ${t.builtin ? `<span class="tag-pill" style="margin-left:6px">Built-in</span>` : ""}
+            <strong style="font-size:13px">${esc(t.title || t.name || t.filename || t.id)}</strong>
+            ${isNoisyTrack(t) ? `<span class="tag-pill ready" style="margin-left:6px">★ Noisy</span>` : (t.builtin ? `<span class="tag-pill" style="margin-left:6px">Built-in</span>` : "")}
+            ${metaParts.length ? `<span class="muted" style="font-size:11px;margin-left:6px">${esc(metaParts.join(" · "))}</span>` : ""}
             <audio controls preload="none" src="${esc(mediaUrl(`/api/music-library/${t.id}/audio`))}" style="width:100%;height:30px;margin-top:6px"></audio>
           </div>
           ${!t.builtin ? `<button type="button" class="btn btn-danger btn-xs" data-del-track="${esc(t.id)}">Delete</button>` : ""}
-        </div>`).join("");
+        </div>`;
+      }).join("");
     } catch (err) {
       listEl.innerHTML = `<p class="error-text">${esc(err.message)}</p>`;
     }
@@ -4078,6 +4085,16 @@
         return;
       }
 
+      const cancelEx = e.target.closest("[data-cancel-export]");
+      if (cancelEx && state.selectedSourceId) {
+        try {
+          await apiFetch(`/api/studio/${state.selectedSourceId}/exports/${cancelEx.dataset.cancelExport}/cancel`, { method: "POST", body: {} });
+          toast("Render cancelled");
+          await loadAndRenderStudio(true);
+        } catch (err) { toast(err.message, true); }
+        return;
+      }
+
       const retryEx = e.target.closest("[data-retry-export]");
       if (retryEx && state.selectedSourceId) {
         try {
@@ -4393,7 +4410,7 @@
         bestUrl = pick.url;
         bestTitle = pick.label || bestTitle;
       } else {
-        const res = await apiFetch(`/api/campaigns/${encodeURIComponent(campId)}/sources`).catch(() => ({ sources: [] }));
+        const res = await apiFetch(`/api/studio/campaigns/${encodeURIComponent(campId)}/sources`).catch(() => ({ sources: [] }));
         const list = (res.sources || []).filter((s) => s.downloadable && s.url);
         if (list.length) {
           const best = list.find((s) => s.kind === "frameio_share") || list[0];
@@ -5372,8 +5389,7 @@
         }
         updateDialogueHint();
         const tracks = musRes.tracks || [];
-        $("montage-track-select").innerHTML = `<option value="">No music (original audio)</option>` +
-          tracks.map((t) => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.filename || t.id)}</option>`).join("");
+        $("montage-track-select").innerHTML = renderTrackSelectOptions(tracks, true);
       } catch (err) {
         $("montage-error").textContent = err.message || "Could not load Montage sources";
         $("montage-error").hidden = false;
