@@ -693,10 +693,12 @@
               ${isTtPosted(c) ? `<span class="tag-pill live">♪ TikTok ✓</span>` : ""}
               ${campTitle ? `<span class="tag-pill vyro" title="${esc(campTitle)}">${esc(campTitle.slice(0, 24))}</span>` : ""}
               ${c.background_music ? `<span class="tag-pill">♪ Mixed Audio</span>` : ""}
+              ${c.mini_edit?.enabled ? `<span class="tag-pill ready">⚡ Mini-Edit</span>` : ""}
             </div>
             ${c.error ? `<p class="error-text" style="margin:0">${esc(c.error)}</p>` : ""}
             <div class="clip-actions">
               <button type="button" class="btn btn-secondary btn-xs" data-edit-clip="${esc(c.id)}">Edit</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-miniedit-clip="${esc(c.id)}">${c.mini_edit?.enabled && typeof c.mini_edit.drop_time === "number" ? `⚡ Mini-Edit ${Number(c.mini_edit.drop_time).toFixed(1)}s` : "⚡ Mini-Edit"}</button>
               <button type="button" class="btn btn-secondary btn-xs" data-audio-clip="${esc(c.id)}">♪ Audio</button>
               <button type="button" class="btn btn-secondary btn-xs" data-sched-clip="${esc(c.id)}">Schedule</button>
               <button type="button" class="btn btn-primary btn-xs" data-post-ig="${esc(c.id)}">Post IG</button>
@@ -823,6 +825,7 @@
                 ${igAcc ? `<span class="tag-pill acc-badge" style="${palStyle(igAcc.palette)}">◎ ${esc(igAcc.label)}</span>` : ""}
                 ${ytAcc ? `<span class="tag-pill acc-badge" style="${palStyle(ytAcc.palette)}">▶ ${esc(ytAcc.label)}</span>` : ""}
                 ${autoArmed ? `<span class="tag-pill live">⚡ Auto-IG Armed</span>` : ""}
+                <button type="button" class="btn btn-ghost btn-xs" data-miniedit-clip="${esc(c.id)}">⚡ Mini-Edit</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-audio-clip="${esc(c.id)}">♪ Audio</button>
               </div>
 
@@ -1101,6 +1104,7 @@
       <div class="panel-card">
         <div class="panel-head">
           <h3>Moments (${moments.length})</h3>
+          <button type="button" class="btn btn-secondary btn-xs" data-add-manual-cut="${esc(src.id)}" ${!src.info ? "disabled" : ""}>＋ Add Manual Cut</button>
         </div>
         ${!isBusySrc && scoutRef ? `
           <details style="margin-bottom:10px">
@@ -1154,6 +1158,8 @@
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 <button type="button" class="btn btn-secondary btn-xs" data-preview-moment="${esc(m.id)}">▶ Preview</button>
                 <button type="button" class="btn btn-primary btn-xs" data-render-moment="${esc(m.id)}">⚡ 1-Tap Render</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-customize-moment="${esc(m.id)}">⚙ Customize</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-edit-moment="${esc(m.id)}">✎ Edit Cut</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-reframe-moment="${esc(m.id)}">◎ Center</button>
                 <button type="button" class="btn ${m.feedback === "keep" ? "btn-live" : "btn-secondary"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="keep">✓ Keep</button>
                 <button type="button" class="btn ${m.feedback === "reject" ? "btn-danger" : "btn-ghost"} btn-xs" data-moment-fb="${esc(m.id)}" data-fb="reject">✕ Reject</button>
@@ -2009,18 +2015,368 @@
     }).join("");
   }
 
-  let _miniEditPresetsLoaded = false;
-  async function loadMiniEditPresets() {
-    const sel = $("edit-miniedit-preset");
-    if (!sel || _miniEditPresetsLoaded) return;
+  const DEFAULT_MINI_EDIT_PRESETS = [
+    { id: "beat_drop", name: "Beat Drop Punch", badge: "Recommended", summary: "Raw hook, then white impact flash, beat-synced zoom punches & crisp contrast on the drop.", default_clip_vol: 35, default_music_vol: 85, default_hook_music_vol: 14 },
+    { id: "velocity_drop", name: "Velocity Ramp", badge: "TikTok Edit", summary: "Raw hook, then alternating slow-mo (0.65x) & speed-ramp (1.42x) cuts locked to song beats.", default_clip_vol: 15, default_music_vol: 92, default_hook_music_vol: 14 },
+    { id: "dark_aura", name: "Dark Aura / Phonk", badge: "Hard Edit", summary: "Raw hook, then moody dark grade, vignette, bass-shake & heavy flash hits on every beat.", default_clip_vol: 20, default_music_vol: 90, default_hook_music_vol: 14 },
+    { id: "square_cinema", name: "Square Cinema 1:1", badge: "Anime Edit", summary: "1:1 square on pure black canvas, cold silver-cyan CC, sharp line-art, soft speech bed & beat-synced velocity drop.", default_clip_vol: 0, default_music_vol: 100, default_hook_music_vol: 14 },
+    { id: "hopecore_cinema", name: "Hopecore Cinema", badge: "Emotional", summary: "Tall full-screen framing, warm golden halation glow, whisper-soft music under speech & loud clean-cut drop montage.", default_clip_vol: 0, default_music_vol: 115, default_hook_music_vol: 14 },
+    { id: "clean_punch", name: "Clean Punch", badge: "Brand Safe", summary: "Zero flash — crisp beat-synced zoom punches & subtle color pop after the hook.", default_clip_vol: 45, default_music_vol: 75, default_hook_music_vol: 14 },
+  ];
+
+  let _miniEditPresetsCache = [...DEFAULT_MINI_EDIT_PRESETS];
+  let _miniEditSuggestedDrop = 4.0;
+  let _miniEditClipDuration = 30.0;
+  let _studioRenderSongDrop = null;
+  let _studioRenderSuggestedDrop = 4.0;
+  let _audioIgTracks = [];
+  let _audioIgSelected = null;
+
+  function isNoisyTrack(t) {
+    if (!t) return false;
+    const cat = String(t.category || t.source || t.tag || "").toLowerCase();
+    const title = String(t.title || t.name || t.filename || "").toLowerCase();
+    return Boolean(t.noisy || t.campaign_id || cat.includes("noisy") || title.includes("[noisy]"));
+  }
+
+  function sortMusicTracksForEdit(tracks) {
+    return [...(Array.isArray(tracks) ? tracks : [])].sort((a, b) => {
+      const rank = (t) => (isNoisyTrack(t) ? 0 : (!t.builtin ? 1 : 2));
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      const la = String(a.title || a.name || a.filename || a.id || "").toLowerCase();
+      const lb = String(b.title || b.name || b.filename || b.id || "").toLowerCase();
+      return la.localeCompare(lb);
+    });
+  }
+
+  function formatMusicTrackLabel(t) {
+    const base = t.title || t.name || t.filename || t.id || "Track";
+    const prefix = isNoisyTrack(t) ? "★ Noisy · " : (t.builtin ? "Built-in · " : "My Upload · ");
+    const dur = typeof t.duration === "number" && t.duration > 0 ? ` (${fmtDur(t.duration)})` : "";
+    return `${prefix}${base}${dur}`;
+  }
+
+  function renderTrackSelectOptions(tracks, includeOriginalOnly = true) {
+    const sorted = sortMusicTracksForEdit(tracks);
+    const opts = [];
+    if (includeOriginalOnly) {
+      opts.push(`<option value="">Original Audio Only (No Song Drop)</option>`);
+    }
+    if (!sorted.length && !includeOriginalOnly) {
+      opts.push(`<option value="">No music tracks — upload in Music Library first</option>`);
+    }
+    for (const t of sorted) {
+      opts.push(`<option value="${esc(t.id)}">${esc(formatMusicTrackLabel(t))}</option>`);
+    }
+    return opts.join("");
+  }
+
+  function populateMiniEditStyleSelect(sel, presets, selectedId) {
+    if (!sel) return;
+    const list = Array.isArray(presets) && presets.length ? presets : _miniEditPresetsCache;
+    sel.innerHTML = list.map((p) => {
+      const id = p.id || p.key || p.name;
+      const lbl = p.name || p.label || id;
+      const badge = p.badge ? ` (${p.badge})` : "";
+      return `<option value="${esc(id)}">${esc(lbl + badge)}</option>`;
+    }).join("");
+    if (selectedId && list.some((p) => (p.id || p.key) === selectedId)) {
+      sel.value = selectedId;
+    }
+  }
+
+  async function ensureMusicTracksLoaded() {
+    try {
+      const res = await apiFetch("/api/music-library?builtin=1");
+      state.musicTracks = Array.isArray(res.tracks) ? res.tracks : [];
+    } catch {}
+    return state.musicTracks || [];
+  }
+
+  async function ensureMiniEditPresets() {
     try {
       const res = await apiFetch("/api/mini-edit/presets");
-      const list = Array.isArray(res.presets) ? res.presets : [];
-      if (list.length) {
-        sel.innerHTML = list.map((p) => `<option value="${esc(p.id || p.key || p.name)}">${esc(p.label || p.name || p.id)}</option>`).join("");
-        _miniEditPresetsLoaded = true;
+      if (Array.isArray(res.presets) && res.presets.length) {
+        _miniEditPresetsCache = res.presets;
       }
     } catch {}
+    return _miniEditPresetsCache;
+  }
+
+  function syncMiniEditStyleDesc(applyDefaultVols = false) {
+    const id = $("me-style-select")?.value || "beat_drop";
+    const meta = _miniEditPresetsCache.find((p) => p.id === id) || _miniEditPresetsCache[0];
+    if ($("me-style-desc")) $("me-style-desc").textContent = meta?.summary || "";
+    if (applyDefaultVols && meta) {
+      if (typeof meta.default_hook_music_vol === "number" && $("me-hook-music-vol")) {
+        $("me-hook-music-vol").value = String(meta.default_hook_music_vol);
+        $("me-hook-music-vol-val").textContent = `${meta.default_hook_music_vol}%`;
+      }
+      if (typeof meta.default_music_vol === "number" && $("me-edit-music-vol")) {
+        $("me-edit-music-vol").value = String(meta.default_music_vol);
+        $("me-edit-music-vol-val").textContent = `${meta.default_music_vol}%`;
+      }
+      if (typeof meta.default_clip_vol === "number" && $("me-edit-clip-vol")) {
+        $("me-edit-clip-vol").value = String(meta.default_clip_vol);
+        $("me-edit-clip-vol-val").textContent = `${meta.default_clip_vol}%`;
+      }
+    }
+  }
+
+  function setMiniEditDropVal(sec) {
+    const maxSec = Math.max(2, _miniEditClipDuration - 0.5);
+    const clamped = Math.max(1.0, Math.min(maxSec, Number(sec) || 4.0));
+    const rounded = Math.round(clamped * 10) / 10;
+    if ($("me-drop-range")) $("me-drop-range").value = String(rounded);
+    if ($("me-drop-time")) $("me-drop-time").value = rounded.toFixed(1);
+    if ($("me-drop-val")) $("me-drop-val").textContent = `${rounded.toFixed(1)}s`;
+  }
+
+  async function refreshMiniEditSongInfo(trackId, preserveOffset = false) {
+    const box = $("me-song-controls");
+    if (!trackId) {
+      if (box) box.hidden = true;
+      if ($("me-song-bpm")) $("me-song-bpm").textContent = "";
+      return;
+    }
+    if (box) box.hidden = false;
+    if ($("me-song-bpm")) $("me-song-bpm").textContent = "· detecting beat…";
+    try {
+      const res = await apiFetch(`/api/mini-edit/presets?track_id=${encodeURIComponent(trackId)}`);
+      if (res.song) {
+        if (!preserveOffset && typeof res.song.song_drop_sec === "number") {
+          $("me-song-drop").value = Number(res.song.song_drop_sec).toFixed(1);
+        }
+        const bpmStr = res.song.bpm ? `· ~${Math.round(res.song.bpm)} BPM` : "";
+        if ($("me-song-bpm")) $("me-song-bpm").textContent = bpmStr;
+      } else if ($("me-song-bpm")) {
+        $("me-song-bpm").textContent = "";
+      }
+    } catch {
+      if ($("me-song-bpm")) $("me-song-bpm").textContent = "";
+    }
+  }
+
+  async function openMiniEditModal(clipId) {
+    const c = (state.appState?.clips || []).find((x) => x.id === clipId);
+    if (!c) return;
+    $("me-clip-id").value = c.id;
+    $("me-clip-title").textContent = c.metadata?.youtube_title || c.filename || "Clip";
+    $("me-analyze-badge").textContent = "Analyzing hook…";
+    $("me-analyze-badge").className = "tag-pill warn";
+    $("me-drop-reason").textContent = "";
+    $("me-status-text").hidden = true;
+    $("me-error").hidden = true;
+    $("me-revert-btn").hidden = true;
+    $("me-apply-btn").disabled = false;
+
+    const cur = c.mini_edit && typeof c.mini_edit === "object" ? c.mini_edit : null;
+    populateMiniEditStyleSelect($("me-style-select"), _miniEditPresetsCache, cur?.style || "beat_drop");
+    syncMiniEditStyleDesc(false);
+
+    const initDur = Math.max(4, Number(c.info?.duration || 20));
+    _miniEditClipDuration = initDur;
+    $("me-drop-range").max = String(Math.max(2, Math.round((initDur - 0.5) * 10) / 10));
+    $("me-drop-time").max = String(Math.max(2, Math.round((initDur - 0.5) * 10) / 10));
+    setMiniEditDropVal(typeof cur?.drop_time === "number" ? cur.drop_time : Math.min(4.0, initDur * 0.35));
+
+    const hVol = typeof cur?.hook_music_volume === "number" ? cur.hook_music_volume : 14;
+    const mVol = typeof cur?.edit_music_volume === "number" ? cur.edit_music_volume : 90;
+    const cVol = typeof cur?.edit_clip_volume === "number" ? cur.edit_clip_volume : 35;
+    $("me-hook-music-vol").value = String(hVol);
+    $("me-hook-music-vol-val").textContent = `${hVol}%`;
+    $("me-edit-music-vol").value = String(mVol);
+    $("me-edit-music-vol-val").textContent = `${mVol}%`;
+    $("me-edit-clip-vol").value = String(cVol);
+    $("me-edit-clip-vol-val").textContent = `${cVol}%`;
+    $("me-song-mode").value = cur?.song_mode === "drop_only" ? "drop_only" : "buildup";
+    $("me-song-drop").value = typeof cur?.song_drop_sec === "number" ? Number(cur.song_drop_sec).toFixed(1) : "0";
+    $("me-isolate-vocals").checked = cur?.isolate_vocals !== false;
+    $("me-impact-text").value = cur?.impact_text || "";
+    $("me-hook-caption").value = cur?.hook_caption || "";
+    $("me-hook-caption-dur").value = typeof cur?.hook_caption_duration === "number" ? String(cur.hook_caption_duration) : "6";
+    $("me-song-controls").hidden = !cur?.track_id;
+
+    $("modal-miniedit").showModal();
+
+    try {
+      const [anRes, tracks] = await Promise.all([
+        apiFetch(`/api/clips/${c.id}/mini-edit/analyze${cur?.track_id ? `?track_id=${encodeURIComponent(cur.track_id)}` : ""}`),
+        ensureMusicTracksLoaded(),
+      ]);
+      if (Array.isArray(anRes.presets) && anRes.presets.length) {
+        _miniEditPresetsCache = anRes.presets;
+        populateMiniEditStyleSelect($("me-style-select"), _miniEditPresetsCache, (anRes.current?.style || cur?.style || "beat_drop"));
+        syncMiniEditStyleDesc(false);
+      }
+      if (typeof anRes.duration === "number" && anRes.duration > 2) {
+        _miniEditClipDuration = anRes.duration;
+        const maxDrop = Math.max(2, Math.round((anRes.duration - 0.5) * 10) / 10);
+        $("me-drop-range").max = String(maxDrop);
+        $("me-drop-time").max = String(maxDrop);
+      }
+      _miniEditSuggestedDrop = typeof anRes.suggested_drop_time === "number" ? anRes.suggested_drop_time : 4.0;
+      $("me-drop-auto-val").textContent = `${_miniEditSuggestedDrop.toFixed(1)}s`;
+      $("me-drop-reason").textContent = anRes.drop_reason || "";
+      if (typeof anRes.current?.drop_time === "number") {
+        setMiniEditDropVal(anRes.current.drop_time);
+      } else {
+        setMiniEditDropVal(_miniEditSuggestedDrop);
+      }
+      $("me-revert-btn").hidden = !anRes.can_revert;
+      $("me-analyze-badge").textContent = anRes.can_revert ? "Mini-Edit Active · Revert Available" : `Hook Ready · ${fmtDur(_miniEditClipDuration)}`;
+      $("me-analyze-badge").className = "tag-pill ready";
+
+      $("me-track-select").innerHTML = renderTrackSelectOptions(tracks, true);
+      const activeTrack = anRes.current?.track_id || cur?.track_id || "";
+      $("me-track-select").value = activeTrack;
+      $("me-song-controls").hidden = !activeTrack;
+      if (anRes.song) {
+        if (typeof anRes.current?.song_drop_sec !== "number" && typeof anRes.song.song_drop_sec === "number") {
+          $("me-song-drop").value = Number(anRes.song.song_drop_sec).toFixed(1);
+        }
+        $("me-song-bpm").textContent = anRes.song.bpm ? `· ~${Math.round(anRes.song.bpm)} BPM` : "";
+      } else if (activeTrack) {
+        refreshMiniEditSongInfo(activeTrack, typeof anRes.current?.song_drop_sec === "number");
+      }
+    } catch (err) {
+      $("me-analyze-badge").textContent = "Analysis warning";
+      $("me-analyze-badge").className = "tag-pill danger";
+      $("me-error").textContent = err.message || "Could not analyze clip";
+      $("me-error").hidden = false;
+    }
+  }
+
+  async function refreshStudioRenderSongInfo(trackId) {
+    const infoEl = $("sr-me-song-info");
+    if (!trackId) {
+      _studioRenderSongDrop = null;
+      if (infoEl) infoEl.textContent = "";
+      return;
+    }
+    if (infoEl) infoEl.textContent = "· detecting drop…";
+    try {
+      const res = await apiFetch(`/api/mini-edit/presets?track_id=${encodeURIComponent(trackId)}`);
+      if (res.song && typeof res.song.song_drop_sec === "number") {
+        _studioRenderSongDrop = Number(res.song.song_drop_sec);
+        const bpmTxt = res.song.bpm ? ` · ~${Math.round(res.song.bpm)} BPM` : "";
+        if (infoEl) infoEl.textContent = `· Drop @ ${_studioRenderSongDrop.toFixed(1)}s${bpmTxt}`;
+      } else {
+        _studioRenderSongDrop = null;
+        if (infoEl) infoEl.textContent = "";
+      }
+    } catch {
+      _studioRenderSongDrop = null;
+      if (infoEl) infoEl.textContent = "";
+    }
+  }
+
+  async function analyzeStudioRenderDrop() {
+    const sid = $("sr-source-id").value;
+    const mid = $("sr-moment-id").value;
+    const tid = $("sr-me-track")?.value || "";
+    if (!sid || !mid) return;
+    $("sr-me-drop-reason").textContent = "· analyzing hook…";
+    try {
+      const q = new URLSearchParams({ moment_id: mid });
+      if (tid) q.set("track_id", tid);
+      const res = await apiFetch(`/api/studio/${sid}/mini-edit/analyze?${q.toString()}`);
+      if (Array.isArray(res.presets) && res.presets.length) {
+        _miniEditPresetsCache = res.presets;
+        populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, $("sr-me-style").value || "beat_drop");
+      }
+      if (typeof res.suggested_drop_time === "number") {
+        _studioRenderSuggestedDrop = res.suggested_drop_time;
+        $("sr-me-drop").value = _studioRenderSuggestedDrop.toFixed(1);
+      }
+      $("sr-me-drop-reason").textContent = res.drop_reason ? `· ${res.drop_reason}` : "";
+      if (res.song && typeof res.song.song_drop_sec === "number") {
+        _studioRenderSongDrop = Number(res.song.song_drop_sec);
+        const bpmTxt = res.song.bpm ? ` · ~${Math.round(res.song.bpm)} BPM` : "";
+        $("sr-me-song-info").textContent = `· Drop @ ${_studioRenderSongDrop.toFixed(1)}s${bpmTxt}`;
+      }
+    } catch (err) {
+      $("sr-me-drop-reason").textContent = err.message ? `· ${err.message}` : "";
+    }
+  }
+
+  async function openStudioRenderModal(sourceId, momentId) {
+    const src = (state.studioState?.sources || []).find((s) => s.id === sourceId);
+    const m = (src?.moments || []).find((x) => x.id === momentId);
+    if (!src || !m) return;
+
+    $("sr-source-id").value = src.id;
+    $("sr-moment-id").value = m.id;
+    const dur = Math.max(0, Number(m.end || 0) - Number(m.start || 0));
+    $("sr-moment-summary").textContent = `${fmtDur(m.start)} – ${fmtDur(m.end)} (${dur.toFixed(1)}s) · ${m.on_screen_hook || m.hook || "Moment"}`;
+    $("sr-error").hidden = true;
+    $("sr-submit-btn").disabled = false;
+
+    const chosenStyle = $("studio-caption-style")?.value || localStorage.getItem("cutvelo_studio_caption_style") || "highlight_reveal";
+    const chosenDensity = $("studio-caption-density")?.value || localStorage.getItem("cutvelo_studio_caption_density") || "keywords";
+    const rawFraming = $("studio-framing-mode")?.value || localStorage.getItem("cutvelo_studio_framing_mode") || "auto";
+    const chosenFraming = rawFraming === "blended_full" ? "fit" : rawFraming;
+    const chosenReframe = $("studio-auto-reframe") ? $("studio-auto-reframe").checked : (localStorage.getItem("cutvelo_studio_auto_reframe") !== "0");
+    const chosenTrim = $("studio-trim-silence") ? $("studio-trim-silence").checked : (localStorage.getItem("cutvelo_studio_trim_silence") === "1");
+    const hasTranscript = Boolean(src.transcript_count || src.cues?.length);
+
+    $("sr-fps").value = String(m.fps || 60);
+    $("sr-framing").value = m.framing_mode || chosenFraming || "auto";
+    $("sr-cap-style").value = m.caption_style || chosenStyle;
+    $("sr-cap-density").value = chosenDensity;
+    $("sr-facecam").value = m.facecam_corner || "auto";
+    $("sr-captions").checked = hasTranscript;
+    $("sr-reframe").checked = chosenReframe;
+    $("sr-trim").checked = chosenTrim && hasTranscript;
+    $("sr-zoom").checked = false;
+    $("sr-autosend").checked = true;
+
+    const preMe = m.mini_edit && typeof m.mini_edit === "object" ? m.mini_edit : null;
+    $("sr-me-enabled").checked = Boolean(preMe?.enabled);
+    $("sr-me-fields").hidden = !Boolean(preMe?.enabled);
+    populateMiniEditStyleSelect($("sr-me-style"), _miniEditPresetsCache, preMe?.style || "beat_drop");
+    $("sr-me-capmode").value = preMe?.pure_no_captions ? "none" : (preMe?.hide_captions_after_drop === false ? "all" : "hook_only");
+    $("sr-me-drop").value = typeof preMe?.drop_time === "number" ? Number(preMe.drop_time).toFixed(1) : Math.min(4.0, Math.max(1.5, dur * 0.35)).toFixed(1);
+    $("sr-me-drop-reason").textContent = "";
+    $("sr-me-song-mode").value = preMe?.song_mode === "drop_only" ? "drop_only" : "buildup";
+    $("sr-me-song-info").textContent = "";
+    const srMVol = typeof preMe?.edit_music_volume === "number" ? preMe.edit_music_volume : 85;
+    const srCVol = typeof preMe?.edit_clip_volume === "number" ? preMe.edit_clip_volume : 35;
+    $("sr-me-mvol").value = String(srMVol);
+    $("sr-me-mvol-val").textContent = `${srMVol}%`;
+    $("sr-me-cvol").value = String(srCVol);
+    $("sr-me-cvol-val").textContent = `${srCVol}%`;
+    $("sr-me-impact").value = preMe?.impact_text || "";
+    _studioRenderSongDrop = typeof preMe?.song_drop_sec === "number" ? preMe.song_drop_sec : null;
+
+    $("modal-studio-render").showModal();
+
+    const [presets, tracks] = await Promise.all([ensureMiniEditPresets(), ensureMusicTracksLoaded()]);
+    populateMiniEditStyleSelect($("sr-me-style"), presets, preMe?.style || "beat_drop");
+    $("sr-me-track").innerHTML = renderTrackSelectOptions(tracks, true);
+    if (preMe?.track_id) $("sr-me-track").value = preMe.track_id;
+    if ($("sr-me-enabled").checked) {
+      analyzeStudioRenderDrop();
+    }
+  }
+
+  function openManualCutModal(sourceId, momentObj = null) {
+    const src = (state.studioState?.sources || []).find((s) => s.id === sourceId);
+    if (!src) return;
+    const srcDur = Number(src.info?.duration || 60);
+    $("mc-source-id").value = src.id;
+    $("mc-moment-id").value = momentObj?.id || "";
+    $("mc-heading").textContent = momentObj ? "✎ Edit Moment Cut" : "✂ Add Manual Cut";
+    $("mc-start").max = String(Math.max(1, Math.floor(srcDur)));
+    $("mc-end").max = String(Math.max(2, Math.ceil(srcDur)));
+    $("mc-start").value = momentObj ? Number(momentObj.start || 0).toFixed(1) : "0.0";
+    $("mc-end").value = momentObj ? Number(momentObj.end || 20).toFixed(1) : String(Math.min(25, Math.max(5, Math.round(srcDur))) .toFixed(1));
+    $("mc-hook").value = momentObj ? (momentObj.on_screen_hook || momentObj.hook || "") : "";
+    $("mc-crop-x").value = String(Math.round(Number(momentObj?.crop_x ?? 50)));
+    $("mc-error").hidden = true;
+    $("mc-save-btn").disabled = false;
+    $("modal-manual-cut").showModal();
   }
 
   function openEditModal(clipId) {
@@ -2036,10 +2392,54 @@
     $("edit-ig-title").value = c.metadata?.instagram_title || "";
     $("edit-tt-title").value = c.metadata?.tiktok_title || "";
     $("edit-error").hidden = true;
-    if ($("edit-miniedit-status")) $("edit-miniedit-status").hidden = true;
     renderEditThumbOptions(c);
-    loadMiniEditPresets();
     $("modal-edit").showModal();
+  }
+
+  function renderIgTrendingList() {
+    const listEl = $("audio-ig-list");
+    const noteEl = $("audio-ig-selected-note");
+    if (!listEl) return;
+    if (_audioIgSelected?.audio_id) {
+      noteEl.textContent = `Selected: ${_audioIgSelected.title || _audioIgSelected.audio_id}${_audioIgSelected.display_artist ? ` — ${_audioIgSelected.display_artist}` : ""}`;
+      noteEl.hidden = false;
+    } else {
+      noteEl.hidden = true;
+    }
+    if (!_audioIgTracks.length) {
+      listEl.innerHTML = `<span class="muted" style="font-size:12px">Click "Browse Live" to load trending Meta Instagram Reels sounds.</span>`;
+      return;
+    }
+    listEl.innerHTML = _audioIgTracks.map((t, idx) => {
+      const sel = _audioIgSelected?.audio_id && String(_audioIgSelected.audio_id) === String(t.audio_id);
+      return `<div class="account-row ${sel ? "active-acc" : ""}" style="padding:7px 10px">
+        <div style="min-width:0">
+          <div style="font-weight:700;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.title || t.audio_id || "Viral Sound")}</div>
+          <div class="muted" style="font-size:11px">${esc(t.display_artist || (t.audio_type === "original_sound" ? "Original Sound" : "Trending Audio"))}</div>
+        </div>
+        <button type="button" class="btn ${sel ? "btn-live" : "btn-secondary"} btn-xs" data-pick-ig-sound="${idx}">${sel ? "✓ Selected" : "Select"}</button>
+      </div>`;
+    }).join("");
+  }
+
+  async function loadIgTrendingSounds() {
+    const listEl = $("audio-ig-list");
+    const audioType = $("audio-ig-type")?.value || "music";
+    const q = ($("audio-ig-search")?.value || "").trim();
+    if (listEl) listEl.innerHTML = `<span class="muted" style="font-size:12px">Fetching live Instagram sounds…</span>`;
+    try {
+      const qs = new URLSearchParams({ audio_type: audioType });
+      if (q) qs.set("q", q);
+      const res = await apiFetch(`/api/instagram/trending-audio?${qs.toString()}`);
+      _audioIgTracks = Array.isArray(res.tracks) ? res.tracks : [];
+      if (!_audioIgTracks.length) {
+        listEl.innerHTML = `<span class="muted" style="font-size:12px">No matching Instagram sounds returned. Try a different search or Auto-Pick mode.</span>`;
+      } else {
+        renderIgTrendingList();
+      }
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<span class="error-text" style="font-size:12px">${esc(err.message || "Could not load Instagram sounds")}</span>`;
+    }
   }
 
   async function openAudioModal(clipId) {
@@ -2048,16 +2448,42 @@
     $("audio-clip-id").value = c.id;
     $("audio-clip-title").textContent = c.metadata?.youtube_title || c.filename || "";
     $("audio-remove-mix-btn").hidden = !c.background_music;
-    $("audio-ig-enabled").checked = Boolean(c.instagram_audio?.enabled);
     $("audio-error").hidden = true;
-    try {
-      const res = await apiFetch("/api/music-library?builtin=1");
-      state.musicTracks = res.tracks || [];
-      $("audio-track-select").innerHTML = state.musicTracks.length
-        ? state.musicTracks.map((t) => `<option value="${esc(t.id)}">${esc(t.name || t.filename || t.id)}</option>`).join("")
-        : `<option value="">No music tracks — upload in Music Library first</option>`;
-    } catch {}
+
+    const bm = c.background_music && typeof c.background_music === "object" ? c.background_music : null;
+    const cVol = typeof bm?.clip_volume === "number" ? bm.clip_volume : 100;
+    const mVol = typeof bm?.music_volume === "number" ? bm.music_volume : 20;
+    $("audio-clip-vol").value = String(cVol);
+    $("audio-clip-vol-val").textContent = `${cVol}%`;
+    $("audio-bg-vol").value = String(mVol);
+    $("audio-bg-vol-val").textContent = `${mVol}%`;
+    $("audio-duck").checked = bm ? bm.duck_under_speech !== false : true;
+
+    const ig = c.instagram_audio && typeof c.instagram_audio === "object" ? c.instagram_audio : {};
+    const igMode = ig.enabled ? (ig.mode === "selected" ? "selected" : "auto_trending") : "off";
+    const igVol = typeof ig.audio_volume === "number" ? ig.audio_volume : 15;
+    $("audio-ig-mode").value = igMode;
+    $("audio-ig-vol").value = String(Math.max(5, Math.min(35, igVol)));
+    $("audio-ig-vol-val").textContent = `${$("audio-ig-vol").value}%`;
+    $("audio-ig-type").value = ig.audio_type === "original_sound" ? "original_sound" : "music";
+    $("audio-ig-search").value = "";
+    $("audio-ig-browser").hidden = igMode !== "selected";
+    _audioIgTracks = [];
+    _audioIgSelected = ig.audio_id ? {
+      audio_id: ig.audio_id,
+      title: ig.title || "",
+      display_artist: ig.display_artist || "",
+      preview_url: ig.preview_url || "",
+      audio_type: ig.audio_type || "music",
+    } : null;
+    renderIgTrendingList();
+
     $("modal-audio").showModal();
+
+    const tracks = await ensureMusicTracksLoaded();
+    $("audio-track-select").innerHTML = renderTrackSelectOptions(tracks, false);
+    if (bm?.track_id) $("audio-track-select").value = bm.track_id;
+    if (igMode === "selected") loadIgTrendingSounds();
   }
 
   function openScheduleModal(clipId) {
@@ -2740,12 +3166,71 @@
       }
     });
 
-    // Audio Modal
+    // Audio Modal (1-to-1 iOS Parity: Native Mix Presets + Live Meta IG Viral Sounds Browser)
     $("audio-clip-vol").addEventListener("input", (e) => { $("audio-clip-vol-val").textContent = `${e.target.value}%`; });
     $("audio-bg-vol").addEventListener("input", (e) => { $("audio-bg-vol-val").textContent = `${e.target.value}%`; });
+    $("audio-ig-vol").addEventListener("input", (e) => { $("audio-ig-vol-val").textContent = `${e.target.value}%`; });
+    document.querySelectorAll("[data-audio-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.audioPreset;
+        const map = {
+          orig: [100, 0, true],
+          subtle: [100, 20, true],
+          balanced: [100, 50, true],
+          full: [100, 85, false],
+        };
+        const [cv, mv, dk] = map[p] || [100, 20, true];
+        $("audio-clip-vol").value = String(cv);
+        $("audio-clip-vol-val").textContent = `${cv}%`;
+        $("audio-bg-vol").value = String(mv);
+        $("audio-bg-vol-val").textContent = `${mv}%`;
+        $("audio-duck").checked = dk;
+      });
+    });
+    $("audio-ig-mode").addEventListener("change", (e) => {
+      const mode = e.target.value;
+      $("audio-ig-browser").hidden = mode !== "selected";
+      if (mode === "selected" && !_audioIgTracks.length) loadIgTrendingSounds();
+    });
+    $("audio-ig-type").addEventListener("change", () => loadIgTrendingSounds());
+    $("audio-ig-search-btn").addEventListener("click", () => loadIgTrendingSounds());
+    $("audio-ig-search").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); loadIgTrendingSounds(); }
+    });
+    $("audio-ig-list").addEventListener("click", (e) => {
+      const pick = e.target.closest("[data-pick-ig-sound]");
+      if (!pick) return;
+      const idx = Number(pick.dataset.pickIgSound);
+      const t = _audioIgTracks[idx];
+      if (!t) return;
+      _audioIgSelected = {
+        audio_id: t.audio_id,
+        title: t.title || "",
+        display_artist: t.display_artist || "",
+        preview_url: t.preview_url || "",
+        audio_type: t.audio_type || $("audio-ig-type").value || "music",
+      };
+      $("audio-ig-mode").value = "selected";
+      renderIgTrendingList();
+    });
     $("audio-apply-mix-btn").addEventListener("click", async () => {
       const id = $("audio-clip-id").value;
       const trackId = $("audio-track-select").value;
+      const musicVol = Number($("audio-bg-vol").value);
+      $("audio-error").hidden = true;
+      if (musicVol <= 0) {
+        $("audio-apply-mix-btn").disabled = true;
+        try {
+          await apiFetch(`/api/clips/${id}/music`, { method: "POST", body: { remove: true } });
+          toast("Restored 100% original clip audio");
+          $("modal-audio").close();
+          await refreshState();
+        } catch (err) {
+          $("audio-error").textContent = err.message;
+          $("audio-error").hidden = false;
+        } finally { $("audio-apply-mix-btn").disabled = false; }
+        return;
+      }
       if (!trackId) return toast("Select a music track first", true);
       $("audio-apply-mix-btn").disabled = true;
       try {
@@ -2754,15 +3239,17 @@
           body: {
             track_id: trackId,
             clip_volume: Number($("audio-clip-vol").value),
-            music_volume: Number($("audio-bg-vol").value),
+            music_volume: musicVol,
             duck_under_speech: $("audio-duck").checked,
           },
         });
         toast("Applied native audio mix");
         $("modal-audio").close();
         await refreshState();
-      } catch (err) { toast(err.message, true); }
-      finally { $("audio-apply-mix-btn").disabled = false; }
+      } catch (err) {
+        $("audio-error").textContent = err.message;
+        $("audio-error").hidden = false;
+      } finally { $("audio-apply-mix-btn").disabled = false; }
     });
     $("audio-remove-mix-btn").addEventListener("click", async () => {
       const id = $("audio-clip-id").value;
@@ -2775,11 +3262,238 @@
     });
     $("audio-save-ig-btn").addEventListener("click", async () => {
       const id = $("audio-clip-id").value;
+      const mode = $("audio-ig-mode").value;
+      $("audio-error").hidden = true;
+      let payload;
+      if (mode === "off") {
+        payload = { enabled: false, mode: "off" };
+      } else if (mode === "selected") {
+        if (!_audioIgSelected?.audio_id) {
+          $("audio-error").textContent = "Browse and select a live Instagram sound first, or switch mode to Auto-Pick.";
+          $("audio-error").hidden = false;
+          return;
+        }
+        payload = {
+          enabled: true,
+          mode: "selected",
+          audio_type: _audioIgSelected.audio_type || $("audio-ig-type").value || "music",
+          audio_id: _audioIgSelected.audio_id,
+          title: _audioIgSelected.title || "",
+          display_artist: _audioIgSelected.display_artist || "",
+          preview_url: _audioIgSelected.preview_url || "",
+          audio_volume: Number($("audio-ig-vol").value || 15),
+          video_volume: 100,
+        };
+      } else {
+        payload = {
+          enabled: true,
+          mode: "auto_trending",
+          audio_type: $("audio-ig-type").value || "music",
+          audio_volume: Number($("audio-ig-vol").value || 15),
+          video_volume: 100,
+        };
+      }
+      $("audio-save-ig-btn").disabled = true;
       try {
-        await apiFetch(`/api/clips/${id}/instagram-audio`, { method: "POST", body: { enabled: $("audio-ig-enabled").checked } });
+        await apiFetch(`/api/clips/${id}/instagram-audio`, { method: "POST", body: payload });
         toast("Saved Instagram audio setting");
         await refreshState();
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        $("audio-error").textContent = err.message;
+        $("audio-error").hidden = false;
+      } finally { $("audio-save-ig-btn").disabled = false; }
+    });
+
+    // Full iOS-Parity Mini-Edit Studio Modal (Library Clips)
+    $("me-style-select")?.addEventListener("change", () => syncMiniEditStyleDesc(true));
+    $("me-drop-range")?.addEventListener("input", (e) => setMiniEditDropVal(e.target.value));
+    $("me-drop-time")?.addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      if (Number.isFinite(v)) {
+        if ($("me-drop-range")) $("me-drop-range").value = String(v);
+        if ($("me-drop-val")) $("me-drop-val").textContent = `${v.toFixed(1)}s`;
+      }
+    });
+    $("me-drop-auto-btn")?.addEventListener("click", () => setMiniEditDropVal(_miniEditSuggestedDrop));
+    document.querySelectorAll("[data-me-nudge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cur = Number($("me-drop-time").value || _miniEditSuggestedDrop || 4.0);
+        setMiniEditDropVal(cur + Number(btn.dataset.meNudge || 0));
+      });
+    });
+    $("me-track-select")?.addEventListener("change", (e) => refreshMiniEditSongInfo(e.target.value, false));
+    $("me-hook-music-vol")?.addEventListener("input", (e) => { $("me-hook-music-vol-val").textContent = `${e.target.value}%`; });
+    $("me-edit-music-vol")?.addEventListener("input", (e) => { $("me-edit-music-vol-val").textContent = `${e.target.value}%`; });
+    $("me-edit-clip-vol")?.addEventListener("input", (e) => { $("me-edit-clip-vol-val").textContent = `${e.target.value}%`; });
+    document.querySelectorAll("[data-me-impact]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if ($("me-impact-text")) $("me-impact-text").value = btn.dataset.meImpact || "";
+      });
+    });
+    $("me-revert-btn")?.addEventListener("click", async () => {
+      const id = $("me-clip-id").value;
+      if (!id) return;
+      $("me-revert-btn").disabled = true;
+      $("me-error").hidden = true;
+      try {
+        await apiFetch(`/api/clips/${id}/mini-edit`, { method: "POST", body: { remove: true } });
+        toast("Reverted clip to original video!");
+        $("modal-miniedit").close();
+        await refreshState();
+      } catch (err) {
+        $("me-error").textContent = err.message || "Could not revert clip";
+        $("me-error").hidden = false;
+      } finally { $("me-revert-btn").disabled = false; }
+    });
+    $("miniedit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("me-clip-id").value;
+      if (!id) return;
+      const trackId = $("me-track-select").value || null;
+      const dropVal = Number($("me-drop-time").value);
+      const songDropRaw = $("me-song-drop").value;
+      const hookCap = ($("me-hook-caption").value || "").trim();
+      const hookCapDur = Number($("me-hook-caption-dur").value || 6);
+      const body = {
+        style: $("me-style-select").value || "beat_drop",
+        drop_time: Number.isFinite(dropVal) ? dropVal : undefined,
+        track_id: trackId,
+        song_drop_sec: trackId && songDropRaw !== "" && Number.isFinite(Number(songDropRaw)) ? Number(songDropRaw) : undefined,
+        song_mode: $("me-song-mode").value === "drop_only" ? "drop_only" : "buildup",
+        hook_music_volume: Number($("me-hook-music-vol").value),
+        edit_music_volume: Number($("me-edit-music-vol").value),
+        edit_clip_volume: Number($("me-edit-clip-vol").value),
+        isolate_vocals: $("me-isolate-vocals").checked,
+        impact_text: ($("me-impact-text").value || "").trim(),
+        hook_caption: hookCap,
+        hook_caption_duration: hookCap ? hookCapDur : undefined,
+      };
+      $("me-apply-btn").disabled = true;
+      $("me-error").hidden = true;
+      $("me-status-text").textContent = "Rendering Hook → Beat-Drop Mini-Edit on engine…";
+      $("me-status-text").hidden = false;
+      try {
+        await apiFetch(`/api/clips/${id}/mini-edit`, { method: "POST", body });
+        toast("⚡ Mini-Edit applied — clip updated in Library!");
+        $("modal-miniedit").close();
+        await refreshState();
+      } catch (err) {
+        $("me-error").textContent = err.message || "Mini-Edit failed";
+        $("me-error").hidden = false;
+        $("me-status-text").hidden = true;
+      } finally { $("me-apply-btn").disabled = false; }
+    });
+
+    // Full iOS-Parity Studio Render Customizer Modal
+    $("sr-me-enabled")?.addEventListener("change", (e) => {
+      const on = e.target.checked;
+      $("sr-me-fields").hidden = !on;
+      if (on) analyzeStudioRenderDrop();
+    });
+    $("sr-me-auto-btn")?.addEventListener("click", () => analyzeStudioRenderDrop());
+    document.querySelectorAll("[data-sr-nudge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cur = Number($("sr-me-drop").value || _studioRenderSuggestedDrop || 4.0);
+        const next = Math.max(1.0, Math.round((cur + Number(btn.dataset.srNudge || 0)) * 10) / 10);
+        $("sr-me-drop").value = next.toFixed(1);
+      });
+    });
+    $("sr-me-track")?.addEventListener("change", (e) => refreshStudioRenderSongInfo(e.target.value));
+    $("sr-me-mvol")?.addEventListener("input", (e) => { $("sr-me-mvol-val").textContent = `${e.target.value}%`; });
+    $("sr-me-cvol")?.addEventListener("input", (e) => { $("sr-me-cvol-val").textContent = `${e.target.value}%`; });
+    $("studio-render-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const sid = $("sr-source-id").value;
+      const mid = $("sr-moment-id").value;
+      if (!sid || !mid) return;
+      const src = (state.studioState?.sources || []).find((s) => s.id === sid);
+      const m = (src?.moments || []).find((x) => x.id === mid);
+      if (!src || !m) return;
+      const hasTranscript = Boolean(src.transcript_count || src.cues?.length);
+
+      const meOn = $("sr-me-enabled").checked;
+      const capMode = $("sr-me-capmode").value || "hook_only";
+      const payload = {
+        moment_id: mid,
+        editorial_review: true,
+        captions: $("sr-captions").checked && hasTranscript,
+        caption_style: $("sr-cap-style").value || "highlight_reveal",
+        caption_density: $("sr-cap-density").value || "keywords",
+        explicit_caption_style: true,
+        framing_mode: $("sr-framing").value || "auto",
+        fps: Number($("sr-fps").value || 60),
+        zoom_cuts: $("sr-zoom").checked,
+        auto_reframe: $("sr-reframe").checked,
+        facecam_corner: $("sr-facecam").value || "auto",
+        trim_silence: $("sr-trim").checked && hasTranscript,
+        auto_send_to_library: $("sr-autosend").checked,
+      };
+      if (meOn) {
+        const dropNum = Number($("sr-me-drop").value);
+        const trackId = $("sr-me-track").value || null;
+        payload.mini_edit = {
+          enabled: true,
+          style: $("sr-me-style").value || "beat_drop",
+          drop_time: Number.isFinite(dropNum) ? dropNum : undefined,
+          track_id: trackId,
+          song_drop_sec: trackId && typeof _studioRenderSongDrop === "number" ? _studioRenderSongDrop : undefined,
+          song_mode: $("sr-me-song-mode").value === "drop_only" ? "drop_only" : "buildup",
+          edit_music_volume: Number($("sr-me-mvol").value || 85),
+          edit_clip_volume: Number($("sr-me-cvol").value || 35),
+          hide_captions_after_drop: capMode === "hook_only",
+          pure_no_captions: capMode === "none",
+          impact_text: ($("sr-me-impact").value || "").trim(),
+        };
+      }
+
+      $("sr-submit-btn").disabled = true;
+      $("sr-error").hidden = true;
+      try {
+        if (m.feedback !== "keep") {
+          await apiFetch(`/api/studio/${sid}/moments`, { method: "POST", body: { ...m, feedback: "keep" } });
+        }
+        await apiFetch(`/api/studio/${sid}/render`, { method: "POST", body: payload });
+        toast(meOn ? "⚡ Custom Render + Mini-Edit started!" : "🎬 Custom Vertical Render started!");
+        $("modal-studio-render").close();
+        await loadAndRenderStudio();
+      } catch (err) {
+        $("sr-error").textContent = err.message || "Could not start render";
+        $("sr-error").hidden = false;
+      } finally { $("sr-submit-btn").disabled = false; }
+    });
+
+    // Add / Edit Manual Cut Modal (1-to-1 iOS Studio)
+    $("manual-cut-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const sid = $("mc-source-id").value;
+      const mid = $("mc-moment-id").value || "";
+      const start = Number($("mc-start").value);
+      const end = Number($("mc-end").value);
+      const hook = ($("mc-hook").value || "").trim();
+      const cropX = Math.max(0, Math.min(100, Number($("mc-crop-x").value || 50)));
+      $("mc-error").hidden = true;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start + 0.5) {
+        $("mc-error").textContent = "End time must be at least 0.5s after start time.";
+        $("mc-error").hidden = false;
+        return;
+      }
+      if (!hook) {
+        $("mc-error").textContent = "Enter a punchy hook / title for this cut.";
+        $("mc-error").hidden = false;
+        return;
+      }
+      const body = { start, end, hook, on_screen_hook: hook, crop_x: cropX, feedback: "keep" };
+      if (mid) body.id = mid;
+      $("mc-save-btn").disabled = true;
+      try {
+        await apiFetch(`/api/studio/${sid}/moments`, { method: "POST", body });
+        toast(mid ? "Moment cut updated!" : "Manual cut added & kept!");
+        $("modal-manual-cut").close();
+        await loadAndRenderStudio(true);
+      } catch (err) {
+        $("mc-error").textContent = err.message || "Could not save cut";
+        $("mc-error").hidden = false;
+      } finally { $("mc-save-btn").disabled = false; }
     });
 
     // Schedule Modal
@@ -2934,6 +3648,9 @@
 
       const editBtn = e.target.closest("[data-edit-clip]");
       if (editBtn) { openEditModal(editBtn.dataset.editClip); return; }
+
+      const miniBtn = e.target.closest("[data-miniedit-clip]");
+      if (miniBtn) { openMiniEditModal(miniBtn.dataset.minieditClip); return; }
 
       const audBtn = e.target.closest("[data-audio-clip]");
       if (audBtn) { openAudioModal(audBtn.dataset.audioClip); return; }
@@ -3206,6 +3923,26 @@
         return;
       }
 
+      const addMcBtn = e.target.closest("[data-add-manual-cut]");
+      if (addMcBtn) {
+        openManualCutModal(addMcBtn.dataset.addManualCut, null);
+        return;
+      }
+
+      const custBtn = e.target.closest("[data-customize-moment]");
+      if (custBtn && state.selectedSourceId) {
+        openStudioRenderModal(state.selectedSourceId, custBtn.dataset.customizeMoment);
+        return;
+      }
+
+      const editMomBtn = e.target.closest("[data-edit-moment]");
+      if (editMomBtn && state.selectedSourceId) {
+        const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+        const m = (src?.moments || []).find((x) => x.id === editMomBtn.dataset.editMoment);
+        if (m) openManualCutModal(state.selectedSourceId, m);
+        return;
+      }
+
       const rendBtn = e.target.closest("[data-render-moment]");
       if (rendBtn && state.selectedSourceId) {
         const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
@@ -3247,7 +3984,10 @@
       const sendEx = e.target.closest("[data-send-export]");
       if (sendEx && state.selectedSourceId) {
         try {
-          await apiFetch(`/api/studio/${state.selectedSourceId}/exports/${sendEx.dataset.sendExport}/crop/send`, { method: "POST", body: {} });
+          const src = (state.studioState?.sources || []).find((s) => s.id === state.selectedSourceId);
+          const ex = (src?.exports || []).find((x) => x.id === sendEx.dataset.sendExport);
+          const prefVar = (ex?.variants && ex.variants[0]) || "crop";
+          await apiFetch(`/api/studio/${state.selectedSourceId}/exports/${sendEx.dataset.sendExport}/${encodeURIComponent(prefVar)}/send`, { method: "POST", body: {} });
           toast("Sent vertical clip to Library!");
           await refreshState();
           await loadAndRenderStudio(true);
@@ -4244,47 +4984,11 @@
       }
     });
 
-    $("edit-miniedit-analyze-btn")?.addEventListener("click", async () => {
+    $("edit-open-miniedit-btn")?.addEventListener("click", () => {
       const id = $("edit-clip-id")?.value;
-      const st = $("edit-miniedit-status");
       if (!id) return;
-      const btn = $("edit-miniedit-analyze-btn");
-      btn.disabled = true;
-      try {
-        const res = await apiFetch(`/api/clips/${id}/mini-edit/analyze`);
-        if (st) {
-          const rec = res.recommended_preset || res.preset || "";
-          if (rec && $("edit-miniedit-preset")) $("edit-miniedit-preset").value = rec;
-          st.textContent = res.summary || res.reason || (rec ? `Recommended preset: ${rec}` : "Analysis complete.");
-          st.hidden = false;
-        }
-        toast("Mini-Edit analysis ready!");
-      } catch (err) {
-        toast(err.message || "Mini-Edit analysis failed", true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    $("edit-miniedit-apply-btn")?.addEventListener("click", async () => {
-      const id = $("edit-clip-id")?.value;
-      const preset = $("edit-miniedit-preset")?.value || "";
-      const st = $("edit-miniedit-status");
-      if (!id) return;
-      const btn = $("edit-miniedit-apply-btn");
-      btn.disabled = true;
-      if (st) { st.textContent = "Applying Pro Mini-Edit polish on CutVelo Cloud…"; st.hidden = false; }
-      try {
-        await apiFetch(`/api/clips/${id}/mini-edit`, { method: "POST", body: { preset } });
-        toast("Pro Mini-Edit applied!");
-        if (st) st.textContent = "Pro Mini-Edit complete — video updated!";
-        await refreshState(true);
-      } catch (err) {
-        toast(err.message || "Mini-Edit failed", true);
-        if (st) st.textContent = err.message || "Mini-Edit failed";
-      } finally {
-        btn.disabled = false;
-      }
+      $("modal-edit")?.close();
+      openMiniEditModal(id);
     });
 
     $("studio-detail-body")?.addEventListener("click", async (e) => {

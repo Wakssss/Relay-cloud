@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/desktop.css?v=20261229d">
   <script src="/static/legal_terms.js?v=20261229d" defer></script>
   <script src="/static/onboarding.js?v=20261229d" defer></script>
-  <script src="/static/desktop.js?v=20270101b" defer></script>
+  <script src="/static/desktop.js?v=20270102a" defer></script>
 </head>
 <body>
 
@@ -846,16 +846,12 @@
 
             <div class="mini-edit-box">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                <strong style="font-size:12.5px">⚡ Pro Mini-Edit Polish</strong>
-                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                  <select id="edit-miniedit-preset" class="field-select" style="width:auto;padding:5px 9px;font-size:12px">
-                    <option value="">Loading presets…</option>
-                  </select>
-                  <button type="button" id="edit-miniedit-analyze-btn" class="btn btn-ghost btn-xs">Analyze</button>
-                  <button type="button" id="edit-miniedit-apply-btn" class="btn btn-secondary btn-xs">Apply Mini-Edit</button>
+                <div>
+                  <strong style="font-size:12.5px">⚡ Hook → Beat-Drop Mini-Edit Studio</strong>
+                  <div class="muted" style="font-size:11.5px">Full styles, auto drop-time, Noisy/Music song sync, volume sliders &amp; impact text.</div>
                 </div>
+                <button type="button" id="edit-open-miniedit-btn" class="btn btn-primary btn-xs">⚡ Open Mini-Edit Studio</button>
               </div>
-              <p id="edit-miniedit-status" class="muted" style="font-size:11.5px;margin:6px 0 0" hidden></p>
             </div>
           </div>
         </div>
@@ -868,11 +864,307 @@
     </form>
   </dialog>
 
-  <!-- Clip Audio Modal (Matches iOS Default Native Mix + Optional Meta IG Sound) -->
-  <dialog id="modal-audio" class="modal">
+  <!-- Full iOS-Parity Mini-Edit Studio Modal (Library Clips) -->
+  <dialog id="modal-miniedit" class="modal modal-wide">
+    <form id="miniedit-form">
+      <div class="modal-header">
+        <h2>⚡ Hook → Beat-Drop Mini-Edit Studio</h2>
+        <button type="button" class="modal-close" data-close="modal-miniedit" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body" style="display:grid;gap:14px">
+        <input type="hidden" id="me-clip-id">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong id="me-clip-title" style="font-size:13.5px"></strong>
+          <span id="me-analyze-badge" class="tag-pill ready">Analyzing hook…</span>
+        </div>
+
+        <div class="panel-card" style="background:var(--surface-alt);margin:0">
+          <label class="field-label" for="me-style-select">1. Mini-Edit Style Preset</label>
+          <select id="me-style-select" class="field-select"></select>
+          <p id="me-style-desc" class="muted" style="font-size:12px;margin:6px 0 0"></p>
+        </div>
+
+        <div class="panel-card" style="background:var(--surface-alt);margin:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <label class="field-label" for="me-drop-time" style="margin:0">2. Beat-Drop Timestamp (<span id="me-drop-val">4.0s</span>)</label>
+            <button type="button" id="me-drop-auto-btn" class="btn btn-ghost btn-xs">✨ Auto (<span id="me-drop-auto-val">4.0s</span>)</button>
+          </div>
+          <input id="me-drop-range" type="range" min="1" max="30" step="0.1" value="4.0" style="width:100%">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
+            <input id="me-drop-time" class="field-input" type="number" min="1" max="120" step="0.1" value="4.0" style="width:92px">
+            <button type="button" class="btn btn-secondary btn-xs" data-me-nudge="-0.5">-0.5s</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-me-nudge="-0.1">-0.1s</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-me-nudge="0.1">+0.1s</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-me-nudge="0.5">+0.5s</button>
+            <span id="me-drop-reason" class="muted" style="font-size:11.5px;flex:1;min-width:160px"></span>
+          </div>
+        </div>
+
+        <div class="panel-card" style="background:var(--surface-alt);margin:0">
+          <label class="field-label" for="me-track-select">3. Song Drop (Noisy Songs &amp; Music Library)</label>
+          <select id="me-track-select" class="field-select"></select>
+          <div id="me-song-controls" style="margin-top:10px;display:grid;gap:10px" hidden>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="me-song-drop">Song Drop Offset (sec) <span id="me-song-bpm" class="muted"></span></label>
+                <input id="me-song-drop" class="field-input" type="number" min="0" step="0.1" value="0">
+              </div>
+              <div>
+                <label class="field-label" for="me-song-mode">Song Entry Mode</label>
+                <select id="me-song-mode" class="field-select">
+                  <option value="buildup">Build-Up into Drop (soft under hook → loud at drop)</option>
+                  <option value="drop_only">Drop Only (silent hook → hits hard at drop)</option>
+                </select>
+              </div>
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="me-hook-music-vol">Hook Music Vol (<span id="me-hook-music-vol-val">14%</span>)</label>
+                <input id="me-hook-music-vol" type="range" min="0" max="60" step="1" value="14" style="width:100%">
+              </div>
+              <div>
+                <label class="field-label" for="me-edit-music-vol">Post-Drop Music Vol (<span id="me-edit-music-vol-val">90%</span>)</label>
+                <input id="me-edit-music-vol" type="range" min="10" max="130" step="5" value="90" style="width:100%">
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:10px">
+            <label class="field-label" for="me-edit-clip-vol">Post-Drop Original Clip Vol (<span id="me-edit-clip-vol-val">35%</span>)</label>
+            <input id="me-edit-clip-vol" type="range" min="0" max="100" step="5" value="35" style="width:100%">
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-top:8px;cursor:pointer">
+            <input type="checkbox" id="me-isolate-vocals" checked> Isolate vocals cleanly under hook music
+          </label>
+        </div>
+
+        <div class="panel-card" style="background:var(--surface-alt);margin:0">
+          <div class="two-col">
+            <div>
+              <label class="field-label" for="me-impact-text">4. Drop Impact Text (optional)</label>
+              <input id="me-impact-text" class="field-input" maxlength="32" placeholder="e.g. WAIT FOR IT, COOKED…">
+              <div class="pill-group" style="margin-top:6px">
+                <button type="button" class="btn btn-ghost btn-xs" data-me-impact="">None</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-me-impact="WAIT FOR IT">WAIT FOR IT</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-me-impact="HOLD UP">HOLD UP</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-me-impact="COOKED">COOKED</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-me-impact="NAH WHAT">NAH WHAT</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="me-hook-caption">Hook Caption Overlay (optional)</label>
+              <input id="me-hook-caption" class="field-input" maxlength="120" placeholder="Optional intro line during hook">
+              <label class="field-label" for="me-hook-caption-dur" style="margin-top:6px">Hook Caption Duration (sec)</label>
+              <input id="me-hook-caption-dur" class="field-input" type="number" min="1" max="15" step="0.5" value="6">
+            </div>
+          </div>
+        </div>
+
+        <p id="me-status-text" class="muted" style="font-size:12px;margin:0" hidden></p>
+        <p id="me-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between">
+        <button type="button" id="me-revert-btn" class="btn btn-danger btn-sm" hidden>↩ Revert to Original</button>
+        <div style="display:flex;gap:8px;margin-left:auto">
+          <button type="button" class="btn btn-ghost" data-close="modal-miniedit">Close</button>
+          <button type="submit" id="me-apply-btn" class="btn btn-primary">⚡ Apply Mini-Edit</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Full iOS-Parity Studio Render Customizer Modal -->
+  <dialog id="modal-studio-render" class="modal modal-wide">
+    <form id="studio-render-form">
+      <div class="modal-header">
+        <h2>🎬 Render Vertical Short (Full iOS Controls)</h2>
+        <button type="button" class="modal-close" data-close="modal-studio-render" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body" style="display:grid;gap:12px">
+        <input type="hidden" id="sr-source-id">
+        <input type="hidden" id="sr-moment-id">
+        <p id="sr-moment-summary" class="muted" style="font-size:12.5px;margin:0"></p>
+
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="sr-fps">Frame Rate</label>
+            <select id="sr-fps" class="field-select">
+              <option value="60">60 FPS (Smooth · 4K Local PC)</option>
+              <option value="30">30 FPS (Fast · Cloud)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="sr-framing">Framing Preset</label>
+            <select id="sr-framing" class="field-select">
+              <option value="auto">Auto Smart (Bodies, Action &amp; Speakers)</option>
+              <option value="vlog_action">Vlog &amp; Action (Full Bodies &amp; Faces)</option>
+              <option value="podcast_hybrid">Podcast Hybrid (Speaker + Blended)</option>
+              <option value="fit">Full + Blended BG (Entire 16:9)</option>
+              <option value="crop">9:16 Active Crop</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="sr-cap-style">Caption Style</label>
+            <select id="sr-cap-style" class="field-select">
+              <option value="highlight_reveal">Highlight Reveal</option>
+              <option value="clean_reveal">Clean Reveal</option>
+              <option value="bold_pop">Bold Pop</option>
+              <option value="doom_editorial">Doom Editorial</option>
+              <option value="cinema_serif">Cinema Serif</option>
+              <option value="mint_focus">Mint Focus</option>
+              <option value="editorial_italic">Editorial Italic</option>
+              <option value="comic_punch">Comic Punch</option>
+              <option value="gothic_aura">Gothic Aura</option>
+              <option value="cinema">Cinema</option>
+              <option value="standard">Standard</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="sr-cap-density">Caption Density</label>
+            <select id="sr-cap-density" class="field-select">
+              <option value="full">Full Transcript</option>
+              <option value="keywords">Keywords Only (Clean)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="sr-facecam">Facecam Split-Screen</label>
+            <select id="sr-facecam" class="field-select">
+              <option value="auto">Auto</option>
+              <option value="top-left">Top-Left</option>
+              <option value="top-right">Top-Right</option>
+              <option value="bottom-left">Bottom-Left</option>
+              <option value="bottom-right">Bottom-Right</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div style="display:grid;gap:6px;align-content:center;padding-top:12px">
+            <label style="display:flex;align-items:center;gap:7px;font-size:12px"><input type="checkbox" id="sr-captions" checked> Burn Captions</label>
+            <label style="display:flex;align-items:center;gap:7px;font-size:12px"><input type="checkbox" id="sr-reframe" checked> Auto-Reframe Subject</label>
+            <label style="display:flex;align-items:center;gap:7px;font-size:12px"><input type="checkbox" id="sr-trim"> Trim Dead Air / Silence</label>
+            <label style="display:flex;align-items:center;gap:7px;font-size:12px"><input type="checkbox" id="sr-zoom"> Emphasis Zoom Cuts</label>
+            <label style="display:flex;align-items:center;gap:7px;font-size:12px"><input type="checkbox" id="sr-autosend" checked> Auto-Send to Video Library</label>
+          </div>
+        </div>
+
+        <!-- Pre-Render Hook -> Beat Drop Mini-Edit -->
+        <div class="panel-card" style="background:var(--surface-alt);margin:0">
+          <label class="toggle-row" style="border:0;padding:0">
+            <span><strong style="color:var(--accent)">⚡ Hook → Beat-Drop Mini-Edit</strong><small>Raw hook into beat-synced cuts, zoom punches, flash &amp; song drop</small></span>
+            <input type="checkbox" id="sr-me-enabled">
+          </label>
+          <div id="sr-me-fields" style="margin-top:12px;display:grid;gap:10px" hidden>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="sr-me-style">Mini-Edit Style</label>
+                <select id="sr-me-style" class="field-select"></select>
+              </div>
+              <div>
+                <label class="field-label" for="sr-me-capmode">Captions During Edit</label>
+                <select id="sr-me-capmode" class="field-select">
+                  <option value="hook_only">Hook Only (Hide After Drop)</option>
+                  <option value="all">Keep All Captions</option>
+                  <option value="none">Pure Edit (No Captions)</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <label class="field-label" for="sr-me-drop" style="margin:0">Drop Time (sec) <span id="sr-me-drop-reason" class="muted"></span></label>
+                <button type="button" id="sr-me-auto-btn" class="btn btn-ghost btn-xs">✨ Auto</button>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;margin-top:5px;flex-wrap:wrap">
+                <input id="sr-me-drop" class="field-input" type="number" min="1" step="0.1" value="4.0" style="width:92px">
+                <button type="button" class="btn btn-secondary btn-xs" data-sr-nudge="-0.5">-0.5s</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-sr-nudge="-0.1">-0.1s</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-sr-nudge="0.1">+0.1s</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-sr-nudge="0.5">+0.5s</button>
+              </div>
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="sr-me-track">Song Drop (Noisy &amp; Music Library)</label>
+                <select id="sr-me-track" class="field-select"></select>
+              </div>
+              <div>
+                <label class="field-label" for="sr-me-song-mode">Song Mode <span id="sr-me-song-info" class="muted"></span></label>
+                <select id="sr-me-song-mode" class="field-select">
+                  <option value="buildup">Build-Up into Drop</option>
+                  <option value="drop_only">Drop Only</option>
+                </select>
+              </div>
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="sr-me-mvol">Edit Music Vol (<span id="sr-me-mvol-val">85%</span>)</label>
+                <input id="sr-me-mvol" type="range" min="10" max="130" step="5" value="85" style="width:100%">
+              </div>
+              <div>
+                <label class="field-label" for="sr-me-cvol">Edit Clip Vol (<span id="sr-me-cvol-val">35%</span>)</label>
+                <input id="sr-me-cvol" type="range" min="0" max="100" step="5" value="35" style="width:100%">
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="sr-me-impact">Impact Text (optional)</label>
+              <input id="sr-me-impact" class="field-input" maxlength="32" placeholder="e.g. WAIT FOR IT, COOKED…">
+            </div>
+          </div>
+        </div>
+        <p id="sr-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="modal-studio-render">Cancel</button>
+        <button type="submit" id="sr-submit-btn" class="btn btn-primary">⚡ Start Render</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add / Edit Manual Cut Modal (1-to-1 iOS Studio) -->
+  <dialog id="modal-manual-cut" class="modal modal-narrow">
+    <form id="manual-cut-form">
+      <div class="modal-header">
+        <h2 id="mc-heading">✂ Add Manual Cut</h2>
+        <button type="button" class="modal-close" data-close="modal-manual-cut" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body" style="display:grid;gap:10px">
+        <input type="hidden" id="mc-source-id">
+        <input type="hidden" id="mc-moment-id">
+        <div class="two-col">
+          <div>
+            <label class="field-label" for="mc-start">Start (sec)</label>
+            <input id="mc-start" class="field-input" type="number" min="0" step="0.1" value="0" required>
+          </div>
+          <div>
+            <label class="field-label" for="mc-end">End (sec)</label>
+            <input id="mc-end" class="field-input" type="number" min="1" step="0.1" value="25" required>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="mc-hook">Hook / On-Screen Title</label>
+          <input id="mc-hook" class="field-input" maxlength="150" placeholder="Punchy 3-6 word hook" required>
+        </div>
+        <div>
+          <label class="field-label" for="mc-crop-x">Crop X (0 Left · 50 Center · 100 Right)</label>
+          <input id="mc-crop-x" class="field-input" type="number" min="0" max="100" step="1" value="50">
+        </div>
+        <p id="mc-error" class="error-text" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="modal-manual-cut">Cancel</button>
+        <button type="submit" id="mc-save-btn" class="btn btn-primary">Save &amp; Keep Cut</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Clip Audio Modal (1-to-1 iOS Native Mix Presets + Live Meta IG Viral Sounds Browser) -->
+  <dialog id="modal-audio" class="modal modal-wide">
     <form id="audio-form">
       <div class="modal-header">
-        <h2>Clip Audio &amp; Background Music</h2>
+        <h2>♪ Clip Audio &amp; Viral Sounds</h2>
         <button type="button" class="modal-close" data-close="modal-audio" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
@@ -881,7 +1173,13 @@
 
         <div class="panel-card" style="background:var(--surface-alt);margin-bottom:14px">
           <h3>1. Native CutVelo Baked-In Mix (Recommended)</h3>
-          <p class="muted" style="font-size:12px;margin:0 0 10px">Posts cleanly as Original Audio on Instagram Reels (avoids Meta trending audio zero-view issues).</p>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">Posts cleanly as Original Audio on Instagram Reels (avoids Meta trending audio zero-view issues).</p>
+          <div class="pill-group" style="margin-bottom:10px">
+            <button type="button" class="btn btn-ghost btn-xs" data-audio-preset="orig">100% Clip Only</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-audio-preset="subtle">Subtle Music (20%)</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-audio-preset="balanced">Balanced Mix (50%)</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-audio-preset="full">Full Music + Clip</button>
+          </div>
           <label class="field-label" for="audio-track-select">Offloaded Track from Music Library</label>
           <select id="audio-track-select" class="field-select"></select>
           <div class="two-col" style="margin-top:8px">
@@ -904,12 +1202,34 @@
         </div>
 
         <div class="panel-card" style="background:var(--surface-alt);margin-bottom:0">
-          <h3>2. Optional Meta Instagram Sound Overlay</h3>
-          <label class="toggle-row" style="border-top:0;padding:4px 0 8px">
-            <span><strong>Enable Meta API Trending Audio</strong><small>Keep OFF for standard native Original Audio.</small></span>
-            <input type="checkbox" id="audio-ig-enabled">
-          </label>
-          <button type="button" id="audio-save-ig-btn" class="btn btn-secondary btn-sm">Save IG Audio Setting</button>
+          <h3>2. Optional Meta Instagram Viral Sound Overlay</h3>
+          <div class="two-col" style="margin:8px 0">
+            <div>
+              <label class="field-label" for="audio-ig-mode">IG Sound Mode</label>
+              <select id="audio-ig-mode" class="field-select">
+                <option value="off">Off (Original Audio Only · Default)</option>
+                <option value="auto_trending">Auto-Pick Trending IG Sound</option>
+                <option value="selected">Selected Live Viral Sound</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="audio-ig-vol">IG Sound Volume (<span id="audio-ig-vol-val">15%</span>)</label>
+              <input id="audio-ig-vol" type="range" min="5" max="35" step="5" value="15" style="width:100%">
+            </div>
+          </div>
+          <div id="audio-ig-browser" style="margin-top:8px;display:grid;gap:8px" hidden>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="audio-ig-type" class="field-select" style="width:auto">
+                <option value="music">Trending Music</option>
+                <option value="original_sound">Viral Original Sounds</option>
+              </select>
+              <input id="audio-ig-search" class="field-input" style="flex:1;min-width:140px" placeholder="Search trending IG sounds…">
+              <button type="button" id="audio-ig-search-btn" class="btn btn-secondary btn-sm">Browse Live</button>
+            </div>
+            <div id="audio-ig-selected-note" class="muted" style="font-size:12px" hidden></div>
+            <div id="audio-ig-list" style="display:grid;gap:6px;max-height:170px;overflow-y:auto"></div>
+          </div>
+          <button type="button" id="audio-save-ig-btn" class="btn btn-secondary btn-sm" style="margin-top:10px">Save IG Audio Setting</button>
         </div>
         <p id="audio-error" class="error-text" hidden></p>
       </div>
